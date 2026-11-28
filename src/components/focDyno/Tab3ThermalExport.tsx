@@ -1,11 +1,12 @@
-import React, { useMemo, useState } from 'react';
-import { Activity, AlertTriangle, Check, Copy, Download, Flame, PlusCircle } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, AlertTriangle, Check, ChevronDown, Copy, Download, Flame, PlusCircle } from 'lucide-react';
 import { MotorParams, SVPWM_LINEAR_LIMIT } from '../../modules/focDyno/motorPhysics';
 import { MAX_EXPORT_SAMPLES, ExporterModulationMode, synthesizeSixMosWaveform } from '../../modules/focDyno/thermalExporter';
 import {
   FocThermalHandoffPayload,
   buildOscilloscopeTabFromSixMos,
   buildThermalHandoffFromSixMos,
+  computeDynoHandoffFingerprint,
 } from '../../modules/focDyno/scopeBridge';
 import { FocMissionStage } from '../../modules/focThermal';
 import { TabState } from '../../types/models';
@@ -20,6 +21,8 @@ interface Tab3Props {
   onSendTabToScope: (tab: TabState) => void;
   onSendToSixMosThermal: (payload: FocThermalHandoffPayload) => void;
   onAppendMissionStage?: (stage: FocMissionStage) => void;
+  lastHandoffFp?: string | null;
+  onHandoffSuccess?: (fp: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -31,6 +34,8 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   onSendTabToScope,
   onSendToSixMosThermal,
   onAppendMissionStage,
+  lastHandoffFp,
+  onHandoffSuccess,
   onNotify,
 }) => {
   const [tAmbC, setTAmbC] = useState(25);
@@ -40,6 +45,46 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   const [includeDuty, setIncludeDuty] = useState(false);
   const [rdsRefTempC, setRdsRefTempC] = useState(25);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showManualCopy, setShowManualCopy] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [exportMenuOpen]);
+
+  const currentHandoffFp = useMemo(
+    () =>
+      computeDynoHandoffFingerprint({
+        exportPoint,
+        tAmbC,
+        modulation,
+        includeDuty,
+        rdsRefTempC,
+        params,
+      }),
+    [exportPoint, tAmbC, modulation, includeDuty, rdsRefTempC, params]
+  );
+
+  const handoffStatus: 'never' | 'synced' | 'stale' = !lastHandoffFp
+    ? 'never'
+    : lastHandoffFp === currentHandoffFp
+    ? 'synced'
+    : 'stale';
 
   const synth = useMemo(
     () =>
@@ -105,6 +150,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
       return;
     }
     onSendToSixMosThermal(payload);
+    onHandoffSuccess?.(currentHandoffFp);
   };
 
   const handleAppendMissionStage = () => {
@@ -174,38 +220,76 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
     },
   ];
 
+  const preservedThermalParams = [
+    { key: 'alpha', label: 'α (%/°C)' },
+    { key: 'esw', label: 'Esw (µJ)' },
+    { key: 'eoss', label: 'Eoss (µJ)' },
+    { key: 'qrr', label: 'Qrr (nC)' },
+    { key: 'vref', label: 'Esw Vref (V)' },
+    { key: 'iref', label: 'Esw Iref (A)' },
+  ];
+
+  const writtenThermalRows: Array<{ key: string; label: string; value: string; hint?: string; highlight?: boolean }> = [
+    ...summaryRows,
+    {
+      key: 't_dead',
+      label: '死区时间 t_dead (ns)',
+      value: fmt(params.tDeadNs, 1),
+    },
+    {
+      key: 'rds25',
+      label: '参考结温折算 Rds25 (mΩ)',
+      value: fmt(convertedRds25MOhm, 2),
+      hint: rdsRefTempC !== 25 ? `由 ${rdsRefTempC.toFixed(0)}°C 热态 ${params.rdsOnMOhm.toFixed(2)} mΩ 折算` : '25°C 参考值直接写入',
+    },
+    {
+      key: 'vsd',
+      label: '体二极管压降 V_SD (V)',
+      value: fmt(params.vSdV, 3),
+    },
+    {
+      key: 'rs_stall',
+      label: '绕组相电阻 R_s (Ω)',
+      value: fmt(pointResult.rsOhm, 5),
+      hint: '堵转热量估算及闭环核对备选',
+    },
+  ];
+
   return (
     <div className="space-y-4">
       {/* Steady-state point & Export Configuration */}
       <div className="dyno-card space-y-4 rounded-sm border p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold dyno-text-primary">固定工况稳态损耗 / 结温评估 &amp; 辅助波形导出</h3>
+            <h3 className="text-sm font-semibold dyno-text-primary">稳态工况求解与 6-MOS 热交接</h3>
             <p className="text-xs dyno-text-muted">
-              热评估按固定 Id/Iq、Vdc、PWM 条件直接计算周期平均损耗与稳态 Tj；示波器合成波形仅为辅助显示，不作为稳态求解输入
+              测功台负责工况求解与电气参数来源；MOS Thermal 负责开关损耗、热网络评估与多阶段任务剖面
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={Boolean(synth.error)}
-              onClick={handleViewInScope}
-              className="dyno-btn-ghost inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            <span
+              className={`rounded-xs border px-2 py-1 font-mono text-[11px] whitespace-nowrap ${
+                handoffStatus === 'synced'
+                  ? 'dyno-alert-ok'
+                  : handoffStatus === 'stale'
+                  ? 'dyno-alert-warn'
+                  : 'dyno-well dyno-text-muted'
+              }`}
+              title={
+                handoffStatus === 'synced'
+                  ? '当前工况参数与最近一次导入 MOS Thermal 的版本一致'
+                  : handoffStatus === 'stale'
+                  ? '参数或工况点已修改，点击右侧主按钮重新导入热仿真'
+                  : '尚未向 MOS Thermal 导入当前稳态工况'
+              }
             >
-              <Activity className="h-3.5 w-3.5 dyno-accent-text" />
-              在示波器查看三相波形
-            </button>
-
-            <button
-              type="button"
-              disabled={Boolean(synth.error)}
-              onClick={handleDownloadCsv}
-              className="dyno-btn-ghost inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-            >
-              <Download className="h-3.5 w-3.5" />
-              下载 CSV ({synth.samples.length} 点)
-            </button>
+              {handoffStatus === 'synced'
+                ? '✓ 已同步至热仿真'
+                : handoffStatus === 'stale'
+                ? '● 参数已变更，需重新导入'
+                : '未导入热仿真'}
+            </span>
 
             <button
               type="button"
@@ -217,18 +301,70 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
               {synth.error ? '工况无解' : '导入恒定工况到 MOS Thermal'}
             </button>
 
-            {onAppendMissionStage && (
+            <div className="relative" ref={exportMenuRef}>
               <button
                 type="button"
-                disabled={Boolean(synth.error)}
-                onClick={handleAppendMissionStage}
-                className="dyno-btn-ghost inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-                title="将当前已标定 FOC 工况点直接追加为 MOS Thermal Tab 4 多阶段任务剖面的一个阶段"
+                aria-expanded={exportMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setExportMenuOpen((prev) => !prev)}
+                className="dyno-btn-ghost inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer"
               >
-                <PlusCircle className="h-3.5 w-3.5 text-emerald-400" />
-                + 追加为热任务剖面阶段
+                <span>输出</span>
+                <ChevronDown className="h-3.5 w-3.5" />
               </button>
-            )}
+
+              {exportMenuOpen && (
+                <div
+                  role="menu"
+                  className="dyno-card absolute right-0 top-full z-30 mt-1.5 w-56 rounded-sm border p-1 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={Boolean(synth.error)}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleViewInScope();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xs px-2.5 py-1.5 text-left text-xs dyno-text-primary hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                  >
+                    <Activity className="h-3.5 w-3.5 shrink-0 dyno-accent-text" />
+                    <span>在示波器查看三相波形</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={Boolean(synth.error)}
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleDownloadCsv();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xs px-2.5 py-1.5 text-left text-xs dyno-text-primary hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5 shrink-0" />
+                    <span>下载 CSV ({synth.samples.length} 点)</span>
+                  </button>
+
+                  {onAppendMissionStage && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={Boolean(synth.error)}
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleAppendMissionStage();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xs px-2.5 py-1.5 text-left text-xs dyno-text-primary hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+                      title="将当前已标定 FOC 工况点直接追加为 MOS Thermal Tab 4 多阶段任务剖面的一个阶段"
+                    >
+                      <PlusCircle className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span>+ 追加为热任务剖面阶段</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -472,48 +608,86 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
           )}
         </div>
 
-        {/* Strictly Aligned 6-MOS Simulator Parameter Summary Card */}
-        <div className="dyno-card rounded-sm border p-3.5 xl:col-span-5">
-          <div className="mb-2 border-b dyno-border pb-2">
-            <h4 className="text-sm font-semibold dyno-text-primary">对齐 6-MOS 结温评估参数摘要卡</h4>
-            <p className="mt-1 text-xs leading-relaxed dyno-text-muted">
-              自动同步 Vbus_cap、m_cmd (SVPWM 线性上限 {SVPWM_LINEAR_LIMIT.toFixed(4)})、φ_cmd、f_sw、t_dead、Rds25 ({convertedRds25MOhm.toFixed(2)} mΩ @ 25°C)、V_SD{includeDuty ? ' 与 Duty_A/B/C' : ''}；其中 Ke&apos;/P0/β 由 Dyno 标定，I_idle/η_inv 为手动基准；开关损耗/热系数 α、Esw、Qrr、Vref、Iref 仍以 MOS Thermal 面板为准。
-            </p>
+        {/* Handoff Preview Card (Two-group split: Written vs Preserved) */}
+        <div className="dyno-card space-y-3 rounded-sm border p-3.5 xl:col-span-5">
+          <div className="flex flex-wrap items-start justify-between gap-2 border-b dyno-border pb-2">
+            <div>
+              <h4 className="text-sm font-semibold dyno-text-primary">交接参数预览</h4>
+              <p className="mt-0.5 text-[11px] leading-relaxed dyno-text-muted">
+                点击“导入恒定工况到 MOS Thermal”时同步左侧工况至热工作台；热网路与开关能量系数仍以热仿真面板为准。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowManualCopy((prev) => !prev)}
+              className={`rounded-xs border px-2 py-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
+                showManualCopy ? 'dyno-seg-active border-transparent' : 'dyno-btn-ghost'
+              }`}
+              title="展开/收起逐行复制按钮"
+            >
+              {showManualCopy ? '收起复制' : '手动复制'}
+            </button>
           </div>
 
-          <div className="divide-y dyno-divide">
-            {summaryRows.map((row) => (
-              <div
-                key={row.key}
-                className={`flex items-center justify-between gap-3 py-1.5 ${
-                  row.highlight ? 'dyno-highlight-row -mx-2 rounded-xs px-2' : ''
-                }`}
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium dyno-text-primary">{row.label}</div>
-                  {row.hint && <div className="font-mono text-[11px] dyno-text-muted">{row.hint}</div>}
-                </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-semibold dyno-accent-text">将写入 MOS Thermal（17 项，含三相通道/工况/电气）</span>
+              <span className="font-mono dyno-text-muted">
+                {includeDuty ? '含 Duty_A/B/C' : '不含 Duty'}
+              </span>
+            </div>
+            <div className="divide-y dyno-divide max-h-[340px] overflow-y-auto pr-1">
+              {writtenThermalRows.map((row) => (
+                <div
+                  key={row.key}
+                  className={`flex items-center justify-between gap-3 py-1.5 ${
+                    row.highlight ? 'dyno-highlight-row -mx-1 rounded-xs px-1.5' : ''
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium dyno-text-primary">{row.label}</div>
+                    {row.hint && <div className="font-mono text-[11px] dyno-text-muted">{row.hint}</div>}
+                  </div>
 
-                <div className="flex shrink-0 items-center gap-2">
-                  <span
-                    className={`font-mono text-xs font-semibold tabular-nums ${
-                      row.highlight ? 'dyno-accent-text' : 'dyno-text-primary'
-                    }`}
-                  >
-                    {row.value}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => copyValue(row.key, row.value)}
-                    className="dyno-btn-ghost rounded-xs border p-1 cursor-pointer"
-                    title="复制数值"
-                    aria-label={`复制 ${row.label}`}
-                  >
-                    {copiedKey === row.key ? <Check className="h-3 w-3 dyno-alert-ok" /> : <Copy className="h-3 w-3" />}
-                  </button>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span
+                      className={`font-mono text-xs font-semibold tabular-nums ${
+                        row.highlight ? 'dyno-accent-text' : 'dyno-text-primary'
+                      }`}
+                    >
+                      {row.value}
+                    </span>
+                    {showManualCopy && (
+                      <button
+                        type="button"
+                        onClick={() => copyValue(row.key, row.value)}
+                        className="dyno-btn-ghost rounded-xs border p-1 cursor-pointer"
+                        title="复制数值"
+                        aria-label={`复制 ${row.label}`}
+                      >
+                        {copiedKey === row.key ? <Check className="h-3 w-3 dyno-alert-ok" /> : <Copy className="h-3 w-3" />}
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
+          </div>
+
+          <div className="border-t dyno-border pt-2.5 space-y-1.5">
+            <div className="text-[11px] font-semibold dyno-text-secondary">
+              不会覆盖（沿用 MOS Thermal 当前数值）
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+              {preservedThermalParams.map((item) => (
+                <div
+                  key={item.key}
+                  className="dyno-well rounded-xs border px-2 py-1 font-mono text-[11px] dyno-text-muted"
+                >
+                  {item.label}
+                </div>
+              ))}
+            </div>
           </div>
         </div>
       </div>

@@ -1018,15 +1018,17 @@ export function runAllTests(): TestResult[] {
       delimiter: prev1G.delimiter,
       hasHeader: prev1G.hasHeader,
       skipLines: prev1G.skipLines,
-      timeColIndex: prev1G.timeColIndex,
+      timeColIndex: -1,
       timeUnit: prev1G.timeUnit,
       sampleRateOverrideHz: 1e9,
-      columnMappings: prev1G.columnMappings,
+      columnMappings: prev1G.columnMappings.map((m) =>
+        m.index === 0 ? { ...m, role: 'ignore' as const } : m
+      ),
       resample: true,
       colors: ['#facc15'],
     });
     const ch1G = parsed1G.channels[parsed1G.drawOrder[0]];
-    const rateOk = ch1G.fs === 1e9 && Math.abs((ch1G.t[4] ?? 0) - 4e-9) < 1e-15;
+    const rateOk = ch1G.fs !== null && Math.abs(ch1G.fs - 1e9) < 1 && Math.abs((ch1G.t[4] ?? 0) - 4e-9) < 1e-15;
     const unitValOk = Math.abs(ch1G.v[1] - 2.5) < 1e-5;
 
     // b) Uneven / jittered ps CSV with Load + Resample -> must have ZERO NaN holes (continuous)
@@ -1109,7 +1111,7 @@ export function runAllTests(): TestResult[] {
     const notBloatedOk = chPsim.v.length <= 262144;
     const cleanMetaOk = chPsim.metadata.qualityStatus === 'uniform' && chPsim.metadata.gapCount === 0;
 
-    // Test FFT on 300k samples + NaN safety + 8x zero-padding cap
+    // Test FFT on 300k samples + 8x zero-padding cap + fail-closed NaN rejection
     const bigN = 300000;
     const bigT = new Float64Array(bigN);
     const bigV = new Float32Array(bigN);
@@ -1118,7 +1120,6 @@ export function runAllTests(): TestResult[] {
       bigT[i] = i / bigFs;
       bigV[i] = Math.sin(2 * Math.PI * 5000 * bigT[i]);
     }
-    bigV[1234] = NaN; // Inject NaN to verify FFT does not become NaN
 
     const t0 = Date.now();
     const spec = computeFFT(
@@ -1130,14 +1131,32 @@ export function runAllTests(): TestResult[] {
       'BigCh'
     );
     const elapsedMs = Date.now() - t0;
-    const fftValidOk = spec.fftSize <= 262144 && isFinite(spec.magnitudes[10]) && spec.peaks.length > 0;
+
+    // Verify fail-closed rejection when signal contains NaN (must not silently replace with 0)
+    const nanV = new Float32Array(bigV);
+    nanV[1234] = NaN;
+    let nanRejected = false;
+    try {
+      computeFFT(
+        bigT,
+        nanV,
+        bigFs,
+        { range: 'entire', window: 'hann', scale: 'db', zeroPadding: 1, removeDC: true },
+        'nan_ch',
+        'NanCh'
+      );
+    } catch {
+      nanRejected = true;
+    }
+
+    const fftValidOk = spec.fftSize <= 262144 && isFinite(spec.magnitudes[10]) && spec.peaks.length > 0 && nanRejected;
     const freqOk = Math.abs((spec.peaks[0]?.frequency ?? 0) - 5000) < 25;
 
     const passed = notBloatedOk && cleanMetaOk && fftValidOk && freqOk;
     results.push({
       name: 'Variable-Step Bloat Guard & Fast Bounded FFT Test',
       passed,
-      message: `PSIM Resampled=${chPsim.v.length} pts (gaps=${chPsim.metadata.gapCount}); 300k FFT capped=${spec.fftSize} ran in ${elapsedMs}ms, peak=${spec.peaks[0]?.frequency?.toFixed(1)}Hz`,
+      message: `PSIM Resampled=${chPsim.v.length} pts (gaps=${chPsim.metadata.gapCount}); 300k FFT capped=${spec.fftSize} ran in ${elapsedMs}ms, peak=${spec.peaks[0]?.frequency?.toFixed(1)}Hz, NaN-failClosed=${nanRejected}`,
     });
   } catch (err: any) {
     results.push({
@@ -2167,17 +2186,23 @@ export function runAllTests(): TestResult[] {
     const vdsL = new Float32Array(nL);
     const idsL = new Float32Array(nL);
     const skewSec = 20e-9;
+    const rampSec = 20e-9; // 10 samples per edge (>= 4-sample edge resolution guard)
+    const evalRampFrac = (phase: number): number => {
+      if (phase < 0.3e-6) return 0;
+      if (phase < 0.3e-6 + rampSec) return (phase - 0.3e-6) / rampSec;
+      if (phase < 0.8e-6) return 1;
+      if (phase < 0.8e-6 + rampSec) return 1 - (phase - 0.8e-6) / rampSec;
+      return 0;
+    };
     for (let i = 0; i < nL; i++) {
       const ti = i * dtL;
       tL[i] = ti;
-      const phaseV = ti % 1e-6;
-      const onV = phaseV >= 0.3e-6 && phaseV < 0.8e-6;
-      vdsL[i] = onV ? 0.2 : 48;
+      const onFracV = evalRampFrac(ti % 1e-6);
+      vdsL[i] = 48 - onFracV * (48 - 0.2);
 
       const tiSkewed = Math.max(0, ti - skewSec);
-      const phaseI = tiSkewed % 1e-6;
-      const onI = phaseI >= 0.3e-6 && phaseI < 0.8e-6;
-      idsL[i] = onI ? 20 : 0;
+      const onFracI = evalRampFrac(tiSkewed % 1e-6);
+      idsL[i] = onFracI * 20;
     }
     const mkSwCh = (id: string, unit: string, v: Float32Array): WaveformChannel => ({
       id,
@@ -2285,21 +2310,45 @@ export function runAllTests(): TestResult[] {
   // 37. Custom SOA Device CRUD & Boundary Evaluation Test
   try {
     const base = cloneSoaPreset(SOA_PRESETS[0]);
+    const extendedCurves = {
+      DC: [
+        { vds: 0.5, id: 25 },
+        { vds: 10, id: 12 },
+        { vds: 60, id: 3 },
+        { vds: 125, id: 1.2 },
+      ],
+      '10ms': [
+        { vds: 0.5, id: 35 },
+        { vds: 10, id: 25 },
+        { vds: 60, id: 6 },
+        { vds: 125, id: 2.2 },
+      ],
+      '1ms': [
+        { vds: 0.5, id: 40 },
+        { vds: 10, id: 40 },
+        { vds: 60, id: 12 },
+        { vds: 125, id: 4 },
+      ],
+      '100us': [
+        { vds: 0.5, id: 60 },
+        { vds: 10, id: 60 },
+        { vds: 60, id: 24 },
+        { vds: 125, id: 10 },
+      ],
+      '10us': [
+        { vds: 0.5, id: 80 },
+        { vds: 10, id: 80 },
+        { vds: 60, id: 40 },
+        { vds: 125, id: 20 },
+      ],
+    };
     const added = addOrUpdateCustomSoaPreset(
       {
         ...base,
         id: 'custom_test_sic_120v',
         name: 'Custom SiC 120V/40A',
         vdsMaxRated: 120,
-        curves: {
-          ...base.curves,
-          '1ms': [
-            { vds: 0.5, id: 40 },
-            { vds: 10, id: 40 },
-            { vds: 60, id: 12 },
-            { vds: 120, id: 4 },
-          ],
-        },
+        curves: extendedCurves,
       },
       []
     );
@@ -3176,7 +3225,7 @@ export function runAllTests(): TestResult[] {
     }
     const exactOrdersOk = orderCounts.every((cnt, idx) => cnt === idx + 1);
 
-    // Negative power clamping test in Cauer ZOH and Loss/Tj
+    // Negative power fail-closed rejection in Cauer ZOH, and non-negative thermal clamping in Loss/Tj
     const negT = new Float64Array(50);
     const negP = new Float64Array(50);
     for (let i = 0; i < 50; i++) {
@@ -3184,8 +3233,12 @@ export function runAllTests(): TestResult[] {
       negP[i] = -50;
     }
     const stages = [{ r: 0.5, c: 0.01, tauEst: 0.005, layerLabel: 'Die' }];
-    const zohNeg = simulateCauerZoh(negT, negP, stages, 25);
-    const neverCoolsBelowAmb = Array.from(zohNeg).every((tj) => tj >= 25 - 1e-9);
+    let negPowerRejected = false;
+    try {
+      simulateCauerZoh(negT, negP, stages, 25);
+    } catch {
+      negPowerRejected = true;
+    }
 
     const nL = 100;
     const tL = new Float64Array(nL);
@@ -3223,8 +3276,8 @@ export function runAllTests(): TestResult[] {
 
     results.push({
       name: 'Cauer Orders 1-8 & Non-Negative Thermal Power Conservation',
-      passed: exactOrdersOk && neverCoolsBelowAmb && tjNonNegativeClampOk,
-      message: `orders=[${orderCounts.join(',')}], zohMin=${Math.min(...Array.from(zohNeg)).toFixed(2)}C, lossTjMax=${negLoss.tjMaxC.toFixed(2)}C`,
+      passed: exactOrdersOk && negPowerRejected && tjNonNegativeClampOk,
+      message: `orders=[${orderCounts.join(',')}], negPowerFailClosed=${negPowerRejected}, lossTjMax=${negLoss.tjMaxC.toFixed(2)}C`,
     });
   } catch (err: any) {
     results.push({

@@ -282,6 +282,13 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  window.addEventListener('wvp-switch-workspace', (ev: Event) => {
+    const target = (ev as CustomEvent<{ target?: 'scope' | 'focDyno' }>).detail?.target;
+    if (target === 'scope' || target === 'focDyno') {
+      switchWorkspace(target);
+    }
+  });
+
   // Right-panel collapsible accordions with localStorage persistence
   const accordionStorageKey = 'wvp_right_accordions_v1';
   let savedAccordions: Record<string, boolean> = {};

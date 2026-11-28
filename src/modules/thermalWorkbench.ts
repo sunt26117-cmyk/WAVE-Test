@@ -208,6 +208,7 @@ export class ThermalWorkbenchController {
 
   // Phase 2: BLDC FOC 6-MOS State
   private focCanvasMode: FocCanvasMode = 'tj';
+  private focAnalysisMode: 'steady' | 'transient' | 'stall' | 'mission' | 'derating' = 'steady';
   private lastFocSim: FocSimulationResult | null = null;
   private lastFocSimFingerprint: string | null = null;
   private lastFocStall: FocStallSweepResult | null = null;
@@ -225,6 +226,21 @@ export class ThermalWorkbenchController {
   private dptMatrix: DptOperatingPoint[] = [];
   private useDptMatrixInFoc: boolean = false;
 
+  // UI Workbench Chrome State
+  private cursorPickActive: boolean = false;
+  private isSyncingGlobalMap: boolean = false;
+
+  private static readonly GLOBAL_MAP_BINDINGS: Array<{ globalId: string; targets: string[] }> = [
+    { globalId: 'thermMapVdsSelect', targets: ['thermVoltChSelect', 'thermLossVdsSelect', 'thermSoaVdsSelect', 'dptVdsSelect'] },
+    { globalId: 'thermMapIdsSelect', targets: ['thermCurrChSelect', 'thermLossIdsSelect', 'thermSoaIdsSelect', 'dptIdsSelect'] },
+    { globalId: 'thermMapVgsSelect', targets: ['dptVgsSelect'] },
+    { globalId: 'thermMapTempSelect', targets: ['thermTempChSelect'] },
+    { globalId: 'thermMapPowerSelect', targets: ['thermPowerChSelect'] },
+    { globalId: 'thermMapVbusSelect', targets: ['focVbusSelect'] },
+    { globalId: 'thermMapIaSelect', targets: ['focIaSelect'] },
+    { globalId: 'thermMapIbSelect', targets: ['focIbSelect'] },
+  ];
+
   constructor(app: OscilloscopeApp) {
     this.app = app;
     this.bindEvents();
@@ -233,11 +249,16 @@ export class ThermalWorkbenchController {
     this.renderMissionStageTable();
     this.updateCauerSummaryBox();
     this.refreshFocModelAndSpice();
+    this.switchFocAnalysisMode(this.focAnalysisMode);
+    this.syncDockHint();
   }
 
   public openModal(): void {
     const modal = document.getElementById('thermalModal');
     if (!modal) return;
+    if (this.cursorPickActive) {
+      this.exitCursorPickMode(false);
+    }
     const activeTab = this.app.getActiveTab();
     const tabChanged = Boolean(activeTab && activeTab.id !== this.lastActiveTabId);
     if (tabChanged && activeTab) {
@@ -252,6 +273,8 @@ export class ThermalWorkbenchController {
     }
     modal.style.display = 'flex';
     this.switchTab(this.activeTab);
+    this.syncDockHint();
+    this.updateFocDataFlowBar();
     requestAnimationFrame(() => {
       this.redrawActivePlots();
     });
@@ -259,7 +282,13 @@ export class ThermalWorkbenchController {
 
   public closeModal(): void {
     const modal = document.getElementById('thermalModal');
-    if (modal) modal.style.display = 'none';
+    if (this.cursorPickActive) {
+      this.exitCursorPickMode(false);
+    }
+    if (modal) {
+      modal.classList.remove('wvp-thermal-minimized');
+      modal.style.display = 'none';
+    }
   }
 
   public switchTab(next: WorkbenchTabKey): void {
@@ -275,13 +304,12 @@ export class ThermalWorkbenchController {
       const btn = document.getElementById(btnId);
       const panel = document.getElementById(panelId);
       if (btn) {
-        btn.className =
-          key === next
-            ? 'py-1.5 px-2 rounded-sm bg-cyan-600 text-slate-950 font-semibold text-xs cursor-pointer truncate'
-            : 'py-1.5 px-2 rounded-sm text-slate-300 hover:text-white text-xs cursor-pointer truncate';
+        btn.setAttribute('aria-selected', key === next ? 'true' : 'false');
       }
       if (panel) panel.classList.toggle('hidden', key !== next);
     }
+    this.updateFocDataFlowBar();
+    this.syncDockHint();
     requestAnimationFrame(() => this.redrawActivePlots());
   }
 
@@ -323,9 +351,9 @@ export class ThermalWorkbenchController {
       'dptIdsSelect',
     ];
     if (!tab) {
-      selIds.forEach((id) => {
+      [...selIds, ...ThermalWorkbenchController.GLOBAL_MAP_BINDINGS.map((b) => b.globalId)].forEach((id) => {
         const el = document.getElementById(id) as HTMLSelectElement | null;
-        if (el) el.innerHTML = '<option value="">No channel</option>';
+        if (el) el.innerHTML = '<option value="">无可用通道</option>';
       });
       return;
     }
@@ -419,7 +447,7 @@ export class ThermalWorkbenchController {
       'focVbusSelect',
       (c) => /vbus|v_bus|vdc|v_dc|dc.?link/i.test(`${c.name} ${c.unit}`),
       3,
-      { value: '__const__', label: 'Use Vbus Const (V)' }
+      { value: '__const__', label: '使用固定 Vbus (V)' }
     );
     fill(
       'focDaSelect',
@@ -465,6 +493,211 @@ export class ThermalWorkbenchController {
       }
     }
     this.syncPowerSourceUI(true);
+
+    // Populate Global Channel Mapping Bar
+    for (const binding of ThermalWorkbenchController.GLOBAL_MAP_BINDINGS) {
+      const globalEl = document.getElementById(binding.globalId) as HTMLSelectElement | null;
+      if (!globalEl) continue;
+      globalEl.innerHTML = '';
+      const unsetOpt = document.createElement('option');
+      unsetOpt.value = '';
+      unsetOpt.text = '-- 沿用各页 --';
+      globalEl.appendChild(unsetOpt);
+      chs.forEach((ch) => {
+        const opt = document.createElement('option');
+        opt.value = ch.id;
+        opt.text = `${ch.name} (${ch.unit || 'V'})`;
+        globalEl.appendChild(opt);
+      });
+    }
+    this.syncGlobalMapFromTabs();
+  }
+
+  private syncGlobalMapFromTabs(): void {
+    const tab = this.app.getActiveTab();
+    if (!tab || this.isSyncingGlobalMap) return;
+    this.isSyncingGlobalMap = true;
+    try {
+      for (const binding of ThermalWorkbenchController.GLOBAL_MAP_BINDINGS) {
+        const globalEl = document.getElementById(binding.globalId) as HTMLSelectElement | null;
+        if (!globalEl) continue;
+        const selectedRealVals = binding.targets
+          .map((tid) => (document.getElementById(tid) as HTMLSelectElement | null)?.value || '')
+          .filter((v) => Boolean(v && tab.channels[v]));
+        if (selectedRealVals.length > 0 && selectedRealVals.every((v) => v === selectedRealVals[0])) {
+          globalEl.value = selectedRealVals[0];
+        } else {
+          globalEl.value = '';
+        }
+      }
+    } finally {
+      this.isSyncingGlobalMap = false;
+    }
+  }
+
+  private syncDockHint(): void {
+    const hint = document.getElementById('thermDockHintText');
+    if (!hint) return;
+    hint.textContent =
+      window.innerWidth < 1680
+        ? '当前视口宽度 < 1680px，已切换为独立大窗模式 · 拖动标题栏可移动窗口'
+        : '可点击顶部“⇥ 停靠”切回右侧分屏 · 拖动标题栏可移动窗口';
+  }
+
+  private updateCursorPickReadout(): void {
+    const readout = document.getElementById('thermCursorPickReadout');
+    if (!readout) return;
+    const tab = this.app.getActiveTab();
+    if (!tab || !tab.cursors.enabled || tab.cursors.x1 === null || tab.cursors.x2 === null) {
+      readout.textContent = '请在示波器波形区拖拽设置 X1 与 X2 竖直游标…';
+      return;
+    }
+    const x1 = Math.min(tab.cursors.x1, tab.cursors.x2);
+    const x2 = Math.max(tab.cursors.x1, tab.cursors.x2);
+    readout.textContent = `X1 = ${formatEng(x1, 's', 4)}  |  X2 = ${formatEng(x2, 's', 4)}  |  Δt = ${formatEng(Math.max(0, x2 - x1), 's', 4)}`;
+  }
+
+  private enterCursorPickMode(): void {
+    const modal = document.getElementById('thermalModal');
+    if (!modal) return;
+    this.cursorPickActive = true;
+    this.app.setCursorMode('x');
+    modal.classList.add('wvp-thermal-minimized');
+    this.updateCursorPickReadout();
+  }
+
+  private exitCursorPickMode(applyCursors: boolean): void {
+    const modal = document.getElementById('thermalModal');
+    this.cursorPickActive = false;
+    if (modal) modal.classList.remove('wvp-thermal-minimized');
+    if (applyCursors) {
+      const tab = this.app.getActiveTab();
+      if (!tab || !tab.cursors.enabled || tab.cursors.x1 === null || tab.cursors.x2 === null) {
+        this.app.showToast('请先在波形区拖拽设置 X1 与 X2 游标。', 'warn');
+      } else {
+        const gateIdByTab: Record<WorkbenchTabKey, string> = {
+          deconv: 'thermGateSelect',
+          loss: 'thermLossGateSelect',
+          soa: 'thermSoaGateSelect',
+          foc: 'focGateSelect',
+          dpt: 'dptGateSelect',
+        };
+        const gateSel = document.getElementById(gateIdByTab[this.activeTab]) as HTMLSelectElement | null;
+        if (gateSel) {
+          gateSel.value = 'cursors';
+          gateSel.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        const xMin = Math.min(tab.cursors.x1, tab.cursors.x2);
+        const xMax = Math.max(tab.cursors.x1, tab.cursors.x2);
+        this.app.showToast(`已将时间门控锁定至游标区间 [${formatEng(xMin, 's', 3)} ~ ${formatEng(xMax, 's', 3)}]`, 'info');
+      }
+    }
+    requestAnimationFrame(() => this.redrawActivePlots());
+  }
+
+  public switchFocAnalysisMode(mode: 'steady' | 'transient' | 'stall' | 'mission' | 'derating'): void {
+    this.focAnalysisMode = mode;
+    const bar = document.getElementById('focAnalysisTypeBar');
+    bar?.querySelectorAll<HTMLButtonElement>('button[data-foc-analysis-mode]').forEach((btn) => {
+      const m = btn.dataset.focAnalysisMode;
+      btn.setAttribute('aria-selected', m === mode ? 'true' : 'false');
+    });
+    document.querySelectorAll<HTMLElement>('#thermalPanelFoc [data-foc-mode-panel]').forEach((panel) => {
+      panel.classList.toggle('hidden', panel.dataset.focModePanel !== mode);
+    });
+    const modeToCanvas: Record<typeof mode, FocCanvasMode> = {
+      steady: this.focCanvasMode === 'sweep' ? 'sweep' : 'tj',
+      transient: this.focCanvasMode === 'sweep' ? 'sweep' : 'tj',
+      stall: 'stall',
+      mission: 'mission',
+      derating: 'derating',
+    };
+    this.focCanvasMode = modeToCanvas[mode];
+    this.syncFocViewButtons();
+    if (this.activeTab === 'foc') {
+      requestAnimationFrame(() => this.drawFocCanvas());
+    }
+  }
+
+  private updateFocDataFlowBar(): void {
+    const thermEl = document.getElementById('focFlowThermalStatus');
+    const swEl = document.getElementById('focFlowSwStatus');
+    const rdsEl = document.getElementById('focFlowRdsStatus');
+    const provEl = document.getElementById('focProvenanceBadge');
+    const rdsConfirmed = (document.getElementById('focRdsConfirmedChk') as HTMLInputElement | null)?.checked ?? false;
+    const eswRaw = (document.getElementById('focEswInput') as HTMLInputElement | null)?.value?.trim() || '';
+
+    if (thermEl) {
+      if (this.focModelSource === 'tab1_extracted') {
+        thermEl.textContent = `✓ 热网络: Tab 1 反演 (${this.activeCauerStages.length}阶)`;
+        thermEl.className = 'text-emerald-300';
+      } else if (this.focModelSource === 'default_demo') {
+        thermEl.textContent = 'ℹ 热网络: Demo 默认模型';
+        thermEl.className = 'text-cyan-300';
+      } else {
+        thermEl.textContent = '⚠ 热网络: 软件回退';
+        thermEl.className = 'text-amber-300';
+      }
+    }
+    if (swEl) {
+      if (this.useDptMatrixInFoc && this.dptMatrix.length > 0) {
+        swEl.textContent = `✓ 开关能量: 4D DPT LUT (${this.dptMatrix.length}点)`;
+        swEl.className = 'text-emerald-300';
+      } else if (eswRaw) {
+        swEl.textContent = `✓ 开关能量: 单点 Esw (${eswRaw}µJ)`;
+        swEl.className = 'text-cyan-300';
+      } else {
+        swEl.textContent = '⚠ 开关能量: 未填 (计为 0)';
+        swEl.className = 'text-amber-300';
+      }
+    }
+    if (rdsEl) {
+      if (rdsConfirmed) {
+        rdsEl.textContent = '✓ Rds25: 已核对';
+        rdsEl.className = 'text-emerald-300';
+      } else {
+        rdsEl.textContent = '✗ Rds25: 未核对';
+        rdsEl.className = 'text-amber-300';
+      }
+    }
+    if (provEl) {
+      const qualified =
+        this.focModelSource === 'tab1_extracted' &&
+        rdsConfirmed &&
+        (this.lastFocSteadyResult?.resultQualification === 'DEVICE_PARAMETERIZED' ||
+          this.lastFocSim?.resultQualification === 'DEVICE_PARAMETERIZED');
+      if (qualified) {
+        provEl.textContent = '数据可信度: 器件参数化 (已核对)';
+        provEl.className = 'px-1.5 py-0.5 rounded-xs border border-emerald-600/60 bg-emerald-950/35 text-emerald-300';
+      } else if (this.focModelSource === 'default_demo') {
+        provEl.textContent = '数据可信度: Demo 示例 (非实车结论)';
+        provEl.className = 'px-1.5 py-0.5 rounded-xs border border-cyan-600/60 bg-cyan-950/35 text-cyan-300';
+      } else {
+        provEl.textContent =
+          this.focModelSource === 'fallback_default'
+            ? '数据可信度: 软件回退 / 估算*'
+            : '数据可信度: 部分参数未核对*';
+        provEl.className = 'px-1.5 py-0.5 rounded-xs border border-amber-600/50 bg-amber-950/35 text-amber-300';
+      }
+    }
+  }
+
+  private renderFocHandoffBanner(visible: boolean, detailText?: string): void {
+    const banner = document.getElementById('focHandoffBanner');
+    const detail = document.getElementById('focHandoffDetail');
+    if (banner) banner.classList.toggle('hidden', !visible);
+    if (detail && detailText) detail.textContent = detailText;
+  }
+
+  private applyHandoffHighlight(fieldIds: string[]): void {
+    for (const id of fieldIds) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      el.classList.remove('wvp-handoff-highlight');
+      void (el as HTMLElement).offsetWidth;
+      el.classList.add('wvp-handoff-highlight');
+      setTimeout(() => el.classList.remove('wvp-handoff-highlight'), 2300);
+    }
   }
 
   private syncThermalPathUI(): void {
@@ -705,12 +938,59 @@ export class ThermalWorkbenchController {
     document.getElementById('thermCloseTopBtn')?.addEventListener('click', () => this.closeModal());
     document.getElementById('thermCloseBottomBtn')?.addEventListener('click', () => this.closeModal());
 
+    // Floating Cursor-Pick & Viewport Resize Sync
+    document.getElementById('thermPickCursorsHeaderBtn')?.addEventListener('click', () => this.enterCursorPickMode());
+    document.getElementById('thermApplyCursorPickBtn')?.addEventListener('click', () => this.exitCursorPickMode(true));
+    document.getElementById('thermCancelCursorPickBtn')?.addEventListener('click', () => this.exitCursorPickMode(false));
+    window.addEventListener('wvp-scope-hud-sync', () => {
+      if (this.cursorPickActive) this.updateCursorPickReadout();
+    });
+    window.addEventListener('resize', () => this.syncDockHint());
+
+    // Global Channel Mapping Bar <-> Tab Selects
+    for (const binding of ThermalWorkbenchController.GLOBAL_MAP_BINDINGS) {
+      document.getElementById(binding.globalId)?.addEventListener('change', (ev) => {
+        if (this.isSyncingGlobalMap) return;
+        const val = (ev.target as HTMLSelectElement).value;
+        if (!val) return;
+        this.isSyncingGlobalMap = true;
+        try {
+          for (const targetId of binding.targets) {
+            const targetSel = document.getElementById(targetId) as HTMLSelectElement | null;
+            if (!targetSel) continue;
+            const hasOption = Array.from(targetSel.options).some((opt) => opt.value === val);
+            if (hasOption) {
+              targetSel.value = val;
+              targetSel.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          }
+        } finally {
+          this.isSyncingGlobalMap = false;
+        }
+      });
+      for (const targetId of binding.targets) {
+        document.getElementById(targetId)?.addEventListener('change', () => {
+          if (!this.isSyncingGlobalMap) this.syncGlobalMapFromTabs();
+        });
+      }
+    }
+
     // Tabs
     document.getElementById('thermalTabDeconvBtn')?.addEventListener('click', () => this.switchTab('deconv'));
     document.getElementById('thermalTabLossBtn')?.addEventListener('click', () => this.switchTab('loss'));
     document.getElementById('thermalTabSoaBtn')?.addEventListener('click', () => this.switchTab('soa'));
     document.getElementById('thermalTabFocBtn')?.addEventListener('click', () => this.switchTab('foc'));
     document.getElementById('thermalTabDptBtn')?.addEventListener('click', () => this.switchTab('dpt'));
+    document.getElementById('thermLossGoTab1Btn')?.addEventListener('click', () => this.switchTab('deconv'));
+    document.getElementById('focReturnToDynoBtn')?.addEventListener('click', () => {
+      window.dispatchEvent(new CustomEvent('wvp-switch-workspace', { detail: { target: 'focDyno' } }));
+    });
+    document.getElementById('focAnalysisTypeBar')?.querySelectorAll<HTMLButtonElement>('button[data-foc-analysis-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.focAnalysisMode as 'steady' | 'transient' | 'stall' | 'mission' | 'derating' | undefined;
+        if (mode) this.switchFocAnalysisMode(mode);
+      });
+    });
 
     // Tab 1 controls
     document.getElementById('thermModeSelect')?.addEventListener('change', (e: any) => {
@@ -811,13 +1091,13 @@ export class ThermalWorkbenchController {
       const tab = this.app.getActiveTab();
       const gateSel = document.getElementById('thermGateSelect') as HTMLSelectElement | null;
       if (!tab || !tab.cursors.enabled || tab.cursors.x1 === null || tab.cursors.x2 === null) {
-        this.app.showToast('Enable X cursors on the scope first.', 'warn');
+        this.enterCursorPickMode();
         return;
       }
       if (gateSel) gateSel.value = 'cursors';
       const xMin = Math.min(tab.cursors.x1, tab.cursors.x2);
       const xMax = Math.max(tab.cursors.x1, tab.cursors.x2);
-      this.app.showToast(`Thermal gate locked to Cursors [${formatEng(xMin, 's', 3)} ~ ${formatEng(xMax, 's', 3)}]`, 'info');
+      this.app.showToast(`热门控已锁定至 X1~X2 游标 [${formatEng(xMin, 's', 3)} ~ ${formatEng(xMax, 's', 3)}]`, 'info');
     });
 
     document.getElementById('thermLoadDemoBtn')?.addEventListener('click', () => {
@@ -1657,7 +1937,7 @@ export class ThermalWorkbenchController {
     const chId = (document.getElementById('thermTempChSelect') as HTMLSelectElement)?.value;
     const ch = tab?.channels[chId];
     if (!tab || !ch) {
-      this.app.showToast('Please select a Temperature / PCB / TSEP channel.', 'warn');
+      this.app.showToast('请先选择温度 / PCB / TSEP 通道。', 'warn');
       return;
     }
 
@@ -1915,7 +2195,7 @@ export class ThermalWorkbenchController {
       ctx.fillStyle = th.emptyText;
       ctx.font = '12px "IBM Plex Sans", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Select Temperature/TSEP channel & click "Run Deconvolution"', w / 2, h / 2);
+      ctx.fillText('选择温度 / TSEP 通道后点击「运行反演」', w / 2, h / 2);
       return;
     }
 
@@ -2260,15 +2540,35 @@ export class ThermalWorkbenchController {
 
   private updateCauerSummaryBox(): void {
     const el = document.getElementById('thermLossCauerSummary');
-    if (!el) return;
-    const rTot = this.activeCauerStages.reduce((s, st) => s + st.r, 0);
-    el.innerText = `${this.cauerSourceLabel} | 阶数=${this.activeCauerStages.length} | Rth=${rTot.toFixed(4)} °C/W`;
     const isFallback = this.focModelSource === 'fallback_default';
-    el.classList.toggle('text-amber-300', isFallback);
-    el.classList.toggle('text-emerald-300', !isFallback);
-    el.title = isFallback
-      ? '软件回退 RC 参数，不对应任何具体 MOSFET 或 PCB。仅用于演示和验证计算链路，不可将结果作为真实 Tj、热设计裕量或器件选型结论。请先导入/反演目标器件的 ZthJC(t) 或已验证 Cauer 网络。'
-      : '当前网络来源于 Tab 1 热阻抗反演；请确认热路径与测温位置匹配。焊盘到环境模型输出为 Tpad 等效温度，不是芯片真实 Tj。';
+    if (el) {
+      const rTot = this.activeCauerStages.reduce((s, st) => s + st.r, 0);
+      el.innerText = `${this.cauerSourceLabel} | 阶数=${this.activeCauerStages.length} | Rth=${rTot.toFixed(4)} °C/W`;
+      el.classList.toggle('text-amber-300', isFallback);
+      el.classList.toggle('text-emerald-300', !isFallback);
+      el.title = isFallback
+        ? '软件回退 RC 参数，不对应任何具体 MOSFET 或 PCB。仅用于演示和验证计算链路，不可将结果作为真实 Tj、热设计裕量或器件选型结论。请先导入/反演目标器件的 ZthJC(t) 或已验证 Cauer 网络。'
+        : '当前网络来源于 Tab 1 热阻抗反演；请确认热路径与测温位置匹配。焊盘到环境模型输出为 Tpad 等效温度，不是芯片真实 Tj。';
+    }
+    const fallbackBanner = document.getElementById('thermLossFallbackBanner');
+    if (fallbackBanner) fallbackBanner.classList.toggle('hidden', !isFallback);
+    const provTag = document.getElementById('thermLossProvenanceTag');
+    if (provTag) {
+      if (isFallback) {
+        provTag.textContent = '来源: 软件回退 ⚠ (仅链路验证)';
+        provTag.className = 'px-1.5 py-0.5 rounded-xs border border-amber-600/50 bg-amber-950/35 text-amber-300';
+      } else if (this.focModelSource === 'tab1_extracted') {
+        const isPad = this.activePathMode === 'pad_ambient';
+        provTag.textContent = isPad
+          ? `来源: Tab 1 反演 (${this.activeCauerStages.length}阶 · 焊盘等效)`
+          : `来源: Tab 1 实测反演 (${this.activeCauerStages.length}阶)`;
+        provTag.className = 'px-1.5 py-0.5 rounded-xs border border-emerald-600/60 bg-emerald-950/35 text-emerald-300';
+      } else {
+        provTag.textContent = '来源: Demo 默认模型';
+        provTag.className = 'px-1.5 py-0.5 rounded-xs border border-cyan-600/60 bg-cyan-950/35 text-cyan-300';
+      }
+    }
+    this.updateFocDataFlowBar();
   }
 
   private runLossAndTjSimulation(): void {
@@ -2278,7 +2578,7 @@ export class ThermalWorkbenchController {
     const vdsCh = tab?.channels[vdsId];
     const idsCh = tab?.channels[idsId];
     if (!tab || !vdsCh || !idsCh) {
-      this.app.showToast('Please select valid Vds and Ids channels.', 'warn');
+      this.app.showToast('请先选择有效的 Vds 与 Ids 通道。', 'warn');
       return;
     }
 
@@ -2441,7 +2741,7 @@ export class ThermalWorkbenchController {
       ctx.fillStyle = th.emptyText;
       ctx.font = '11px "IBM Plex Sans", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Run Loss & Tj(t) to preview stripped P_loss(t) & closed-loop Tj(t).', w / 2, h / 2);
+      ctx.fillText('点击左侧「运行损耗剥离与 Tj(t)」以预览 P_loss(t) 与闭环 Tj(t)', w / 2, h / 2);
       return;
     }
     if (res.incomplete) {
@@ -2765,7 +3065,7 @@ export class ThermalWorkbenchController {
     const vdsCh = tab?.channels[vdsId];
     const idsCh = tab?.channels[idsId];
     if (!tab || !vdsCh || !idsCh) {
-      this.app.showToast('Please select valid Vds and Ids channels for Dynamic SOA.', 'warn');
+      this.app.showToast('请先选择有效的 Vds 与 Ids 通道以评估动态 SOA。', 'warn');
       return;
     }
 
@@ -3313,9 +3613,10 @@ export class ThermalWorkbenchController {
       const tbody = document.getElementById('focSwitchTableBody');
       if (tbody) {
         tbody.innerHTML =
-          '<tr><td colspan="8" class="px-2 py-3 text-center text-slate-500 font-sans">参数或通道已变更，请重新点击 Run 6-MOS Coupled Tj(t) 刷新结果。</td></tr>';
+          '<tr><td colspan="8" class="px-2 py-3 text-center text-slate-500 font-sans">参数或通道已变更，请在左侧重新运行评估刷新结果。</td></tr>';
       }
       this.renderFocWarnings();
+      this.updateFocDataFlowBar();
     }
     if (this.activeTab === 'foc') {
       this.drawFocCanvas();
@@ -3642,6 +3943,7 @@ export class ThermalWorkbenchController {
         ? 'px-1.5 py-0.5 bg-emerald-950/70 border border-emerald-500/60 text-emerald-300 font-mono text-[10px] rounded-xs'
         : 'px-1.5 py-0.5 bg-red-950/70 border border-red-500/60 text-red-300 font-mono text-[10px] rounded-xs';
     }
+    this.updateFocDataFlowBar();
   }
 
   private syncFocViewButtons(): void {
@@ -3904,9 +4206,11 @@ export class ThermalWorkbenchController {
       const { mos, ctrl, model } = this.readFocParams();
       const result = simulateFoc6MosSteadyState({ model, mos, ctrl, operatingPoint: point, integrationSamples: 1440 });
       this.lastFocSteadyResult = result;
+      this.switchFocAnalysisMode('steady');
       this.renderFocSteadyOperatingPoint();
       this.renderFocSteadyResult(result);
       this.renderFocWarnings(result.warnings);
+      this.updateFocDataFlowBar();
       const thermalPointUsable = result.steadyConverged && !result.thermalRunaway;
       const isQualified = result.resultQualification === 'DEVICE_PARAMETERIZED' && thermalPointUsable && result.powerBalanceStatus !== 'EXCEEDS_BUDGET';
       const toastMessage = !thermalPointUsable
@@ -3916,6 +4220,7 @@ export class ThermalWorkbenchController {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.lastFocSteadyResult = null;
+      this.updateFocDataFlowBar();
       this.renderFocWarnings([`恒定工况计算失败：${message}`]);
       const box = document.getElementById('focSteadyResultBox');
       if (box) box.classList.add('hidden');
@@ -3926,7 +4231,7 @@ export class ThermalWorkbenchController {
   private runFocSimulation(): void {
     const sel = this.getFocSelectedChannels();
     if (!sel) {
-      this.app.showToast('Please select Ia & Ib phase current channels (or click Load FOC 3-Ph Demo).', 'warn');
+      this.app.showToast('请先选择三相电流 Ia 与 Ib 通道（或点击「载入 FOC 三相示例」）。', 'warn');
       return;
     }
     if (sel.iaCh.id === sel.ibCh.id) {
@@ -3999,6 +4304,9 @@ export class ThermalWorkbenchController {
         });
       }
 
+      this.focCanvasMode = 'tj';
+      this.syncFocViewButtons();
+      this.updateFocDataFlowBar();
       this.drawFocCanvas();
       const dutyNote = res.dutySource === 'external' ? '外部 Duty_A/B/C' : ctrl.modulation;
       const steadyNote = res.steadyThermalRunaway ? '稳态热失控!' : `稳态~${res.tjSteadyMaxEstC.toFixed(1)}°C`;
@@ -4163,7 +4471,7 @@ export class ThermalWorkbenchController {
   private runFocControlSweepAnalysis(): void {
     const sel = this.getFocSelectedChannels();
     if (!sel) {
-      this.app.showToast('Please select Ia & Ib channels first (or Load FOC 3-Ph Demo).', 'warn');
+      this.app.showToast('请先选择 Ia 与 Ib 通道（或载入 FOC 三相示例）。', 'warn');
       return;
     }
     if (sel.iaCh.id === sel.ibCh.id) {
@@ -4252,7 +4560,7 @@ export class ThermalWorkbenchController {
         ctx.fillStyle = th.emptyText;
         ctx.font = '12px "IBM Plex Sans", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText('Click "Load FOC 3-Ph Demo" or "Run 6-MOS Coupled Tj(t)"', w / 2, h / 2);
+        ctx.fillText('在左侧选择分析类型并运行评估，或点击「载入 FOC 三相示例」', w / 2, h / 2);
         return;
       }
       drawGrid();
@@ -4926,8 +5234,7 @@ export class ThermalWorkbenchController {
     if (openModal) {
       this.openModal();
       this.switchTab('foc');
-      const details = document.getElementById('focMissionProfileCard') as HTMLDetailsElement | null;
-      if (details) details.open = true;
+      this.switchFocAnalysisMode('mission');
     }
     this.renderMissionStageTable();
     this.app.showToast(
@@ -5010,6 +5317,8 @@ export class ThermalWorkbenchController {
     this.activeFocHandoffNote = null;
     this.activeFocSteadyPoint = null;
     this.lastFocSteadyResult = null;
+    this.renderFocHandoffBanner(false);
+    this.switchFocAnalysisMode('transient');
     this.renderFocSteadyOperatingPoint();
     this.updateCauerSummaryBox();
     this.invalidateFocCaches(true);
@@ -5060,6 +5369,29 @@ export class ThermalWorkbenchController {
       payload.handoffNote ||
       '已从外部导入固定 FOC 工况；开关/热系数 α、Esw、Eoss、Qrr、Vref、Iref 仍采用当前 MOS Thermal 面板数值。';
     this.activeFocSteadyPoint = payload.steadyOperatingPoint;
+    this.switchFocAnalysisMode('steady');
+    this.renderFocHandoffBanner(true, this.activeFocHandoffNote);
+    this.applyHandoffHighlight([
+      'focIaSelect',
+      'focIbSelect',
+      'focIcSelect',
+      'focVbusSelect',
+      'focDaSelect',
+      'focDbSelect',
+      'focDcSelect',
+      'focGateSelect',
+      'focVbusConstInput',
+      'focTambInput',
+      'focModSelect',
+      'focModDepthInput',
+      'focPfAngleInput',
+      'focFswKhzInput',
+      'focTdeadNsInput',
+      'focRdsInput',
+      'focVsdInput',
+      'focRdsConfirmedChk',
+    ]);
+    this.updateFocDataFlowBar();
     this.renderFocSteadyOperatingPoint();
     // This workflow is explicitly constant-condition: calculate average losses and
     // coupled steady Tj directly. The waveform transient remains an explicit action.
@@ -5121,7 +5453,7 @@ export class ThermalWorkbenchController {
     const vdsCh = tab?.channels[vdsId];
     const idsCh = tab?.channels[idsId];
     if (!tab || !vgsCh || !vdsCh || !idsCh) {
-      this.app.showToast('Please select Vgs, Vds, and Ids channels (or Load DPT Demo).', 'warn');
+      this.app.showToast('请先选择 Vgs、Vds 和 Ids 通道（或点击「载入 DPT 示例」）。', 'warn');
       return;
     }
 
@@ -5223,7 +5555,9 @@ export class ThermalWorkbenchController {
     this.activeFocHandoffNote = `已同步 Tab 5 双脉冲实测开关损耗 (已自动勾选 Esw 含 Qrr 防重复叠加): Esw=${res.eSwTotalUj.toFixed(2)}µJ (Eon=${res.eOnUj.toFixed(1)} [净 ${res.eOnSansQrrUj.toFixed(1)}] + Eoff=${res.eOffUj.toFixed(1)}), Qrr=${res.qRrNc.toFixed(1)}nC @ Vref=${res.vBusSteadyV.toFixed(1)}V, Iref=${res.iLoadA.toFixed(1)}A。`;
     this.invalidateFocCaches(true);
     this.switchTab('foc');
-    this.app.showToast('Synced DPT Esw, Qrr (eonIncludesQrr=true), Vref, Iref into Tab 4 FOC 6-MOS.', 'info');
+    this.updateFocDataFlowBar();
+    this.applyHandoffHighlight(['focEswInput', 'focQrrInput', 'focVrefInput', 'focIrefInput', 'focEonIncludesQrrChk']);
+    this.app.showToast('已同步 DPT 实测 Esw、Qrr (默认含 Qrr)、Vref、Iref 到 Tab 4 FOC 6-MOS。', 'info');
   }
 
   private addCurrentDptPointToMatrix(): void {
@@ -5410,7 +5744,7 @@ export class ThermalWorkbenchController {
       ctx.fillStyle = th.emptyText;
       ctx.font = '11px "IBM Plex Sans", sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Click "Load DPT Demo" or select Vgs/Vds/Ids and run "Analyze DPT Pulse".', w / 2, h / 2);
+      ctx.fillText('点击左侧「载入 DPT 示例」或选择 Vgs/Vds/Ids 后点击「分析 DPT 脉冲」', w / 2, h / 2);
       return;
     }
 

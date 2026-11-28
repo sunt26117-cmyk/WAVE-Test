@@ -110,8 +110,9 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
     return getActiveScopeTab();
   }, [getActiveScopeTab, scopeTick, activeTab]);
 
-  // Tab 3 Thermal export point
+  // Tab 3 Thermal export point & handoff sync fingerprint
   const [exportPoint, setExportPoint] = useState({ vMeasV: 13.5, iBusA: 1.06, nRpm: 1000 });
+  const [lastThermalHandoffFp, setLastThermalHandoffFp] = useState<string | null>(null);
 
   // Python source bundle modal
   const [showPythonModal, setShowPythonModal] = useState(false);
@@ -257,21 +258,27 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
           <nav className="flex items-center gap-4 text-xs font-medium">
             {(
               [
-                ['tab1', '01. 测功仪标定与 Map'],
-                ['tab2', '02. 运行态推算与告警'],
-                ['tab3', '03. 6-MOS 波形与导出'],
-                ['tab4', '04. 动态 dq 瞬态仿真'],
+                ['tab1', '01. 测功仪标定与 Map', isOpenLoopDemo || isClosedLoopDemo || isParamsDemo],
+                ['tab2', '02. 运行态推算与告警', isLogDemo || isParamsDemo],
+                ['tab3', '03. 稳态评估与交接', isExportPointDemo || isParamsDemo],
+                ['tab4', '04. 动态 dq 瞬态仿真', false],
               ] as const
-            ).map(([k, lbl]) => (
+            ).map(([k, lbl, hasDemo]) => (
               <button
                 key={k}
                 type="button"
                 onClick={() => setActiveTab(k)}
-                className={`border-b-2 py-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 border-b-2 py-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   activeTab === k ? 'dyno-tab-active font-semibold' : 'border-transparent dyno-text-muted hover:dyno-text-primary'
                 }`}
+                title={hasDemo && (k === 'tab2' || k === 'tab3') ? '当前仍包含演示基准参数或默认工况' : undefined}
               >
-                {lbl}
+                <span>{lbl}</span>
+                {hasDemo && (k === 'tab2' || k === 'tab3') && (
+                  <span className="text-[10px] text-amber-400 leading-none" aria-label="包含演示基准">
+                    ▲
+                  </span>
+                )}
               </button>
             ))}
 
@@ -490,6 +497,8 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
                 onSendToSixMosThermal(payload);
               }}
               onAppendMissionStage={onAppendMissionStage}
+              lastHandoffFp={lastThermalHandoffFp}
+              onHandoffSuccess={(fp) => setLastThermalHandoffFp(fp)}
               onNotify={showToast}
             />
           )}

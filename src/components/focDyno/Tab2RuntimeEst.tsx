@@ -58,7 +58,7 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
   onSendTabToScope,
   onNotify,
 }) => {
-  const [subMode, setSubMode] = useState<'single' | 'batch'>('single');
+  const [subMode, setSubMode] = useState<'reverse' | 'forward' | 'batch'>('reverse');
 
   // Single point inverse state
   const [vMeas, setVMeas] = useState<number>(13.5);
@@ -410,6 +410,13 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
     );
   };
 
+  const activeDiagAlerts = subMode === 'forward' ? fwdRes.alerts : singleRes.alerts;
+  const activeDiagSummary = subMode === 'forward'
+    ? fwdRes.alerts.invalidBus
+      ? '母线压降异常'
+      : '正向校验闭环'
+    : MODE_LABELS[singleRes.mode];
+
   return (
     <div className="space-y-4">
       {/* Sub-mode switcher */}
@@ -417,12 +424,21 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
         <div className="dyno-well flex items-center gap-1 rounded-sm border p-0.5">
           <button
             type="button"
-            onClick={() => setSubMode('single')}
+            onClick={() => setSubMode('reverse')}
             className={`rounded-xs px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-              subMode === 'single' ? 'dyno-seg-active' : 'dyno-text-muted hover:dyno-text-primary'
+              subMode === 'reverse' ? 'dyno-seg-active' : 'dyno-text-muted hover:dyno-text-primary'
             }`}
           >
-            单点实时推算与正向校验
+            逆向推算
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubMode('forward')}
+            className={`rounded-xs px-3 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+              subMode === 'forward' ? 'dyno-seg-active' : 'dyno-text-muted hover:dyno-text-primary'
+            }`}
+          >
+            正向校验
           </button>
           <button
             type="button"
@@ -431,11 +447,11 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
               subMode === 'batch' ? 'dyno-seg-active' : 'dyno-text-muted hover:dyno-text-primary'
             }`}
           >
-            批量运行日志与示波器联动
+            批量日志
           </button>
         </div>
 
-        {subMode === 'single' && (
+        {subMode === 'reverse' && (
           <button
             type="button"
             onClick={() => onSendPointToExport({ vMeasV: vMeas, iBusA: iBus, nRpm })}
@@ -447,11 +463,47 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
         )}
       </div>
 
-      {subMode === 'single' ? (
+      {subMode !== 'batch' ? (
         <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-            {/* Reverse Estimation Card */}
-            <div className="dyno-card space-y-4 rounded-sm border p-4">
+          {/* Top Compact Safety Diagnostic Summary Strip */}
+          <div className="dyno-card flex flex-wrap items-center justify-between gap-2 rounded-sm border px-4 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 font-mono tabular-nums">
+              <span className="font-sans text-[11px] dyno-text-muted">安全诊断摘要:</span>
+              <span
+                className={`rounded-xs border px-2 py-0.5 font-semibold ${
+                  activeDiagAlerts.invalidBus || activeDiagAlerts.regenLimit
+                    ? 'dyno-alert-danger'
+                    : activeDiagAlerts.zeroDrift
+                    ? 'dyno-alert-info'
+                    : 'dyno-alert-ok'
+                }`}
+              >
+                {activeDiagSummary}
+              </span>
+              {activeDiagAlerts.lowSpeed && (
+                <span className="rounded-xs border px-2 py-0.5 dyno-alert-warn">▲ 低速 SNR</span>
+              )}
+              {(activeDiagAlerts.cmdSat || activeDiagAlerts.motorSat) && (
+                <span className="rounded-xs border px-2 py-0.5 dyno-alert-warn">▲ 调制比饱和</span>
+              )}
+              {activeDiagAlerts.lowFreqThermal && (
+                <span className="rounded-xs border px-2 py-0.5 dyno-alert-danger">✖ 低频/堵转发热</span>
+              )}
+              {activeDiagAlerts.iqSignAmbiguous && (
+                <span className="rounded-xs border px-2 py-0.5 dyno-alert-warn">▲ 双根/符号歧义</span>
+              )}
+            </div>
+            <span className="font-mono text-[11px] tabular-nums dyno-text-muted">
+              {subMode === 'reverse'
+                ? `m_mot=${Number.isFinite(singleRes.mMotor) ? singleRes.mMotor.toFixed(3) : '--'} · m_cmd=${Number.isFinite(singleRes.mCmd) ? singleRes.mCmd.toFixed(3) : '--'} · fe=${singleRes.feHz.toFixed(1)} Hz`
+                : `m_mot=${Number.isFinite(fwdRes.mMotor) ? fwdRes.mMotor.toFixed(3) : '--'} · m_cmd=${Number.isFinite(fwdRes.mCmd) ? fwdRes.mCmd.toFixed(3) : '--'} · Iq=${fwdIq.toFixed(2)} A`}
+            </span>
+          </div>
+
+          {subMode === 'reverse' ? (
+            <>
+              {/* Reverse Estimation Card */}
+              <div className="dyno-card space-y-4 rounded-sm border p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-sm font-semibold dyno-text-primary">逆向推算：实测 (V_meas, I_bus, n) → Iq &amp; 双 Vq</h3>
@@ -558,8 +610,12 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
               </div>
             </div>
 
-            {/* Forward Verification Card */}
-            <div className="dyno-card space-y-4 rounded-sm border p-4">
+            {renderAlertsBar(singleRes)}
+            </>
+          ) : (
+            <>
+              {/* Forward Verification Card */}
+              <div className="dyno-card space-y-4 rounded-sm border p-4">
               <div>
                 <h3 className="text-sm font-semibold dyno-text-primary">正向校验：给定 (Iq, n, V_meas) → 反算 I_bus</h3>
                 <p className="text-xs dyno-text-muted">与逆向二次求解闭环互验，核对母线压降与端电压一致性</p>
@@ -641,17 +697,18 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
                       setVMeas(fwdV);
                       setIBus(Number(fwdRes.iBusEstA.toFixed(5)));
                       setNRpm(fwdN);
+                      setSubMode('reverse');
+                      onNotify('已填入正向反算工况并切换至逆向推算');
                     }}
                     className="dyno-btn-ghost mt-0.5 rounded-sm border px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer whitespace-nowrap"
                   >
-                    填入左侧反推验证
+                    填入逆向推算验证
                   </button>
                 </div>
               </div>
             </div>
-          </div>
-
-          {renderAlertsBar(singleRes)}
+            </>
+          )}
         </div>
       ) : (
         <div className="space-y-4">

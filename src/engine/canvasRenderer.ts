@@ -22,6 +22,7 @@ import {
   getChannelDisplayValue,
   ensureChannelScaleOffset,
   syncChannelBoundsFromScaleOffset,
+  getTabViewTimeBounds,
   HORIZONTAL_DIVISIONS,
   VERTICAL_DIVISIONS,
 } from '../modules/oscilloscopeScale';
@@ -398,42 +399,7 @@ export function getTimeBoundsForView(
   tab: TabState,
   ch?: WaveformChannel
 ): { tStart: number; tEnd: number; tSpan: number; dt: number } {
-  const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-  const refCh = primaryCh || ch;
-  if (!refCh || refCh.t.length === 0) {
-    return { tStart: 0, tEnd: 0.01, tSpan: 0.01, dt: 1e-4 };
-  }
-  const refT =
-    refCh.timeShiftBaseT && refCh.timeShiftBaseT.length === refCh.t.length
-      ? refCh.timeShiftBaseT
-      : refCh.t;
-  const n = refT.length;
-  const dt = refCh.dt || (n > 1 ? (refT[n - 1] - refT[0]) / (n - 1) : 1e-4);
-  const sIdx = tab.view.startIndex;
-  const eIdx = Math.max(sIdx + 1, tab.view.endIndex);
-
-  let tStart: number;
-  if (sIdx < 0) {
-    tStart = refT[0] + sIdx * dt;
-  } else if (sIdx < n) {
-    tStart = refT[sIdx];
-  } else {
-    tStart = refT[n - 1] + (sIdx - n + 1) * dt;
-  }
-
-  let tEnd: number;
-  if (eIdx <= 0) {
-    tEnd = refT[0] + eIdx * dt;
-  } else if (eIdx < n) {
-    tEnd = refT[eIdx];
-  } else if (n >= 2) {
-    tEnd = refT[n - 1] + (eIdx - n) * dt;
-  } else {
-    tEnd = refT[0] + eIdx * dt;
-  }
-
-  const tSpan = Math.max(dt * 1e-3, tEnd - tStart);
-  return { tStart, tEnd, tSpan, dt };
+  return getTabViewTimeBounds(tab, ch);
 }
 
 /**
@@ -1365,8 +1331,65 @@ export function drawTriggerLine(
   ctx.restore();
 }
 
+export interface OffscreenCursorBadge {
+  which: 'x1' | 'x2';
+  side: 'left' | 'right';
+  label: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function getOffscreenCursorBadgeRects(tab: TabState, p: PlotArea): OffscreenCursorBadge[] {
+  const mode = resolveCursorMode(tab);
+  if (mode === 'off' || tab.plotMode !== 'time') return [];
+  if (mode !== 'x' && mode !== 'xy' && mode !== 'track') return [];
+
+  const { tStart, tSpan } = getTimeBoundsForView(tab);
+  if (!(tSpan > 0)) return [];
+
+  const badges: OffscreenCursorBadge[] = [];
+  const badgeW = 34;
+  const badgeH = 14;
+  let leftOffset = 0;
+  let rightOffset = 0;
+
+  const check = (which: 'x1' | 'x2', val: number | null) => {
+    if (val === null) return;
+    const px = p.x + ((val - tStart) / tSpan) * p.width;
+    if (px < p.x - 0.5) {
+      badges.push({
+        which,
+        side: 'left',
+        label: which === 'x1' ? '◀X1' : '◀X2',
+        x: p.x + 4 + leftOffset * (badgeW + 4),
+        y: p.y - 15,
+        width: badgeW,
+        height: badgeH,
+      });
+      leftOffset++;
+    } else if (px > p.x + p.width + 0.5) {
+      badges.push({
+        which,
+        side: 'right',
+        label: which === 'x1' ? 'X1▶' : 'X2▶',
+        x: p.x + p.width - 4 - badgeW - rightOffset * (badgeW + 4),
+        y: p.y - 15,
+        width: badgeW,
+        height: badgeH,
+      });
+      rightOffset++;
+    }
+  };
+
+  check('x1', tab.cursors.x1);
+  check('x2', tab.cursors.x2);
+  return badges;
+}
+
 /**
- * Draws X, Y, X+Y, and Waveform Tracking cursors + compact live readout HUD.
+ * Draws Interactive Cursors (X, Y, X+Y, Track) with live readout badges.
  */
 export function drawCursors(
   ctx: CanvasRenderingContext2D,
@@ -1399,44 +1422,15 @@ export function drawCursors(
   if (showX && tSpan > 0) {
     if (cursors.x1 !== null) {
       x1Px = p.x + ((cursors.x1 - tStart) / tSpan) * p.width;
-      if (x1Px >= p.x && x1Px <= p.x + p.width) {
-        ctx.strokeStyle = theme.cursor;
-        ctx.lineWidth = 1.25;
-        ctx.setLineDash([5, 3]);
-        ctx.beginPath();
-        ctx.moveTo(x1Px, p.y);
-        ctx.lineTo(x1Px, p.y + p.height);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.fillStyle = theme.cursor;
-        ctx.fillRect(x1Px - 10, p.y - 14, 20, 13);
-        ctx.fillStyle = theme.isLight ? '#ffffff' : '#080b0f';
-        ctx.textAlign = 'center';
-        ctx.fillText('X1', x1Px, p.y - 4);
-      }
     }
-
     if (cursors.x2 !== null) {
       x2Px = p.x + ((cursors.x2 - tStart) / tSpan) * p.width;
-      if (x2Px >= p.x && x2Px <= p.x + p.width) {
-        ctx.strokeStyle = theme.cursor;
-        ctx.lineWidth = 1.25;
-        ctx.setLineDash([5, 3]);
-        ctx.beginPath();
-        ctx.moveTo(x2Px, p.y);
-        ctx.lineTo(x2Px, p.y + p.height);
-        ctx.stroke();
-        ctx.setLineDash([]);
-
-        ctx.fillStyle = theme.cursor;
-        ctx.fillRect(x2Px - 10, p.y - 14, 20, 13);
-        ctx.fillStyle = theme.isLight ? '#ffffff' : '#080b0f';
-        ctx.textAlign = 'center';
-        ctx.fillText('X2', x2Px, p.y - 4);
-      }
     }
 
+    const x1InView = x1Px !== null && x1Px >= p.x - 0.5 && x1Px <= p.x + p.width + 0.5;
+    const x2InView = x2Px !== null && x2Px >= p.x - 0.5 && x2Px <= p.x + p.width + 0.5;
+
+    // Shaded interval between X1 and X2 (drawn beneath lines, cleanly clipped to plot area)
     if (x1Px !== null && x2Px !== null) {
       const left = Math.max(p.x, Math.min(x1Px, x2Px));
       const right = Math.min(p.x + p.width, Math.max(x1Px, x2Px));
@@ -1444,6 +1438,65 @@ export function drawCursors(
         ctx.fillStyle = theme.cursorFill;
         ctx.fillRect(left, p.y, right - left, p.height);
       }
+    }
+
+    // Draw vertical lines for in-view cursors
+    const drawXLine = (px: number) => {
+      const clampedPx = Math.max(p.x, Math.min(p.x + p.width, px));
+      ctx.strokeStyle = theme.cursor;
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(clampedPx, p.y);
+      ctx.lineTo(clampedPx, p.y + p.height);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
+
+    if (x1InView && x1Px !== null) drawXLine(x1Px);
+    if (x2InView && x2Px !== null) drawXLine(x2Px);
+
+    // Compute non-overlapping top badge X positions when both X1 and X2 are on-screen
+    const badgeW = 20;
+    let b1Center = x1InView && x1Px !== null ? Math.max(p.x + badgeW / 2, Math.min(p.x + p.width - badgeW / 2, x1Px)) : null;
+    let b2Center = x2InView && x2Px !== null ? Math.max(p.x + badgeW / 2, Math.min(p.x + p.width - badgeW / 2, x2Px)) : null;
+
+    if (b1Center !== null && b2Center !== null && Math.abs(b2Center - b1Center) < badgeW + 2) {
+      const mid = (b1Center + b2Center) / 2;
+      const halfGap = (badgeW + 2) / 2;
+      if (b1Center <= b2Center) {
+        b1Center = Math.max(p.x + badgeW / 2, mid - halfGap);
+        b2Center = Math.min(p.x + p.width - badgeW / 2, b1Center + badgeW + 2);
+        if (b2Center - b1Center < badgeW + 2) b1Center = Math.max(p.x + badgeW / 2, b2Center - (badgeW + 2));
+      } else {
+        b2Center = Math.max(p.x + badgeW / 2, mid - halfGap);
+        b1Center = Math.min(p.x + p.width - badgeW / 2, b2Center + badgeW + 2);
+        if (b1Center - b2Center < badgeW + 2) b2Center = Math.max(p.x + badgeW / 2, b1Center - (badgeW + 2));
+      }
+    }
+
+    const drawXBadge = (centerX: number, label: string) => {
+      ctx.fillStyle = theme.cursor;
+      ctx.fillRect(centerX - badgeW / 2, p.y - 14, badgeW, 13);
+      ctx.fillStyle = theme.isLight ? '#ffffff' : '#080b0f';
+      ctx.textAlign = 'center';
+      ctx.fillText(label, centerX, p.y - 4);
+    };
+
+    if (b1Center !== null) drawXBadge(b1Center, 'X1');
+    if (b2Center !== null) drawXBadge(b2Center, 'X2');
+
+    // Draw directional off-screen badges when a cursor is anchored outside the zoomed viewport
+    const offscreenBadges = getOffscreenCursorBadgeRects(tab, p);
+    for (const b of offscreenBadges) {
+      ctx.fillStyle = theme.hudBg;
+      ctx.fillRect(b.x, b.y, b.width, b.height);
+      ctx.strokeStyle = theme.cursor;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(b.x, b.y, b.width, b.height);
+      ctx.fillStyle = theme.cursor;
+      ctx.textAlign = 'center';
+      ctx.fillText(b.label, b.x + b.width / 2, b.y + 10.5);
     }
   }
 
@@ -1458,11 +1511,35 @@ export function drawCursors(
   }
 
   if ((showY || showTrack) && vRange > 0) {
-    const drawHorizontalCursor = (val: number | null, label: string, pxAtTime: number | null) => {
-      if (val === null) return;
+    const computeYPx = (val: number | null): number | null => {
+      if (val === null) return null;
       const yFrac = (val - targetCh.vMin) / vRange;
       const yPx = targetArea.y + targetArea.height - yFrac * targetArea.height;
-      if (yPx < targetArea.y || yPx > targetArea.y + targetArea.height) return;
+      if (yPx < targetArea.y - 0.5 || yPx > targetArea.y + targetArea.height + 0.5) return null;
+      return Math.max(targetArea.y, Math.min(targetArea.y + targetArea.height, yPx));
+    };
+
+    const y1Px = computeYPx(y1Val);
+    const y2Px = computeYPx(y2Val);
+    const badgeH = 12;
+    let b1Top = y1Px !== null ? Math.max(targetArea.y + 2, Math.min(targetArea.y + targetArea.height - badgeH - 2, y1Px - badgeH - 2)) : null;
+    let b2Top = y2Px !== null ? Math.max(targetArea.y + 2, Math.min(targetArea.y + targetArea.height - badgeH - 2, y2Px - badgeH - 2)) : null;
+    if (b1Top !== null && b2Top !== null && Math.abs(b2Top - b1Top) < badgeH + 2) {
+      const mid = (b1Top + b2Top) / 2;
+      const half = (badgeH + 2) / 2;
+      if (b1Top <= b2Top) {
+        b1Top = Math.max(targetArea.y + 2, mid - half);
+        b2Top = Math.min(targetArea.y + targetArea.height - badgeH - 2, b1Top + badgeH + 2);
+        if (b2Top - b1Top < badgeH + 2) b1Top = Math.max(targetArea.y + 2, b2Top - (badgeH + 2));
+      } else {
+        b2Top = Math.max(targetArea.y + 2, mid - half);
+        b1Top = Math.min(targetArea.y + targetArea.height - badgeH - 2, b2Top + badgeH + 2);
+        if (b1Top - b2Top < badgeH + 2) b2Top = Math.max(targetArea.y + 2, b1Top - (badgeH + 2));
+      }
+    }
+
+    const drawHorizontalCursor = (yPx: number | null, badgeTop: number | null, label: string, pxAtTime: number | null) => {
+      if (yPx === null || badgeTop === null) return;
 
       ctx.strokeStyle = theme.cursorY;
       ctx.lineWidth = 1.2;
@@ -1473,12 +1550,12 @@ export function drawCursors(
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Y badge inside left margin of targetArea
+      // Y badge strictly inside left margin of targetArea
       ctx.fillStyle = theme.cursorY;
-      ctx.fillRect(targetArea.x + 4, yPx - 14, 20, 12);
+      ctx.fillRect(targetArea.x + 4, badgeTop, 20, badgeH);
       ctx.fillStyle = theme.isLight ? '#ffffff' : '#080b0f';
       ctx.textAlign = 'center';
-      ctx.fillText(label, targetArea.x + 14, yPx - 4.5);
+      ctx.fillText(label, targetArea.x + 14, badgeTop + 9.5);
 
       if (showTrack && pxAtTime !== null && pxAtTime >= p.x && pxAtTime <= p.x + p.width) {
         ctx.strokeStyle = theme.text;
@@ -1491,14 +1568,14 @@ export function drawCursors(
       }
     };
 
-    drawHorizontalCursor(y1Val, 'Y1', x1Px);
-    drawHorizontalCursor(y2Val, 'Y2', x2Px);
+    drawHorizontalCursor(y1Px, b1Top, 'Y1', x1Px);
+    drawHorizontalCursor(y2Px, b2Top, 'Y2', x2Px);
 
     if (showY && y1Val !== null && y2Val !== null) {
-      const y1Px = targetArea.y + targetArea.height - ((y1Val - targetCh.vMin) / vRange) * targetArea.height;
-      const y2Px = targetArea.y + targetArea.height - ((y2Val - targetCh.vMin) / vRange) * targetArea.height;
-      const top = Math.max(targetArea.y, Math.min(y1Px, y2Px));
-      const bot = Math.min(targetArea.y + targetArea.height, Math.max(y1Px, y2Px));
+      const sy1 = targetArea.y + targetArea.height - ((y1Val - targetCh.vMin) / vRange) * targetArea.height;
+      const sy2 = targetArea.y + targetArea.height - ((y2Val - targetCh.vMin) / vRange) * targetArea.height;
+      const top = Math.max(targetArea.y, Math.min(sy1, sy2));
+      const bot = Math.min(targetArea.y + targetArea.height, Math.max(sy1, sy2));
       if (bot > top) {
         ctx.fillStyle = theme.isLight ? 'rgba(124, 58, 237, 0.08)' : 'rgba(167, 139, 250, 0.08)';
         ctx.fillRect(targetArea.x, top, targetArea.width, bot - top);

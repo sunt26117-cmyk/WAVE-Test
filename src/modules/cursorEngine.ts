@@ -4,68 +4,117 @@
  * during pan/zoom/scale operations, plus one-click Center Cursors (25% / 75%) recall.
  */
 
-import { TabState, WaveformChannel } from '../types/models';
-import { ensureChannelScaleOffset, syncChannelBoundsFromScaleOffset } from './oscilloscopeScale';
+import { TabState } from '../types/models';
+import {
+  ensureChannelScaleOffset,
+  syncChannelBoundsFromScaleOffset,
+  getTabViewTimeBounds,
+} from './oscilloscopeScale';
 
 const EDGE_MARGIN_RATIO = 0.02; // Keep 2% viewport edge margin
-
-function computeViewTimeSpan(
-  tab: TabState,
-  ch?: WaveformChannel
-): { tStart: number; tEnd: number; tSpan: number } {
-  const baseCh = ch || tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-  if (!baseCh || baseCh.t.length === 0) {
-    return { tStart: 0, tEnd: 0.01, tSpan: 0.01 };
-  }
-  const n = baseCh.t.length;
-  const dt = baseCh.dt || (n > 1 ? (baseCh.t[n - 1] - baseCh.t[0]) / (n - 1) : 1e-4);
-  const sIdx = Math.max(0, Math.min(n - 1, tab.view.startIndex));
-  const tStart = baseCh.t[sIdx];
-  const eIdx = Math.max(sIdx + 1, tab.view.endIndex);
-  const tEnd = eIdx < n ? baseCh.t[eIdx] : baseCh.t[n - 1] + (eIdx - (n - 1)) * dt;
-  const tSpan = Math.max(dt * 1e-3, tEnd - tStart);
-  return { tStart, tEnd, tSpan };
-}
+const MIN_CLAMP_SEPARATION_RATIO = 0.08; // Prevent X1/X2 from collapsing onto one line if both hit same edge
 
 /**
  * Clamps active cursors (X1/X2, Y1/Y2) within the current viewport boundaries with a 2% margin,
- * preventing cursors from ever drifting off-screen during panning, zooming, or vertical rescaling.
+ * using the exact same viewport time bounds as the canvas renderer, while preventing X1 & X2
+ * from collapsing onto the same coordinate if both fall beyond the same viewport edge.
  */
-export function clampCursorsToViewport(tab: TabState): void {
+function clampPairInsideBounds(
+  v1: number | null,
+  v2: number | null,
+  minVal: number,
+  maxVal: number,
+  minSep: number
+): [number | null, number | null] {
+  if (minVal > maxVal) return [v1, v2];
+  const prev1 = v1;
+  const prev2 = v2;
+  let c1 = v1 !== null ? Math.max(minVal, Math.min(maxVal, v1)) : null;
+  let c2 = v2 !== null ? Math.max(minVal, Math.min(maxVal, v2)) : null;
+
+  const clamped1 = prev1 !== null && c1 !== prev1;
+  const clamped2 = prev2 !== null && c2 !== prev2;
+
+  // Anti-collapse: whenever viewport clamping moves at least one cursor and squeezes the pair
+  // closer than minSep, keep them cleanly separated inside [minVal, maxVal] while preserving order.
+  if (c1 !== null && c2 !== null && (clamped1 || clamped2) && minSep > 0) {
+    const gap = Math.abs(c2 - c1);
+    if (gap < minSep) {
+      const order = (prev2 ?? c2) - (prev1 ?? c1);
+      const firstIs1 = order >= 0;
+      const hitLeft = (prev1 !== null && prev1 <= minVal) || (prev2 !== null && prev2 <= minVal);
+      const hitRight = (prev1 !== null && prev1 >= maxVal) || (prev2 !== null && prev2 >= maxVal);
+
+      if (hitLeft && !hitRight) {
+        if (firstIs1) {
+          c1 = minVal;
+          c2 = Math.min(maxVal, minVal + minSep);
+        } else {
+          c2 = minVal;
+          c1 = Math.min(maxVal, minVal + minSep);
+        }
+      } else if (hitRight && !hitLeft) {
+        if (firstIs1) {
+          c2 = maxVal;
+          c1 = Math.max(minVal, maxVal - minSep);
+        } else {
+          c1 = maxVal;
+          c2 = Math.max(minVal, maxVal - minSep);
+        }
+      } else {
+        const mid = (c1 + c2) / 2;
+        const half = minSep / 2;
+        let lo = Math.max(minVal, mid - half);
+        let hi = Math.min(maxVal, lo + minSep);
+        if (hi - lo < minSep) lo = Math.max(minVal, hi - minSep);
+        if (firstIs1) {
+          c1 = lo;
+          c2 = hi;
+        } else {
+          c2 = lo;
+          c1 = hi;
+        }
+      }
+    }
+  }
+
+  return [c1, c2];
+}
+
+export function clampCursorsToViewport(
+  tab: TabState,
+  options?: { axes?: 'both' | 'x' | 'y' }
+): void {
   if (!tab.cursors.enabled || tab.cursors.mode === 'off') return;
+  const axes = options?.axes ?? 'both';
 
   const targetId = tab.cursors.trackingChannel || tab.activeChannelId || tab.drawOrder[0];
   const targetCh = tab.channels[targetId] || tab.channels[tab.drawOrder[0]];
   if (!targetCh) return;
 
-  const { tStart, tEnd, tSpan } = computeViewTimeSpan(tab, targetCh);
-  const marginX = tSpan * EDGE_MARGIN_RATIO;
-  const minX = tStart + marginX;
-  const maxX = tEnd - marginX;
-
-  if (minX <= maxX) {
-    if (tab.cursors.x1 !== null) {
-      tab.cursors.x1 = Math.max(minX, Math.min(maxX, tab.cursors.x1));
-    }
-    if (tab.cursors.x2 !== null) {
-      tab.cursors.x2 = Math.max(minX, Math.min(maxX, tab.cursors.x2));
-    }
+  if (axes === 'both' || axes === 'x') {
+    const { tStart, tEnd, tSpan } = getTabViewTimeBounds(tab, targetCh);
+    const marginX = tSpan * EDGE_MARGIN_RATIO;
+    const minX = tStart + marginX;
+    const maxX = tEnd - marginX;
+    const minSepX = Math.min(tSpan * MIN_CLAMP_SEPARATION_RATIO, Math.max(0, (maxX - minX) * 0.4));
+    const [nx1, nx2] = clampPairInsideBounds(tab.cursors.x1, tab.cursors.x2, minX, maxX, minSepX);
+    tab.cursors.x1 = nx1;
+    tab.cursors.x2 = nx2;
   }
 
-  ensureChannelScaleOffset(targetCh);
-  syncChannelBoundsFromScaleOffset(targetCh);
-  const vSpan = targetCh.vMax - targetCh.vMin;
-  if (vSpan > 0 && isFinite(vSpan)) {
-    const marginY = vSpan * EDGE_MARGIN_RATIO;
-    const minY = targetCh.vMin + marginY;
-    const maxY = targetCh.vMax - marginY;
-    if (minY <= maxY) {
-      if (tab.cursors.y1 !== null) {
-        tab.cursors.y1 = Math.max(minY, Math.min(maxY, tab.cursors.y1));
-      }
-      if (tab.cursors.y2 !== null) {
-        tab.cursors.y2 = Math.max(minY, Math.min(maxY, tab.cursors.y2));
-      }
+  if (axes === 'both' || axes === 'y') {
+    ensureChannelScaleOffset(targetCh);
+    syncChannelBoundsFromScaleOffset(targetCh);
+    const vSpan = targetCh.vMax - targetCh.vMin;
+    if (vSpan > 0 && isFinite(vSpan)) {
+      const marginY = vSpan * EDGE_MARGIN_RATIO;
+      const minY = targetCh.vMin + marginY;
+      const maxY = targetCh.vMax - marginY;
+      const minSepY = Math.min(vSpan * MIN_CLAMP_SEPARATION_RATIO, Math.max(0, (maxY - minY) * 0.4));
+      const [ny1, ny2] = clampPairInsideBounds(tab.cursors.y1, tab.cursors.y2, minY, maxY, minSepY);
+      tab.cursors.y1 = ny1;
+      tab.cursors.y2 = ny2;
     }
   }
 }
@@ -85,7 +134,7 @@ export function centerCursorsInViewport(tab: TabState): void {
   }
   tab.cursors.trackingChannel = targetCh.id;
 
-  const { tStart, tSpan } = computeViewTimeSpan(tab, targetCh);
+  const { tStart, tSpan } = getTabViewTimeBounds(tab, targetCh);
   tab.cursors.x1 = tStart + tSpan * 0.25;
   tab.cursors.x2 = tStart + tSpan * 0.75;
 

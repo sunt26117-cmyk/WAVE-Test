@@ -97,6 +97,7 @@ export function runDynamicMutationTests(): { name: string; passed: boolean; deta
   {
     const n = 50;
     const t = new Float64Array(n);
+    for (let i = 0; i < n; i++) t[i] = i * 0.01;
     const v1 = new Float32Array(n).fill(5);
     const v2 = new Float32Array(n).fill(3);
 

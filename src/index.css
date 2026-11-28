@@ -1232,3 +1232,146 @@ html.dark .dyno-alert-ok {
 html:not(.dark) .dyno-alert-ok {
   color: #047857;
 }
+
+/* ==================== MOS Thermal Workbench Layout, Tabs & Handoff UX ==================== */
+.wvp-thermal-tab {
+  color: var(--text-secondary);
+  background-color: transparent;
+  border: 1px solid transparent;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.wvp-thermal-tab:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}
+
+.wvp-thermal-tab[aria-selected="true"] {
+  background-color: var(--accent) !important;
+  color: var(--accent-fg) !important;
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.wvp-foc-mode-tab {
+  color: var(--text-secondary);
+  background-color: transparent;
+  border: 1px solid transparent;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.wvp-foc-mode-tab:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}
+
+.wvp-foc-mode-tab[aria-selected="true"] {
+  background-color: var(--accent) !important;
+  color: var(--accent-fg) !important;
+  font-weight: 600;
+}
+
+.thermal-workbench-split {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.thermal-left-col,
+.thermal-right-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (min-width: 1100px) {
+  #thermalModal:not(.tool-dockable) #thermBodyWrap {
+    overflow: hidden;
+  }
+
+  #thermalModal:not(.tool-dockable) .thermal-workbench-split {
+    display: grid;
+    grid-template-columns: 396px minmax(0, 1fr);
+    gap: 14px;
+    align-items: stretch;
+    height: 100%;
+    min-height: 0;
+  }
+
+  #thermalModal:not(.tool-dockable) .thermal-left-col,
+  #thermalModal:not(.tool-dockable) .thermal-right-col {
+    height: 100%;
+    max-height: 100%;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+}
+
+/* Sticky KPI strip in docked / narrow single-column mode */
+@media (max-width: 1099px) {
+  .thermal-kpi-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 12;
+    background-color: var(--bg-panel);
+    padding-top: 2px;
+    padding-bottom: 6px;
+  }
+}
+
+#toolDrawerBody #thermalModal .thermal-kpi-sticky {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  background-color: var(--bg-panel);
+  padding-top: 2px;
+  padding-bottom: 6px;
+}
+
+@keyframes wvpHandoffFlash {
+  0% {
+    box-shadow: 0 0 0 2px var(--accent);
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
+  }
+  70% {
+    box-shadow: 0 0 0 1px var(--accent);
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
+  }
+  100% {
+    box-shadow: none;
+  }
+}
+
+.wvp-handoff-highlight {
+  animation: wvpHandoffFlash 2.2s ease-out 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wvp-handoff-highlight {
+    animation: none;
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+}
+
+/* Floating cursor-pick minimize state for MOS Thermal Workbench */
+#thermalModal.wvp-thermal-minimized {
+  background-color: transparent !important;
+  backdrop-filter: none !important;
+  pointer-events: none !important;
+  align-items: flex-start !important;
+  padding-top: 10px !important;
+}
+
+#thermalModal.wvp-thermal-minimized > #thermalModalDialog {
+  display: none !important;
+}
+
+#thermalModal.wvp-thermal-minimized > #thermCursorPickBar {
+  display: flex !important;
+  pointer-events: auto !important;
+}
+

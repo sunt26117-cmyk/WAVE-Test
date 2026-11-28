@@ -52,6 +52,7 @@ import {
   drawActiveAnomalyMarkers,
   getGndHandlePositions,
   getTriggerHandlePosition,
+  getOffscreenCursorBadgeRects,
   generateWaveformSVG,
   formatEng,
   formatMeasurementMetricValue,
@@ -665,7 +666,7 @@ export class OscilloscopeApp {
     const { voltsPerDiv } = ensureChannelScaleOffset(ch);
     ch.voltsPerDiv = stepScale125(voltsPerDiv, direction);
     syncChannelBoundsFromScaleOffset(ch);
-    clampCursorsToViewport(tab);
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
   }
@@ -677,7 +678,7 @@ export class OscilloscopeApp {
     const ch = tab.channels[chId];
     ch.voltsPerDiv = vPerDiv;
     syncChannelBoundsFromScaleOffset(ch);
-    clampCursorsToViewport(tab);
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
   }
@@ -689,7 +690,7 @@ export class OscilloscopeApp {
     ensureChannelScaleOffset(ch);
     ch.vOffset = offset;
     syncChannelBoundsFromScaleOffset(ch);
-    clampCursorsToViewport(tab);
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
   }
@@ -702,7 +703,7 @@ export class OscilloscopeApp {
     const { voltsPerDiv, vOffset } = ensureChannelScaleOffset(ch);
     ch.vOffset = vOffset + divs * voltsPerDiv;
     syncChannelBoundsFromScaleOffset(ch);
-    clampCursorsToViewport(tab);
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
   }
@@ -717,7 +718,7 @@ export class OscilloscopeApp {
     if (!tab || !tab.channels[chId]) return;
     this.pushUndoSnapshot('单通道自适应刻度');
     fitChannelTo125(tab.channels[chId]);
-    clampCursorsToViewport(tab);
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
   }
@@ -733,7 +734,7 @@ export class OscilloscopeApp {
       this.showToast('未找到可同步的可见通道。', 'warn');
       return;
     }
-    clampCursorsToViewport(tab);
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
     this.showToast(
@@ -824,7 +825,7 @@ export class OscilloscopeApp {
     const ch = tab.channels[chId];
     ch.coupling = ch.coupling === 'AC' ? 'DC' : 'AC';
     fitChannelTo125(ch);
-    clampCursorsToViewport(tab);
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
   }
@@ -935,8 +936,10 @@ export class OscilloscopeApp {
     const targetCh = tab.channels[targetId] || tab.channels[tab.drawOrder[0]];
     if (targetCh && tab.cursors.enabled) {
       tab.cursors.trackingChannel = targetCh.id;
-      const { tStart, tSpan } = getTimeBoundsForView(tab, targetCh);
-      if (tab.cursors.x1 === null || tab.cursors.x2 === null) {
+      const { tStart, tEnd, tSpan } = getTimeBoundsForView(tab, targetCh);
+      const x1Outside = tab.cursors.x1 === null || tab.cursors.x1 < tStart || tab.cursors.x1 > tEnd;
+      const x2Outside = tab.cursors.x2 === null || tab.cursors.x2 < tStart || tab.cursors.x2 > tEnd;
+      if (tab.cursors.x1 === null || tab.cursors.x2 === null || (x1Outside && x2Outside)) {
         tab.cursors.x1 = tStart + tSpan * 0.25;
         tab.cursors.x2 = tStart + tSpan * 0.75;
       }
@@ -973,7 +976,7 @@ export class OscilloscopeApp {
     const vSpan = ch.vMax - ch.vMin;
     tab.cursors.y1 = ch.vMin + vSpan * 0.72;
     tab.cursors.y2 = ch.vMin + vSpan * 0.28;
-    clampCursorsToViewport(tab);
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
   }
@@ -2630,6 +2633,26 @@ export class OscilloscopeApp {
       }
     }
 
+    // 2c. Clickable off-screen X cursor recall badges (above plot top border)
+    if (e.button === 0 && tab.plotMode === 'time') {
+      const offBadges = getOffscreenCursorBadgeRects(tab, p);
+      for (const b of offBadges) {
+        if (x >= b.x - 2 && x <= b.x + b.width + 2 && y >= b.y - 2 && y <= b.y + b.height + 2) {
+          const { tStart, tEnd, tSpan } = getTimeBoundsForView(tab);
+          const otherVal = b.which === 'x1' ? tab.cursors.x2 : tab.cursors.x1;
+          let recalled = b.side === 'left' ? tStart + tSpan * 0.15 : tEnd - tSpan * 0.15;
+          if (otherVal !== null && Math.abs(recalled - otherVal) < tSpan * 0.08) {
+            recalled = b.side === 'left' ? tStart + tSpan * 0.3 : tEnd - tSpan * 0.3;
+          }
+          if (b.which === 'x1') tab.cursors.x1 = recalled;
+          else tab.cursors.x2 = recalled;
+          this.renderCursorReadoutOnly(tab);
+          this.draw();
+          return;
+        }
+      }
+    }
+
     if (x < p.x || x > p.x + p.width || y < p.y || y > p.y + p.height) return;
 
     // Right-click (<4px) opens context menu; Right-drag (>=4px) triggers Box Zoom
@@ -2659,12 +2682,13 @@ export class OscilloscopeApp {
         if (tSpan > 0 && tab.cursors.x1 !== null && tab.cursors.x2 !== null) {
           const x1Px = p.x + ((tab.cursors.x1 - tStart) / tSpan) * p.width;
           const x2Px = p.x + ((tab.cursors.x2 - tStart) / tSpan) * p.width;
-          if (Math.abs(x - x1Px) < 9) {
-            this.dragState = { type: 'cursorX', which: 'x1' };
-            return;
-          }
-          if (Math.abs(x - x2Px) < 9) {
-            this.dragState = { type: 'cursorX', which: 'x2' };
+          const x1InView = x1Px >= p.x - 1 && x1Px <= p.x + p.width + 1;
+          const x2InView = x2Px >= p.x - 1 && x2Px <= p.x + p.width + 1;
+          const d1 = x1InView ? Math.abs(x - x1Px) : Infinity;
+          const d2 = x2InView ? Math.abs(x - x2Px) : Infinity;
+          if (Math.min(d1, d2) < 9) {
+            const pick: 'x1' | 'x2' = d1 < d2 || (d1 === d2 && x <= x1Px) ? 'x1' : 'x2';
+            this.dragState = { type: 'cursorX', which: pick };
             return;
           }
         }
@@ -2675,12 +2699,11 @@ export class OscilloscopeApp {
         if (vSpan > 0 && tab.cursors.y1 !== null && tab.cursors.y2 !== null && y >= targetArea.y && y <= targetArea.y + targetArea.height) {
           const y1Px = targetArea.y + targetArea.height - ((tab.cursors.y1 - targetCh.vMin) / vSpan) * targetArea.height;
           const y2Px = targetArea.y + targetArea.height - ((tab.cursors.y2 - targetCh.vMin) / vSpan) * targetArea.height;
-          if (Math.abs(y - y1Px) < 9) {
-            this.dragState = { type: 'cursorY', which: 'y1', channelId: targetCh.id, area: targetArea };
-            return;
-          }
-          if (Math.abs(y - y2Px) < 9) {
-            this.dragState = { type: 'cursorY', which: 'y2', channelId: targetCh.id, area: targetArea };
+          const d1 = Math.abs(y - y1Px);
+          const d2 = Math.abs(y - y2Px);
+          if (Math.min(d1, d2) < 9) {
+            const pick: 'y1' | 'y2' = d1 < d2 || (d1 === d2 && y <= y1Px) ? 'y1' : 'y2';
+            this.dragState = { type: 'cursorY', which: pick, channelId: targetCh.id, area: targetArea };
             return;
           }
         }
@@ -2819,7 +2842,7 @@ export class OscilloscopeApp {
           const fracFromBottom = Math.max(-0.25, Math.min(1.25, (area.y + area.height - y) / area.height));
           ch.vOffset = (fracFromBottom - 0.5) * (8 * voltsPerDiv);
           syncChannelBoundsFromScaleOffset(ch);
-          clampCursorsToViewport(tab);
+          clampCursorsToViewport(tab, { axes: 'y' });
           this.syncVerticalPanelOnly(ch);
           this.renderSoftkeysOnly(tab);
           this.renderCursorReadoutOnly(tab);
@@ -2839,7 +2862,7 @@ export class OscilloscopeApp {
           const deltaV = ((startY - y) / Math.max(1, area.height)) * (8 * voltsPerDiv);
           ch.vOffset = initialVOffset + deltaV;
           syncChannelBoundsFromScaleOffset(ch);
-          clampCursorsToViewport(tab);
+          clampCursorsToViewport(tab, { axes: 'y' });
           this.syncVerticalPanelOnly(ch);
           this.renderSoftkeysOnly(tab);
           this.renderCursorReadoutOnly(tab);
@@ -2879,7 +2902,6 @@ export class OscilloscopeApp {
         const tCur = tStart + ((clampedX - p.x) / p.width) * tSpan;
         if (this.dragState.which === 'x1') tab.cursors.x1 = tCur;
         else tab.cursors.x2 = tCur;
-        clampCursorsToViewport(tab);
         this.renderCursorReadoutOnly(tab);
         this.scheduleDraw();
         return;
@@ -2894,7 +2916,6 @@ export class OscilloscopeApp {
           const val = ch.vMin + frac * (ch.vMax - ch.vMin);
           if (which === 'y1') tab.cursors.y1 = val;
           else tab.cursors.y2 = val;
-          clampCursorsToViewport(tab);
           this.renderCursorReadoutOnly(tab);
           this.scheduleDraw();
         }
@@ -2929,23 +2950,32 @@ export class OscilloscopeApp {
           return;
         }
 
-        const viewSpan = this.dragState.initialEndIdx - this.dragState.initialStartIdx;
-        const shiftPoints = Math.round((dx / p.width) * viewSpan);
+        const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
+        const n = primaryCh ? primaryCh.t.length : 0;
         const bounds = getTabGlobalIndexBounds(tab);
+        const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
+        const initEnd =
+          this.dragState.initialEndIdx === n && bounds.maxIdx === n && n >= 3
+            ? n - 1
+            : this.dragState.initialEndIdx;
+        const viewSpan = Math.max(2, initEnd - this.dragState.initialStartIdx);
+        const shiftPoints = Math.round((dx / p.width) * viewSpan);
 
-        let newStart = this.dragState.initialStartIdx - shiftPoints;
-        let newEnd = this.dragState.initialEndIdx - shiftPoints;
+        if (viewSpan < maxLinearEnd - bounds.minIdx) {
+          let newStart = this.dragState.initialStartIdx - shiftPoints;
+          let newEnd = initEnd - shiftPoints;
 
-        if (newStart < bounds.minIdx) {
-          newStart = bounds.minIdx;
-          newEnd = bounds.minIdx + viewSpan;
-        } else if (newEnd > bounds.maxIdx) {
-          newEnd = bounds.maxIdx;
-          newStart = Math.max(bounds.minIdx, bounds.maxIdx - viewSpan);
+          if (newStart < bounds.minIdx) {
+            newStart = bounds.minIdx;
+            newEnd = Math.min(maxLinearEnd, bounds.minIdx + viewSpan);
+          } else if (newEnd > maxLinearEnd) {
+            newEnd = maxLinearEnd;
+            newStart = Math.max(bounds.minIdx, maxLinearEnd - viewSpan);
+          }
+
+          tab.view.startIndex = Math.max(bounds.minIdx, newStart);
+          tab.view.endIndex = Math.min(maxLinearEnd, newEnd);
         }
-
-        tab.view.startIndex = Math.max(bounds.minIdx, newStart);
-        tab.view.endIndex = Math.min(bounds.maxIdx, newEnd);
 
         if (tab.plotMode === 'time' && this.dragState.targetChannelId && Math.abs(y - this.dragState.startY) > 1.5) {
           const ch = tab.channels[this.dragState.targetChannelId];
@@ -2990,8 +3020,15 @@ export class OscilloscopeApp {
       }
 
       if (nextCursor === 'crosshair' && tab.plotMode === 'time') {
+        const offBadges = getOffscreenCursorBadgeRects(tab, p);
+        for (const b of offBadges) {
+          if (x >= b.x - 2 && x <= b.x + b.width + 2 && y >= b.y - 2 && y <= b.y + b.height + 2) {
+            nextCursor = 'pointer';
+            break;
+          }
+        }
         const curMode = resolveCursorMode(tab);
-        if (curMode !== 'off') {
+        if (nextCursor === 'crosshair' && curMode !== 'off') {
           const targetId = tab.cursors.trackingChannel || tab.activeChannelId || tab.drawOrder[0];
           const targetCh = tab.channels[targetId] || tab.channels[tab.drawOrder[0]];
           if (targetCh) {
@@ -2999,7 +3036,9 @@ export class OscilloscopeApp {
             if ((curMode === 'x' || curMode === 'xy' || curMode === 'track') && tSpan > 0 && tab.cursors.x1 !== null && tab.cursors.x2 !== null) {
               const x1Px = p.x + ((tab.cursors.x1 - tStart) / tSpan) * p.width;
               const x2Px = p.x + ((tab.cursors.x2 - tStart) / tSpan) * p.width;
-              if (Math.abs(x - x1Px) < 9 || Math.abs(x - x2Px) < 9) nextCursor = 'ew-resize';
+              const x1Hit = x1Px >= p.x - 1 && x1Px <= p.x + p.width + 1 && Math.abs(x - x1Px) < 9;
+              const x2Hit = x2Px >= p.x - 1 && x2Px <= p.x + p.width + 1 && Math.abs(x - x2Px) < 9;
+              if (x1Hit || x2Hit) nextCursor = 'ew-resize';
             }
             if (nextCursor === 'crosshair' && (curMode === 'y' || curMode === 'xy')) {
               const targetArea = getChannelPlotArea(tab, targetCh.id, p);
@@ -3100,11 +3139,16 @@ export class OscilloscopeApp {
           tab.view.fMin = minF + frac1 * span;
           tab.view.fMax = minF + frac2 * span;
         } else {
-          const viewSpan = tab.view.endIndex - tab.view.startIndex;
+          const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
+          const n = primaryCh ? primaryCh.t.length : 0;
+          const bounds = getTabGlobalIndexBounds(tab);
+          const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
+          const effectiveEnd = tab.view.endIndex === n && bounds.maxIdx === n && n >= 3 ? n - 1 : tab.view.endIndex;
+          const viewSpan = Math.max(2, effectiveEnd - tab.view.startIndex);
           const fracStart = Math.max(0, (x1 - p.x) / p.width);
           const fracEnd = Math.min(1, (x2 - p.x) / p.width);
-          const newStart = Math.floor(tab.view.startIndex + fracStart * viewSpan);
-          const newEnd = Math.ceil(tab.view.startIndex + fracEnd * viewSpan);
+          const newStart = Math.max(bounds.minIdx, Math.floor(tab.view.startIndex + fracStart * viewSpan));
+          const newEnd = Math.min(maxLinearEnd, Math.ceil(tab.view.startIndex + fracEnd * viewSpan));
           if (newEnd - newStart >= 2) {
             tab.view.startIndex = newStart;
             tab.view.endIndex = newEnd;
@@ -3193,27 +3237,48 @@ export class OscilloscopeApp {
       return;
     }
 
-    // Time domain horizontal zoom anchored at mouse
-    const zoomFactor = e.deltaY < 0 ? 0.8 : 1.25;
-    const viewSpan = tab.view.endIndex - tab.view.startIndex;
+    // Time domain horizontal zoom anchored at mouse (strictly linear up to n-1 at right edge)
+    const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
+    const n = primaryCh ? primaryCh.t.length : 0;
+    const bounds = getTabGlobalIndexBounds(tab);
+    const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
+    const effectiveEnd = tab.view.endIndex === n && bounds.maxIdx === n && n >= 3 ? n - 1 : tab.view.endIndex;
+
+    const zoomingIn = e.deltaY < 0;
+    const zoomFactor = zoomingIn ? 0.8 : 1.25;
+    const viewSpan = Math.max(1, effectiveEnd - tab.view.startIndex);
     const mouseFrac = (x - p.x) / p.width;
     const mouseIdx = tab.view.startIndex + mouseFrac * viewSpan;
 
-    const bounds = getTabGlobalIndexBounds(tab);
-    const totalSpanBounds = Math.max(2, bounds.maxIdx - bounds.minIdx);
-    const minSpan = Math.min(totalSpanBounds, 2);
-    const newSpan = Math.max(minSpan, Math.min(totalSpanBounds, Math.round(viewSpan * zoomFactor)));
+    const maxZoomSpan = Math.max(2, maxLinearEnd - bounds.minIdx);
+    const minSpan = Math.min(maxZoomSpan, 2);
+    let newSpan = Math.max(minSpan, Math.min(maxZoomSpan, Math.round(viewSpan * zoomFactor)));
+    if (zoomingIn && viewSpan > minSpan && newSpan >= viewSpan) {
+      newSpan = Math.max(minSpan, viewSpan - 1);
+    } else if (!zoomingIn && viewSpan < maxZoomSpan && newSpan <= viewSpan) {
+      newSpan = Math.min(maxZoomSpan, viewSpan + 1);
+    }
+    if (newSpan === viewSpan) return;
+
+    if (newSpan >= maxZoomSpan) {
+      tab.view.startIndex = bounds.minIdx;
+      tab.view.endIndex = bounds.maxIdx;
+      clampCursorsToViewport(tab);
+      this.draw();
+      this.renderSidebar();
+      return;
+    }
 
     let newStart = Math.round(mouseIdx - mouseFrac * newSpan);
     let newEnd = newStart + newSpan;
 
     if (newStart < bounds.minIdx) {
       newStart = bounds.minIdx;
-      newEnd = Math.min(bounds.maxIdx, bounds.minIdx + newSpan);
+      newEnd = Math.min(maxLinearEnd, bounds.minIdx + newSpan);
     }
-    if (newEnd > bounds.maxIdx) {
-      newEnd = bounds.maxIdx;
-      newStart = Math.max(bounds.minIdx, bounds.maxIdx - newSpan);
+    if (newEnd > maxLinearEnd) {
+      newEnd = maxLinearEnd;
+      newStart = Math.max(bounds.minIdx, maxLinearEnd - newSpan);
     }
 
     tab.view.startIndex = newStart;

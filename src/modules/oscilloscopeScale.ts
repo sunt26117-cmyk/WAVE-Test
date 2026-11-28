@@ -268,6 +268,56 @@ export function extendTabViewToLongestChannel(tab: TabState): boolean {
 }
 
 /**
+ * Single source of truth for computing visible time-window bounds of a tab.
+ * Used identically by canvas rendering, axis labels, timebase telemetry, and cursor engine.
+ */
+export function getTabViewTimeBounds(
+  tab: TabState,
+  ch?: WaveformChannel
+): { tStart: number; tEnd: number; tSpan: number; dt: number } {
+  const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
+  const refCh = primaryCh || ch;
+  if (!refCh || refCh.t.length === 0) {
+    return { tStart: 0, tEnd: 0.01, tSpan: 0.01, dt: 1e-4 };
+  }
+  const refT =
+    refCh.timeShiftBaseT && refCh.timeShiftBaseT.length === refCh.t.length
+      ? refCh.timeShiftBaseT
+      : refCh.t;
+  const n = refT.length;
+  const dt = refCh.dt || (n > 1 ? (refT[n - 1] - refT[0]) / (n - 1) : 1e-4);
+  const safeDt = dt > 0 && isFinite(dt) ? dt : 1e-4;
+  let sIdx = tab.view.startIndex;
+  const eIdx = Math.max(sIdx + 1, tab.view.endIndex);
+  if (n >= 2 && eIdx === n && sIdx >= n - 1) {
+    sIdx = n - 2;
+  }
+
+  let tStart: number;
+  if (sIdx < 0) {
+    tStart = refT[0] + sIdx * safeDt;
+  } else if (sIdx < n) {
+    tStart = refT[sIdx];
+  } else {
+    tStart = refT[n - 1] + (sIdx - n + 1) * safeDt;
+  }
+
+  let tEnd: number;
+  if (eIdx <= 0) {
+    tEnd = refT[0] + eIdx * safeDt;
+  } else if (eIdx < n) {
+    tEnd = refT[eIdx];
+  } else if (n >= 2) {
+    tEnd = refT[n - 1] + (eIdx - n) * safeDt;
+  } else {
+    tEnd = refT[0] + eIdx * safeDt;
+  }
+
+  const tSpan = Math.max(safeDt * 1e-3, tEnd - tStart);
+  return { tStart, tEnd: tStart + tSpan, tSpan, dt: safeDt };
+}
+
+/**
  * Computes horizontal timebase parameters for the active tab (10 horizontal divisions).
  */
 export function getTimebaseInfo(tab: TabState): {
@@ -294,12 +344,6 @@ export function getTimebaseInfo(tab: TabState): {
     };
   }
 
-  const refT =
-    primaryCh.timeShiftBaseT && primaryCh.timeShiftBaseT.length === primaryCh.t.length
-      ? primaryCh.timeShiftBaseT
-      : primaryCh.t;
-  const n = refT.length;
-  const dt = primaryCh.dt || (n > 1 ? (refT[n - 1] - refT[0]) / (n - 1) : 1e-4);
   const bounds = getTabGlobalIndexBounds(tab);
   const totalPoints = Math.max(primaryCh.v.length, bounds.maxIdx - bounds.minIdx);
 
@@ -307,27 +351,7 @@ export function getTimebaseInfo(tab: TabState): {
   const endIdx = Math.max(startIdx + 1, tab.view.endIndex);
   const visiblePoints = Math.max(1, endIdx - startIdx);
 
-  let tStartSec: number;
-  if (startIdx < 0) {
-    tStartSec = refT[0] + startIdx * dt;
-  } else if (startIdx < n) {
-    tStartSec = refT[startIdx];
-  } else {
-    tStartSec = refT[n - 1] + (startIdx - n + 1) * dt;
-  }
-
-  let tEndSec: number;
-  if (endIdx <= 0) {
-    tEndSec = refT[0] + endIdx * dt;
-  } else if (endIdx < n) {
-    tEndSec = refT[endIdx];
-  } else if (n >= 2) {
-    tEndSec = refT[n - 1] + (endIdx - n) * dt;
-  } else {
-    tEndSec = refT[0] + endIdx * dt;
-  }
-
-  const totalSpanSec = Math.max(dt * 1e-3, tEndSec - tStartSec);
+  const { tStart: tStartSec, tEnd: tEndSec, tSpan: totalSpanSec } = getTabViewTimeBounds(tab, primaryCh);
   const secPerDiv = totalSpanSec / HORIZONTAL_DIVISIONS;
 
   return {
@@ -349,34 +373,46 @@ export function stepTimebase125(tab: TabState, direction: 1 | -1): ViewState {
   const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
   if (!primaryCh || primaryCh.v.length < 2) return tab.view;
 
-  const refT =
-    primaryCh.timeShiftBaseT && primaryCh.timeShiftBaseT.length === primaryCh.t.length
-      ? primaryCh.timeShiftBaseT
-      : primaryCh.t;
-  const n = refT.length;
-  const dt = primaryCh.dt || (n > 1 ? (refT[n - 1] - refT[0]) / (n - 1) : 1e-4);
+  const { tSpan: curSpanSec, dt } = getTabViewTimeBounds(tab, primaryCh);
   const bounds = getTabGlobalIndexBounds(tab);
+  const n = primaryCh.t.length;
+  const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
   const totalSpanBounds = Math.max(2, bounds.maxIdx - bounds.minIdx);
   const minSpanPts = Math.min(totalSpanBounds, 2);
-  const curSpanPts = Math.max(minSpanPts, tab.view.endIndex - tab.view.startIndex);
-  const curSecPerDiv = (curSpanPts * dt) / HORIZONTAL_DIVISIONS;
+  const effectiveEnd = tab.view.endIndex === n && bounds.maxIdx === n && n >= 3 ? n - 1 : tab.view.endIndex;
+  const curSpanPts = Math.max(minSpanPts, effectiveEnd - tab.view.startIndex);
+  const curSecPerDiv = curSpanSec / HORIZONTAL_DIVISIONS;
   const nextSecPerDiv = stepScale125(curSecPerDiv, direction);
-  const nextSpanPts = Math.max(
+  let nextSpanPts = Math.max(
     minSpanPts,
     Math.min(totalSpanBounds, Math.round((nextSecPerDiv * HORIZONTAL_DIVISIONS) / dt))
   );
+  if (direction === -1 && curSpanPts > minSpanPts && nextSpanPts >= curSpanPts) {
+    nextSpanPts = Math.max(minSpanPts, curSpanPts - 1);
+  } else if (direction === 1 && curSpanPts < totalSpanBounds && nextSpanPts <= curSpanPts) {
+    nextSpanPts = Math.min(totalSpanBounds, curSpanPts + 1);
+  }
+  if (nextSpanPts === curSpanPts && tab.view.endIndex === effectiveEnd) return tab.view;
 
-  const centerIdx = (tab.view.startIndex + tab.view.endIndex) / 2;
+  if (nextSpanPts >= maxLinearEnd - bounds.minIdx) {
+    return {
+      ...tab.view,
+      startIndex: bounds.minIdx,
+      endIndex: bounds.maxIdx,
+    };
+  }
+
+  const centerIdx = (tab.view.startIndex + effectiveEnd) / 2;
   let newStart = Math.round(centerIdx - nextSpanPts / 2);
   let newEnd = newStart + nextSpanPts;
 
   if (newStart < bounds.minIdx) {
     newStart = bounds.minIdx;
-    newEnd = Math.min(bounds.maxIdx, bounds.minIdx + nextSpanPts);
+    newEnd = Math.min(maxLinearEnd, bounds.minIdx + nextSpanPts);
   }
-  if (newEnd > bounds.maxIdx) {
-    newEnd = bounds.maxIdx;
-    newStart = Math.max(bounds.minIdx, bounds.maxIdx - nextSpanPts);
+  if (newEnd > maxLinearEnd) {
+    newEnd = maxLinearEnd;
+    newStart = Math.max(bounds.minIdx, maxLinearEnd - nextSpanPts);
   }
 
   return {
@@ -394,18 +430,23 @@ export function panHorizontalDivs(tab: TabState, divs: number): ViewState {
   if (!primaryCh || primaryCh.v.length < 2) return tab.view;
 
   const bounds = getTabGlobalIndexBounds(tab);
-  const spanPts = Math.max(2, tab.view.endIndex - tab.view.startIndex);
+  const n = primaryCh.t.length;
+  const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
+  const effectiveEnd = tab.view.endIndex === n && bounds.maxIdx === n && n >= 3 ? n - 1 : tab.view.endIndex;
+  const spanPts = Math.max(2, effectiveEnd - tab.view.startIndex);
+  if (spanPts >= maxLinearEnd - bounds.minIdx) return tab.view;
   const shiftPts = Math.round((spanPts / HORIZONTAL_DIVISIONS) * divs);
+  if (shiftPts === 0) return tab.view;
 
   let newStart = tab.view.startIndex + shiftPts;
-  let newEnd = tab.view.endIndex + shiftPts;
+  let newEnd = effectiveEnd + shiftPts;
 
   if (newStart < bounds.minIdx) {
     newStart = bounds.minIdx;
-    newEnd = Math.min(bounds.maxIdx, bounds.minIdx + spanPts);
-  } else if (newEnd > bounds.maxIdx) {
-    newEnd = bounds.maxIdx;
-    newStart = Math.max(bounds.minIdx, bounds.maxIdx - spanPts);
+    newEnd = Math.min(maxLinearEnd, bounds.minIdx + spanPts);
+  } else if (newEnd > maxLinearEnd) {
+    newEnd = maxLinearEnd;
+    newStart = Math.max(bounds.minIdx, maxLinearEnd - spanPts);
   }
 
   return {

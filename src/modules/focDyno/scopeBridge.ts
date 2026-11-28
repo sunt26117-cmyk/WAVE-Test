@@ -10,7 +10,7 @@ import { getChannelDisplayValue, computeChannelMean } from '../oscilloscopeScale
 import { parseSiUnitScale } from '../thermalEngine';
 import { inspectTimebase, areTimebasesSynchronized, inspectChannelSamplingGaps } from '../timeSync';
 import { MotorParams, RuntimeLogRow } from './motorPhysics';
-import { SynthesizedWaveform } from './thermalExporter';
+import { ExporterModulationMode, SynthesizedWaveform } from './thermalExporter';
 import { RawRuntimeLogEntry } from './demoData';
 
 export type ScopeSpeedUnit = 'rpm' | 'rad_s' | 'elec_hz';
@@ -715,3 +715,47 @@ export function extractRuntimeLogFromScopeChannels(options: {
 }): RawRuntimeLogEntry[] {
   return extractRuntimeLogWithAudit(options).rows;
 }
+
+/**
+ * Computes a deterministic fingerprint of all DynoLab Tab 3 inputs and motor parameters
+ * that feed the 6-MOS Thermal handoff payload, so Tab 3 can show live sync/stale status.
+ */
+export function computeDynoHandoffFingerprint(input: {
+  exportPoint: { vMeasV: number; iBusA: number; nRpm: number };
+  tAmbC: number;
+  modulation: ExporterModulationMode;
+  includeDuty: boolean;
+  rdsRefTempC: number;
+  params: MotorParams;
+}): string {
+  const r = (v: number, digits = 6): string => (Number.isFinite(v) ? v.toFixed(digits) : 'NaN');
+  const { exportPoint, tAmbC, modulation, includeDuty, rdsRefTempC, params } = input;
+  return [
+    r(exportPoint.vMeasV, 4),
+    r(exportPoint.iBusA, 5),
+    r(exportPoint.nRpm, 2),
+    r(tAmbC, 2),
+    modulation,
+    includeDuty ? '1' : '0',
+    r(rdsRefTempC, 2),
+    String(params.polePairs),
+    r(params.kePrime, 6),
+    r(params.rLL25Ohm, 6),
+    r(params.tCoilC, 2),
+    r(params.lLLmH, 5),
+    r(params.n0Rpm, 2),
+    r(params.betaSat, 6),
+    r(params.p0A, 8),
+    r(params.p0B, 10),
+    r(params.iIdleA, 5),
+    r(params.etaInv, 5),
+    r(params.iDeadbandA, 5),
+    r(params.rLineOhm, 6),
+    r(params.rdsOnMOhm, 4),
+    r(params.tDeadNs, 2),
+    r(params.fSwKhz, 4),
+    r(params.vSdV, 4),
+    params.rsEffOverrideOhm === null ? 'null' : r(params.rsEffOverrideOhm, 6),
+  ].join('|');
+}
+
