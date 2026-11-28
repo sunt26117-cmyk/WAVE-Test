@@ -89,7 +89,7 @@ import {
   CustomMeasurementDetailedResult,
   MEASUREMENT_DEFINITIONS,
 } from '../modules/measurements';
-import { clampCursorsToViewport, centerCursorsInViewport } from '../modules/cursorEngine';
+import { clampCursorsToViewport, centerCursorsInViewport, captureCursorViewportRatios } from '../modules/cursorEngine';
 import {
   applyGlobalEdit,
   applyLocalEdit,
@@ -654,6 +654,7 @@ export class OscilloscopeApp {
     tab.activeChannelId = chId;
     tab.selectedMeasurementChannelId = chId;
     tab.cursors.trackingChannel = chId;
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
   }
@@ -813,6 +814,7 @@ export class OscilloscopeApp {
     tab.activeChannelId = chId;
     tab.selectedMeasurementChannelId = chId;
     tab.cursors.trackingChannel = chId;
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.renderSidebar();
     this.draw();
     this.showToast(`已独奏通道 ${ch.name}（再次双击恢复）`, 'info', { undoable: true });
@@ -929,6 +931,7 @@ export class OscilloscopeApp {
   public setCursorMode(mode: CursorMode): void {
     const tab = this.getActiveTab();
     if (!tab) return;
+    const prevMode = resolveCursorMode(tab);
     tab.cursors.mode = mode;
     tab.cursors.enabled = mode !== 'off';
 
@@ -937,20 +940,46 @@ export class OscilloscopeApp {
     if (targetCh && tab.cursors.enabled) {
       tab.cursors.trackingChannel = targetCh.id;
       const { tStart, tEnd, tSpan } = getTimeBoundsForView(tab, targetCh);
+      ensureChannelScaleOffset(targetCh);
+      syncChannelBoundsFromScaleOffset(targetCh);
+      const vSpan = targetCh.vMax - targetCh.vMin;
+
       const x1Outside = tab.cursors.x1 === null || tab.cursors.x1 < tStart || tab.cursors.x1 > tEnd;
       const x2Outside = tab.cursors.x2 === null || tab.cursors.x2 < tStart || tab.cursors.x2 > tEnd;
       if (tab.cursors.x1 === null || tab.cursors.x2 === null || (x1Outside && x2Outside)) {
         tab.cursors.x1 = tStart + tSpan * 0.25;
         tab.cursors.x2 = tStart + tSpan * 0.75;
+        tab.cursors.x1Ratio = 0.25;
+        tab.cursors.x2Ratio = 0.75;
       }
-      if (tab.cursors.y1 === null || tab.cursors.y2 === null) {
-        ensureChannelScaleOffset(targetCh);
-        syncChannelBoundsFromScaleOffset(targetCh);
-        const vSpan = targetCh.vMax - targetCh.vMin;
+
+      if (prevMode === 'track' && (mode === 'y' || mode === 'xy')) {
+        const s1 = tab.cursors.x1 !== null ? sampleChannelValueAtTime(targetCh, tab.cursors.x1) : null;
+        const s2 = tab.cursors.x2 !== null ? sampleChannelValueAtTime(targetCh, tab.cursors.x2) : null;
+        if (s1 !== null && Number.isFinite(s1)) tab.cursors.y1 = s1;
+        if (s2 !== null && Number.isFinite(s2)) tab.cursors.y2 = s2;
+      }
+
+      const y1Outside = tab.cursors.y1 === null || tab.cursors.y1 < targetCh.vMin || tab.cursors.y1 > targetCh.vMax;
+      const y2Outside = tab.cursors.y2 === null || tab.cursors.y2 < targetCh.vMin || tab.cursors.y2 > targetCh.vMax;
+      if (tab.cursors.y1 === null || tab.cursors.y2 === null || (mode !== 'track' && y1Outside && y2Outside)) {
         tab.cursors.y1 = targetCh.vMin + vSpan * 0.72;
         tab.cursors.y2 = targetCh.vMin + vSpan * 0.28;
+        tab.cursors.y1Ratio = 0.72;
+        tab.cursors.y2Ratio = 0.28;
       }
-      clampCursorsToViewport(tab);
+
+      if (mode === 'track') {
+        if (prevMode === 'off' || prevMode === 'y') {
+          clampCursorsToViewport(tab, { axes: 'x', forceClampValues: true });
+        }
+        tab.cursors.x1Ratio = null;
+        tab.cursors.x2Ratio = null;
+        tab.cursors.y1Ratio = null;
+        tab.cursors.y2Ratio = null;
+      } else {
+        clampCursorsToViewport(tab, { forceClampValues: true });
+      }
     }
 
     this.renderSidebar();
@@ -976,7 +1005,11 @@ export class OscilloscopeApp {
     const vSpan = ch.vMax - ch.vMin;
     tab.cursors.y1 = ch.vMin + vSpan * 0.72;
     tab.cursors.y2 = ch.vMin + vSpan * 0.28;
-    clampCursorsToViewport(tab, { axes: 'y' });
+    if (resolveCursorMode(tab) !== 'track') {
+      tab.cursors.y1Ratio = 0.72;
+      tab.cursors.y2Ratio = 0.28;
+      clampCursorsToViewport(tab, { axes: 'y' });
+    }
     this.renderSidebar();
     this.draw();
   }
@@ -1248,6 +1281,7 @@ export class OscilloscopeApp {
     tab.selectedMeasurementChannelId = newId;
     tab.selectedFftChannelId = newId;
     tab.cursors.trackingChannel = newId;
+    clampCursorsToViewport(tab, { axes: 'y' });
     this.editVersion++;
     this.cachedSpectrum = null;
     this.cachedSpectrumKey = '';
@@ -2284,7 +2318,10 @@ export class OscilloscopeApp {
           this.setCursorMode('x');
         }
         tab.cursors.x1 = dataPt.time;
-        clampCursorsToViewport(tab);
+        if (resolveCursorMode(tab) !== 'track') {
+          captureCursorViewportRatios(tab, { axes: 'x' });
+          clampCursorsToViewport(tab, { axes: 'x' });
+        }
         this.renderCursorReadoutOnly(tab);
         this.draw();
         this.showToast(`已将 X1 游标放置于 T = ${formatEng(dataPt.time, 's', 4)}`, 'info');
@@ -2646,6 +2683,9 @@ export class OscilloscopeApp {
           }
           if (b.which === 'x1') tab.cursors.x1 = recalled;
           else tab.cursors.x2 = recalled;
+          if (resolveCursorMode(tab) !== 'track') {
+            captureCursorViewportRatios(tab, { axes: 'x' });
+          }
           this.renderCursorReadoutOnly(tab);
           this.draw();
           return;
@@ -2896,12 +2936,20 @@ export class OscilloscopeApp {
       }
 
       if (this.dragState.type === 'cursorX') {
-        const primaryCh = tab.channels[tab.drawOrder[0]];
-        const { tStart, tSpan } = getTimeBoundsForView(tab, primaryCh);
+        const targetId = tab.cursors.trackingChannel || tab.activeChannelId || tab.drawOrder[0];
+        const targetCh = tab.channels[targetId] || tab.channels[tab.drawOrder[0]];
+        const { tStart, tSpan } = getTimeBoundsForView(tab, targetCh);
         const clampedX = Math.max(p.x, Math.min(p.x + p.width, x));
-        const tCur = tStart + ((clampedX - p.x) / p.width) * tSpan;
-        if (this.dragState.which === 'x1') tab.cursors.x1 = tCur;
-        else tab.cursors.x2 = tCur;
+        const ratio = p.width > 0 ? Math.max(0, Math.min(1, (clampedX - p.x) / p.width)) : 0.5;
+        const tCur = tStart + ratio * tSpan;
+        const isTrack = resolveCursorMode(tab) === 'track';
+        if (this.dragState.which === 'x1') {
+          tab.cursors.x1 = tCur;
+          tab.cursors.x1Ratio = isTrack ? null : ratio;
+        } else {
+          tab.cursors.x2 = tCur;
+          tab.cursors.x2Ratio = isTrack ? null : ratio;
+        }
         this.renderCursorReadoutOnly(tab);
         this.scheduleDraw();
         return;
@@ -2912,10 +2960,16 @@ export class OscilloscopeApp {
         if (ch) {
           const { area, which } = this.dragState;
           const clampedY = Math.max(area.y, Math.min(area.y + area.height, y));
-          const frac = (area.y + area.height - clampedY) / area.height;
+          const frac = area.height > 0 ? Math.max(0, Math.min(1, (area.y + area.height - clampedY) / area.height)) : 0.5;
           const val = ch.vMin + frac * (ch.vMax - ch.vMin);
-          if (which === 'y1') tab.cursors.y1 = val;
-          else tab.cursors.y2 = val;
+          const isTrack = resolveCursorMode(tab) === 'track';
+          if (which === 'y1') {
+            tab.cursors.y1 = val;
+            tab.cursors.y1Ratio = isTrack ? null : frac;
+          } else {
+            tab.cursors.y2 = val;
+            tab.cursors.y2Ratio = isTrack ? null : frac;
+          }
           this.renderCursorReadoutOnly(tab);
           this.scheduleDraw();
         }
@@ -4498,6 +4552,7 @@ export class OscilloscopeApp {
       tab.selectedMeasurementChannelId = mathId;
       tab.selectedFftChannelId = mathId;
       tab.cursors.trackingChannel = mathId;
+      clampCursorsToViewport(tab, { axes: 'y' });
       this.cachedSpectrum = null;
       this.cachedSpectrumKey = '';
 
@@ -4819,6 +4874,7 @@ export class OscilloscopeApp {
       tab.selectedMeasurementChannelId = alphaId;
       tab.selectedFftChannelId = alphaId;
       tab.cursors.trackingChannel = alphaId;
+      clampCursorsToViewport(tab, { axes: 'y' });
       this.cachedSpectrum = null;
       this.cachedSpectrumKey = '';
 

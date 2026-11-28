@@ -421,11 +421,11 @@
           <div class="wvp-accordion-body">
             <!-- Segmented Cursor Mode Switch -->
             <div class="grid grid-cols-5 wvp-seg-track rounded-sm p-0.5 mb-2 text-[11px]">
-              <button id="curModeOff" data-curmode="off" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs cursor-pointer">关闭</button>
-              <button id="curModeX" data-curmode="x" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs font-mono cursor-pointer">X</button>
-              <button id="curModeY" data-curmode="y" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs font-mono cursor-pointer">Y</button>
-              <button id="curModeXY" data-curmode="xy" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs font-mono cursor-pointer">X+Y</button>
-              <button id="curModeTrack" data-curmode="track" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs cursor-pointer">追踪</button>
+              <button id="curModeOff" data-curmode="off" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs cursor-pointer" title="关闭游标">关闭</button>
+              <button id="curModeX" data-curmode="x" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs font-mono cursor-pointer" title="水平时间游标：固定在窗口相对位置，缩放时始终保持在视口内">X</button>
+              <button id="curModeY" data-curmode="y" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs font-mono cursor-pointer" title="垂直幅值游标：固定在窗口相对位置，缩放时始终保持在视口内">Y</button>
+              <button id="curModeXY" data-curmode="xy" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs font-mono cursor-pointer" title="双向游标：固定在窗口相对位置，缩放时始终保持在视口内">X+Y</button>
+              <button id="curModeTrack" data-curmode="track" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs cursor-pointer" title="波形追踪游标：固定在波形时间点并吸附幅值，随波形缩放/平移移动（可移出视口）">追踪</button>
             </div>
 
             <div id="cursorReadoutGrid" class="text-[11px] font-mono text-fg-muted tabular-nums">

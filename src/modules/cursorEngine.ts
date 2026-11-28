@@ -4,15 +4,24 @@
  * during pan/zoom/scale operations, plus one-click Center Cursors (25% / 75%) recall.
  */
 
-import { TabState } from '../types/models';
+import { CursorMode, TabState } from '../types/models';
 import {
   ensureChannelScaleOffset,
   syncChannelBoundsFromScaleOffset,
   getTabViewTimeBounds,
 } from './oscilloscopeScale';
 
-const EDGE_MARGIN_RATIO = 0.02; // Keep 2% viewport edge margin
+const EDGE_MARGIN_RATIO = 0.02; // Keep 2% viewport edge margin when clamping out-of-bounds cursors
 const MIN_CLAMP_SEPARATION_RATIO = 0.08; // Prevent X1/X2 from collapsing onto one line if both hit same edge
+
+function getEffectiveCursorMode(tab: TabState): CursorMode {
+  if (!tab.cursors.enabled) return 'off';
+  return tab.cursors.mode && tab.cursors.mode !== 'off' ? tab.cursors.mode : 'x';
+}
+
+function clampUnit(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
 
 /**
  * Clamps active cursors (X1/X2, Y1/Y2) within the current viewport boundaries with a 2% margin,
@@ -81,26 +90,102 @@ function clampPairInsideBounds(
   return [c1, c2];
 }
 
-export function clampCursorsToViewport(
+/**
+ * Captures the current cursor positions as normalized viewport ratios [0..1]
+ * so screen-anchored manual modes (X / Y / X+Y) keep their exact relative window
+ * position across subsequent zoom/pan/scale operations.
+ */
+export function captureCursorViewportRatios(
   tab: TabState,
   options?: { axes?: 'both' | 'x' | 'y' }
 ): void {
-  if (!tab.cursors.enabled || tab.cursors.mode === 'off') return;
   const axes = options?.axes ?? 'both';
+  const targetId = tab.cursors.trackingChannel || tab.activeChannelId || tab.drawOrder[0];
+  const targetCh = tab.channels[targetId] || tab.channels[tab.drawOrder[0]];
+  if (!targetCh) return;
 
+  if (axes === 'both' || axes === 'x') {
+    const { tStart, tSpan } = getTabViewTimeBounds(tab, targetCh);
+    if (tSpan > 0 && Number.isFinite(tSpan)) {
+      if (tab.cursors.x1 !== null) {
+        tab.cursors.x1Ratio = clampUnit((tab.cursors.x1 - tStart) / tSpan);
+      }
+      if (tab.cursors.x2 !== null) {
+        tab.cursors.x2Ratio = clampUnit((tab.cursors.x2 - tStart) / tSpan);
+      }
+    }
+  }
+
+  if (axes === 'both' || axes === 'y') {
+    ensureChannelScaleOffset(targetCh);
+    syncChannelBoundsFromScaleOffset(targetCh);
+    const vSpan = targetCh.vMax - targetCh.vMin;
+    if (vSpan > 0 && Number.isFinite(vSpan)) {
+      if (tab.cursors.y1 !== null) {
+        tab.cursors.y1Ratio = clampUnit((tab.cursors.y1 - targetCh.vMin) / vSpan);
+      }
+      if (tab.cursors.y2 !== null) {
+        tab.cursors.y2Ratio = clampUnit((tab.cursors.y2 - targetCh.vMin) / vSpan);
+      }
+    }
+  }
+}
+
+/**
+ * Synchronizes cursors whenever the viewport changes (zoom, pan, vertical scale/offset):
+ * - Manual modes (`x`, `y`, `xy`): keeps cursors fixed at their relative window position
+ *   inside the viewport (`x1Ratio`/`x2Ratio`, `y1Ratio`/`y2Ratio`) so they never drift or
+ *   escape the visible plot area.
+ * - Track mode (`track`): cursors remain anchored to fixed waveform time coordinates so
+ *   they move with the waveform on zoom/pan and may travel outside the viewport unless
+ *   `forceClampValues` is explicitly requested (e.g. initial activation).
+ */
+export function clampCursorsToViewport(
+  tab: TabState,
+  options?: { axes?: 'both' | 'x' | 'y'; forceClampValues?: boolean }
+): void {
+  const mode = getEffectiveCursorMode(tab);
+  if (mode === 'off') return;
+
+  const forceClampValues = Boolean(options?.forceClampValues);
+  if (mode === 'track' && !forceClampValues) {
+    return;
+  }
+
+  const axes = options?.axes ?? 'both';
   const targetId = tab.cursors.trackingChannel || tab.activeChannelId || tab.drawOrder[0];
   const targetCh = tab.channels[targetId] || tab.channels[tab.drawOrder[0]];
   if (!targetCh) return;
 
   if (axes === 'both' || axes === 'x') {
     const { tStart, tEnd, tSpan } = getTabViewTimeBounds(tab, targetCh);
-    const marginX = tSpan * EDGE_MARGIN_RATIO;
-    const minX = tStart + marginX;
-    const maxX = tEnd - marginX;
-    const minSepX = Math.min(tSpan * MIN_CLAMP_SEPARATION_RATIO, Math.max(0, (maxX - minX) * 0.4));
-    const [nx1, nx2] = clampPairInsideBounds(tab.cursors.x1, tab.cursors.x2, minX, maxX, minSepX);
-    tab.cursors.x1 = nx1;
-    tab.cursors.x2 = nx2;
+    const hasXRatios =
+      !forceClampValues &&
+      typeof tab.cursors.x1Ratio === 'number' &&
+      Number.isFinite(tab.cursors.x1Ratio) &&
+      typeof tab.cursors.x2Ratio === 'number' &&
+      Number.isFinite(tab.cursors.x2Ratio);
+
+    if (hasXRatios && tSpan > 0 && Number.isFinite(tSpan)) {
+      const r1 = clampUnit(tab.cursors.x1Ratio as number);
+      const r2 = clampUnit(tab.cursors.x2Ratio as number);
+      tab.cursors.x1Ratio = r1;
+      tab.cursors.x2Ratio = r2;
+      if (tab.cursors.x1 !== null) tab.cursors.x1 = tStart + r1 * tSpan;
+      if (tab.cursors.x2 !== null) tab.cursors.x2 = tStart + r2 * tSpan;
+    } else {
+      const marginX = tSpan * EDGE_MARGIN_RATIO;
+      const minX = tStart + marginX;
+      const maxX = tEnd - marginX;
+      const minSepX = Math.min(tSpan * MIN_CLAMP_SEPARATION_RATIO, Math.max(0, (maxX - minX) * 0.4));
+      const [nx1, nx2] = clampPairInsideBounds(tab.cursors.x1, tab.cursors.x2, minX, maxX, minSepX);
+      tab.cursors.x1 = nx1;
+      tab.cursors.x2 = nx2;
+      if (mode !== 'track' && tSpan > 0 && Number.isFinite(tSpan)) {
+        if (nx1 !== null) tab.cursors.x1Ratio = clampUnit((nx1 - tStart) / tSpan);
+        if (nx2 !== null) tab.cursors.x2Ratio = clampUnit((nx2 - tStart) / tSpan);
+      }
+    }
   }
 
   if (axes === 'both' || axes === 'y') {
@@ -108,13 +193,33 @@ export function clampCursorsToViewport(
     syncChannelBoundsFromScaleOffset(targetCh);
     const vSpan = targetCh.vMax - targetCh.vMin;
     if (vSpan > 0 && isFinite(vSpan)) {
-      const marginY = vSpan * EDGE_MARGIN_RATIO;
-      const minY = targetCh.vMin + marginY;
-      const maxY = targetCh.vMax - marginY;
-      const minSepY = Math.min(vSpan * MIN_CLAMP_SEPARATION_RATIO, Math.max(0, (maxY - minY) * 0.4));
-      const [ny1, ny2] = clampPairInsideBounds(tab.cursors.y1, tab.cursors.y2, minY, maxY, minSepY);
-      tab.cursors.y1 = ny1;
-      tab.cursors.y2 = ny2;
+      const hasYRatios =
+        !forceClampValues &&
+        typeof tab.cursors.y1Ratio === 'number' &&
+        Number.isFinite(tab.cursors.y1Ratio) &&
+        typeof tab.cursors.y2Ratio === 'number' &&
+        Number.isFinite(tab.cursors.y2Ratio);
+
+      if (hasYRatios) {
+        const r1 = clampUnit(tab.cursors.y1Ratio as number);
+        const r2 = clampUnit(tab.cursors.y2Ratio as number);
+        tab.cursors.y1Ratio = r1;
+        tab.cursors.y2Ratio = r2;
+        if (tab.cursors.y1 !== null) tab.cursors.y1 = targetCh.vMin + r1 * vSpan;
+        if (tab.cursors.y2 !== null) tab.cursors.y2 = targetCh.vMin + r2 * vSpan;
+      } else {
+        const marginY = vSpan * EDGE_MARGIN_RATIO;
+        const minY = targetCh.vMin + marginY;
+        const maxY = targetCh.vMax - marginY;
+        const minSepY = Math.min(vSpan * MIN_CLAMP_SEPARATION_RATIO, Math.max(0, (maxY - minY) * 0.4));
+        const [ny1, ny2] = clampPairInsideBounds(tab.cursors.y1, tab.cursors.y2, minY, maxY, minSepY);
+        tab.cursors.y1 = ny1;
+        tab.cursors.y2 = ny2;
+        if (mode !== 'track') {
+          if (ny1 !== null) tab.cursors.y1Ratio = clampUnit((ny1 - targetCh.vMin) / vSpan);
+          if (ny2 !== null) tab.cursors.y2Ratio = clampUnit((ny2 - targetCh.vMin) / vSpan);
+        }
+      }
     }
   }
 }
@@ -134,6 +239,7 @@ export function centerCursorsInViewport(tab: TabState): void {
   }
   tab.cursors.trackingChannel = targetCh.id;
 
+  const mode = getEffectiveCursorMode(tab);
   const { tStart, tSpan } = getTabViewTimeBounds(tab, targetCh);
   tab.cursors.x1 = tStart + tSpan * 0.25;
   tab.cursors.x2 = tStart + tSpan * 0.75;
@@ -143,4 +249,16 @@ export function centerCursorsInViewport(tab: TabState): void {
   const vSpan = targetCh.vMax - targetCh.vMin;
   tab.cursors.y1 = targetCh.vMin + vSpan * 0.72;
   tab.cursors.y2 = targetCh.vMin + vSpan * 0.28;
+
+  if (mode === 'track') {
+    tab.cursors.x1Ratio = null;
+    tab.cursors.x2Ratio = null;
+    tab.cursors.y1Ratio = null;
+    tab.cursors.y2Ratio = null;
+  } else {
+    tab.cursors.x1Ratio = 0.25;
+    tab.cursors.x2Ratio = 0.75;
+    tab.cursors.y1Ratio = 0.72;
+    tab.cursors.y2Ratio = 0.28;
+  }
 }

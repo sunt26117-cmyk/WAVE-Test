@@ -1,7 +1,9 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { WaveformChannel } from '../types/models';
+import { TabState, WaveformChannel } from '../types/models';
 import { analyzeSamplingQuality } from './qualityCheck';
+import { clampCursorsToViewport, captureCursorViewportRatios, centerCursorsInViewport } from './cursorEngine';
+import { syncChannelBoundsFromScaleOffset } from './oscilloscopeScale';
 import { computeMeasurements, evaluateCustomMeasurementDetailed, summarizeCycleDistribution } from './measurements';
 import { analyzePwmSwitchingAndDeadTime } from './bldcAnalysis';
 import { evaluateMathExpression, previewMathExpression } from './mathParser';
@@ -528,5 +530,117 @@ describe('MOS Thermal: Mission Profile cycling & Ambient×Voltage Derating Curve
     assert.equal(mapped.t.length, 4);
     assert.equal(canApplyCompareOverlay(aligned.status, mapped.t, true, aligned.valid), true);
     assert.equal(canApplyCompareOverlay(aligned.status, mapped.t, false, aligned.valid), false);
+  });
+
+  it('keeps X / Y / X+Y manual cursors fixed in viewport relative position and inside bounds on zoom/pan', () => {
+    const n = 1001;
+    const t = Array.from({ length: n }, (_, i) => i * 0.001); // 0 .. 1.0 s
+    const v = Array.from({ length: n }, (_, i) => Math.sin(2 * Math.PI * 5 * t[i]) * 5);
+    const ch = makeChannel('ch1', 'CH1', 'V', t, v);
+    ch.voltsPerDiv = 2;
+    ch.vOffset = 0;
+    syncChannelBoundsFromScaleOffset(ch);
+
+    const tab: TabState = {
+      id: 'tab_cur_anchor',
+      fileName: 'anchor.csv',
+      channels: { ch1: ch },
+      drawOrder: ['ch1'],
+      view: { startIndex: 0, endIndex: 1000 }, // 0.0 .. 1.0 s
+      cursors: {
+        enabled: true,
+        mode: 'xy',
+        x1: 0.2,
+        x2: 0.8,
+        y1: 4.0,
+        y2: -4.0,
+        trackingChannel: 'ch1',
+      },
+      annotations: [],
+      annotationMode: false,
+      annotationsVisible: true,
+      isOverlap: true,
+      plotMode: 'time',
+      fftOptions: { range: 'view', window: 'hann', scale: 'db', zeroPadding: 1, removeDC: true },
+      motorConfig: { rpm: null, polePairs: null, enabled: false },
+      triggerConfig: { enabled: false, channelId: 'ch1', type: 'rising', level: 0, positionPercent: 50 },
+      measurementGate: 'view',
+      separateView: false,
+    };
+
+    captureCursorViewportRatios(tab);
+    assert.ok(Math.abs((tab.cursors.x1Ratio ?? 0) - 0.2) < 1e-9);
+    assert.ok(Math.abs((tab.cursors.x2Ratio ?? 0) - 0.8) < 1e-9);
+    assert.ok(Math.abs((tab.cursors.y1Ratio ?? 0) - 0.75) < 1e-9);
+    assert.ok(Math.abs((tab.cursors.y2Ratio ?? 0) - 0.25) < 1e-9);
+
+    // Zoom deeply in time (0.40 .. 0.45 s) & change vertical scale/offset
+    tab.view.startIndex = 400;
+    tab.view.endIndex = 450;
+    ch.voltsPerDiv = 0.5; // span = 4V, offset = +1V => vMin = -3, vMax = +1
+    ch.vOffset = 1;
+    syncChannelBoundsFromScaleOffset(ch);
+
+    for (const mode of ['x', 'y', 'xy'] as const) {
+      tab.cursors.mode = mode;
+      clampCursorsToViewport(tab);
+      // X relative position stays strictly 0.2 and 0.8 inside [0.40, 0.45]
+      assert.ok(Math.abs((tab.cursors.x1 ?? 0) - 0.41) < 1e-9, `mode=${mode} x1=${tab.cursors.x1}`);
+      assert.ok(Math.abs((tab.cursors.x2 ?? 0) - 0.44) < 1e-9, `mode=${mode} x2=${tab.cursors.x2}`);
+      // Y relative position stays strictly 0.75 and 0.25 inside [-3, +1] => 0V and -2V
+      assert.ok(Math.abs((tab.cursors.y1 ?? 0) - 0.0) < 1e-9, `mode=${mode} y1=${tab.cursors.y1}`);
+      assert.ok(Math.abs((tab.cursors.y2 ?? 0) - -2.0) < 1e-9, `mode=${mode} y2=${tab.cursors.y2}`);
+    }
+  });
+
+  it('keeps Track cursors anchored to fixed waveform timestamps so they move with the waveform and may leave the viewport', () => {
+    const n = 1001;
+    const t = Array.from({ length: n }, (_, i) => i * 0.001);
+    const v = Array.from({ length: n }, (_, i) => i * 0.01);
+    const ch = makeChannel('ch1', 'CH1', 'V', t, v);
+    ch.voltsPerDiv = 2;
+    ch.vOffset = 0;
+    syncChannelBoundsFromScaleOffset(ch);
+
+    const tab: TabState = {
+      id: 'tab_cur_track',
+      fileName: 'track.csv',
+      channels: { ch1: ch },
+      drawOrder: ['ch1'],
+      view: { startIndex: 0, endIndex: 1000 },
+      cursors: {
+        enabled: true,
+        mode: 'track',
+        x1: 0.25,
+        x2: 0.75,
+        y1: 2.5,
+        y2: 7.5,
+        trackingChannel: 'ch1',
+      },
+      annotations: [],
+      annotationMode: false,
+      annotationsVisible: true,
+      isOverlap: true,
+      plotMode: 'time',
+      fftOptions: { range: 'view', window: 'hann', scale: 'db', zeroPadding: 1, removeDC: true },
+      motorConfig: { rpm: null, polePairs: null, enabled: false },
+      triggerConfig: { enabled: false, channelId: 'ch1', type: 'rising', level: 0, positionPercent: 50 },
+      measurementGate: 'view',
+      separateView: false,
+    };
+
+    // Zoom in so 0.75s moves off-screen to the right and 0.25s shifts relative screen position
+    tab.view.startIndex = 200;
+    tab.view.endIndex = 400; // [0.20, 0.40]
+    clampCursorsToViewport(tab);
+    assert.equal(tab.cursors.x1, 0.25);
+    assert.equal(tab.cursors.x2, 0.75); // intentionally allowed outside [0.20, 0.40]
+
+    // Explicit Center Recall still brings Track cursors back into the current viewport (25% / 75%)
+    centerCursorsInViewport(tab);
+    assert.ok(Math.abs((tab.cursors.x1 ?? 0) - 0.25) < 1e-9);
+    assert.ok(Math.abs((tab.cursors.x2 ?? 0) - 0.35) < 1e-9);
+    assert.equal(tab.cursors.x1Ratio, null);
+    assert.equal(tab.cursors.x2Ratio, null);
   });
 });

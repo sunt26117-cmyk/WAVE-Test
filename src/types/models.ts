@@ -333,6 +333,11 @@ export interface CursorsState {
   x2: number | null;
   y1: number | null;
   y2: number | null;
+  /** Normalized viewport-relative positions [0..1] for screen-anchored manual modes (X / Y / X+Y). */
+  x1Ratio?: number | null;
+  x2Ratio?: number | null;
+  y1Ratio?: number | null;
+  y2Ratio?: number | null;
   trackingChannel: string | null;
 }
 
