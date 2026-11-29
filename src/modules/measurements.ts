@@ -918,6 +918,8 @@ export function computeMeasurements(
             : 0;
         let altTriples = 0;
         let validTriples = 0;
+        const altPairPeriods: number[] = [];
+        const altShortRatios: number[] = [];
         for (let k = 0; k + 2 < intervals.length; k++) {
           const a = intervals[k];
           const b = intervals[k + 1];
@@ -945,28 +947,55 @@ export function computeMeasurements(
             (minW < maxW * 0.30 || (pairStrictConsistent && minW < maxW * 0.55));
           if (pairConsistent && (dtSeverelyAlternates || widthAlternates)) {
             altTriples++;
+            altPairPeriods.push(0.5 * (pair1 + pair2));
+            if (maxDt > 0) altShortRatios.push(minDt / maxDt);
           }
         }
         if (validTriples >= 1 && altTriples / validTriples >= 0.65) {
-          // Pick the dominant phase (larger pulse width, or longer inter-pulse spacing as tie-breaker)
-          let evenScore = 0;
-          let oddScore = 0;
-          for (let k = 0; k < intervals.length; k++) {
-            const score = intervals[k].width > 0 ? intervals[k].width : intervals[k].dt;
-            if (k % 2 === 0) evenScore += score;
-            else oddScore += score;
-          }
-          const dropOddRise = evenScore >= oddScore;
-          const filteredRising: typeof cycleRisingEdges = [];
-          for (let k = 0; k < cycleRisingEdges.length; k++) {
-            const shouldDrop = dropOddRise ? k % 2 === 1 : k > 0 && k % 2 === 0;
-            if (shouldDrop && filteredRising.length > 0 && filteredRising[filteredRising.length - 1].segmentId === cycleRisingEdges[k].segmentId) {
-              continue;
+          const sortedRatios = altShortRatios.slice().sort((x, y) => x - y);
+          const medianShortRatio =
+            sortedRatios.length > 0 ? sortedRatios[Math.floor(sortedRatios.length / 2)] : 1;
+          const sortedPairT = altPairPeriods.slice().sort((x, y) => x - y);
+          const refPairPeriod =
+            sortedPairT.length > 0 ? sortedPairT[Math.floor(sortedPairT.length / 2)] : 0;
+
+          if (refPairPeriod > 0 && medianShortRatio < 0.45) {
+            // Spacing-based suppression: immune to parity flips when occasional cycles miss a sub-pulse
+            // (e.g. LTspice waveform compression omitting one spike in a double-pulse power cycle).
+            const minCycleSpacing = refPairPeriod * 0.45;
+            const filteredRising: typeof cycleRisingEdges = [cycleRisingEdges[0]];
+            for (let k = 1; k < cycleRisingEdges.length; k++) {
+              const prevKept = filteredRising[filteredRising.length - 1];
+              const curr = cycleRisingEdges[k];
+              if (curr.segmentId === prevKept.segmentId && curr.time - prevKept.time < minCycleSpacing) {
+                continue;
+              }
+              filteredRising.push(curr);
             }
-            filteredRising.push(cycleRisingEdges[k]);
-          }
-          if (filteredRising.length >= 2) {
-            cycleRisingEdges = filteredRising;
+            if (filteredRising.length >= 2) {
+              cycleRisingEdges = filteredRising;
+            }
+          } else {
+            // Symmetric-spacing alternating-width case: pick the dominant phase by width / spacing
+            let evenScore = 0;
+            let oddScore = 0;
+            for (let k = 0; k < intervals.length; k++) {
+              const score = intervals[k].width > 0 ? intervals[k].width : intervals[k].dt;
+              if (k % 2 === 0) evenScore += score;
+              else oddScore += score;
+            }
+            const dropOddRise = evenScore >= oddScore;
+            const filteredRising: typeof cycleRisingEdges = [];
+            for (let k = 0; k < cycleRisingEdges.length; k++) {
+              const shouldDrop = dropOddRise ? k % 2 === 1 : k > 0 && k % 2 === 0;
+              if (shouldDrop && filteredRising.length > 0 && filteredRising[filteredRising.length - 1].segmentId === cycleRisingEdges[k].segmentId) {
+                continue;
+              }
+              filteredRising.push(cycleRisingEdges[k]);
+            }
+            if (filteredRising.length >= 2) {
+              cycleRisingEdges = filteredRising;
+            }
           }
         }
       }

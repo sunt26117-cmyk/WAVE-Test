@@ -25,6 +25,7 @@ import {
   revertChannelToReference,
 } from './waveformEditor';
 import { serializeSession, deserializeSession } from '../engine/session';
+import { buildDecimatedSegments } from './decimator';
 import { CursorsState, TabState, WaveformChannel } from '../types/models';
 
 const COLORS = ['#38bdf8', '#fb923c', '#34d399', '#f472b6'];
@@ -610,3 +611,118 @@ test('Fix 2 Lifecycle Consistency: .graphx save/reopen, Δt time shift, and wave
   );
   assert.ok(Math.abs(rmsAfterRevert - refU1.rms) / refU1.rms < 1e-3);
 });
+
+test('Adaptive-timestep MinMax decimation eliminates multi-microsecond diagonal ramps across sparse flat valleys while preserving switching peaks', () => {
+  const period = 62.5e-6; // 16 kHz
+  const nCycles = 96; // 6 ms total
+  const tList: number[] = [];
+  const vList: number[] = [];
+
+  const pushPt = (t: number, v: number) => {
+    if (tList.length > 0 && t <= tList[tList.length - 1] + 1e-13) return;
+    tList.push(t);
+    vList.push(v);
+  };
+
+  for (let c = 0; c < nCycles; c++) {
+    const t0 = c * period;
+    // Simulate LTspice waveform compression omitting the 1st spike on periodic cycles (e.g. every 5th cycle)
+    const missingFirstSpike = c % 5 === 1;
+    pushPt(t0 + 0.1e-6, 2.32);
+    pushPt(t0 + 0.2e-6, 1.98);
+    if (missingFirstSpike) {
+      // Jumps straight to ~31 W at 0.5 us without dense pre-spike points
+      pushPt(t0 + 0.5e-6, 30.9);
+    } else {
+      pushPt(t0 + 0.44e-6, 30.0);
+      pushPt(t0 + 0.46e-6, 175.0);
+      pushPt(t0 + 0.485e-6, 345.0);
+      pushPt(t0 + 0.50e-6, 28.4);
+    }
+    pushPt(t0 + 0.505e-6, 9.0);
+    pushPt(t0 + 0.53e-6, -0.05);
+    pushPt(t0 + 0.60e-6, 0.1);
+    // Dense 2nd switching spike (~372 W, ~150 dense samples to mirror LTspice adaptive bursts)
+    for (let k = 0; k < 40; k++) {
+      const dt = (0.61 + k * 0.003) * 1e-6;
+      const peakFactor = Math.exp(-Math.pow((dt - 0.66e-6) / 0.025e-6, 2));
+      pushPt(t0 + dt, 2.3 + 370 * peakFactor);
+    }
+    // Dense recovery tail
+    for (let k = 0; k < 120; k++) {
+      pushPt(t0 + (0.75 + k * 0.02) * 1e-6, 2.32 + 5 * Math.exp(-k / 20));
+    }
+    // Sparse adaptive conduction valley (2-6 us steps across ~58 us)
+    for (let us = 4; us <= 58; us += 4) {
+      pushPt(t0 + us * 1e-6, 2.32);
+    }
+  }
+  pushPt(nCycles * period, 2.32);
+
+  const t = Float64Array.from(tList);
+  const v = Float32Array.from(vList);
+
+  for (const width of [1000, 1200, 1400]) {
+    const segs = buildDecimatedSegments(t, (i) => v[i], 0, t.length, width, 'minmax', Infinity);
+    assert.equal(segs.length, 1);
+    const pts = segs[0];
+    let maxVal = -Infinity;
+    let fakeRamps = 0;
+    for (let i = 0; i < pts.length; i++) {
+      if (pts[i].value > maxVal) maxVal = pts[i].value;
+      if (i > 0) {
+        const dtUs = (pts[i].time - pts[i - 1].time) * 1e6;
+        const dv = Math.abs(pts[i].value - pts[i - 1].value);
+        if (dtUs > 10 && dv > 10) {
+          fakeRamps++;
+        }
+      }
+    }
+    assert.equal(fakeRamps, 0, `width=${width}: must not draw >10 us diagonal ramps across flat valleys`);
+    assert.ok(maxVal > 370, `width=${width}: must preserve narrow 372 W switching peaks (got ${maxVal})`);
+  }
+
+  // Also verify mixed 2-pulse / 1-pulse cycles still measure exact 16 kHz without parity drift
+  const ch: WaveformChannel = {
+    id: 'lt_mixed_ch',
+    name: 'V(N002)*Ix(U1:1)',
+    unit: 'W',
+    color: COLORS[0],
+    visible: true,
+    t,
+    v,
+    fs: 1 / 20e-9,
+    dt: 20e-9,
+    isMath: false,
+    sourceChannelIds: [],
+    vMin: -10,
+    vMax: 400,
+    metadata: {
+      isUniformSampling: false,
+      qualityStatus: 'non-uniform',
+      sampleRate: 1 / 20e-9,
+      nominalDt: 20e-9,
+      medianDt: 20e-9,
+      meanDt: (nCycles * period) / t.length,
+      minDt: 3e-9,
+      maxDt: 4.5e-6,
+      jitterRms: 0,
+      jitterMax: 0,
+      gapCount: 0,
+      gapIndices: [],
+      originalSampleCount: t.length,
+      originalTimeStart: t[0],
+      originalTimeEnd: t[t.length - 1],
+      droppedSamples: 0,
+      invalidSamples: 0,
+      timebasePolicy: 'adaptive-solver',
+    },
+  };
+  const meas = computeMeasurements(ch, 'entire', { startIndex: 0, endIndex: t.length - 1 }, OFF_CURSORS);
+  const freq = requireNum(meas.frequency, 'mixed-cycle frequency');
+  const per = requireNum(meas.period, 'mixed-cycle period');
+  assert.ok(Math.abs(freq - 16000) / 16000 < 0.005, `Expected ~16000 Hz, got ${freq} Hz`);
+  assert.ok(Math.abs(per - 62.5e-6) / 62.5e-6 < 0.005, `Expected ~62.5 us, got ${per * 1e6} us`);
+  assert.ok((meas.cycleCount ?? 0) >= 90, `Expected >= 90 cycles, got ${meas.cycleCount}`);
+});
+

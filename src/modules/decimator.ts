@@ -58,8 +58,10 @@ function splitContiguousSegments(
 }
 
 /**
- * Peak-preserving Min-Max decimation: emits (min, max) extrema in chronological order per bucket
- * so narrow pulses, spikes, and ringing glitches are never dropped.
+ * Peak-preserving Min-Max decimation partitioned by physical time columns (pixel columns).
+ * Using time-based buckets instead of raw sample-index buckets prevents non-uniform / adaptive-solver
+ * waveforms (e.g. LTspice) from stretching sparse flat valleys into multi-pixel diagonal ramps while
+ * still preserving 100% of sub-pixel narrow switching spikes and extrema.
  */
 export function decimateMinMaxSegment(
   t: Float64Array,
@@ -78,10 +80,96 @@ export function decimateMinMaxSegment(
     return out;
   }
 
+  const t0 = t[segStart];
+  const tLast = t[segEnd - 1];
+  const span = tLast - t0;
+
+  if (span > 0 && Number.isFinite(span)) {
+    const out: DecimatedPoint[] = [];
+    const invBinWidth = bucketCount / span;
+
+    let curBucket = -1;
+    let bFirstIdx = -1;
+    let bLastIdx = -1;
+    let bMinIdx = -1;
+    let bMaxIdx = -1;
+    let bMinVal = Infinity;
+    let bMaxVal = -Infinity;
+    let bCount = 0;
+
+    const pushIdx = (idx: number, val?: number) => {
+      const ti = t[idx];
+      const vi = val !== undefined ? val : readVal(idx);
+      const prev = out.length > 0 ? out[out.length - 1] : null;
+      if (prev && prev.time === ti && prev.value === vi) return;
+      out.push({ time: ti, value: vi });
+    };
+
+    const flushBucket = () => {
+      if (bCount <= 0) return;
+      if (bCount === 1) {
+        pushIdx(bFirstIdx, bMinVal);
+        return;
+      }
+      if (bCount === 2) {
+        pushIdx(bFirstIdx);
+        pushIdx(bLastIdx);
+        return;
+      }
+      // Emit entry, chronological (min, max) extrema, and exit within this 1-pixel time column
+      pushIdx(bFirstIdx);
+      if (bMinIdx === bMaxIdx) {
+        if (bMinIdx !== bFirstIdx && bMinIdx !== bLastIdx) {
+          pushIdx(bMinIdx, bMinVal);
+        }
+      } else if (bMinIdx < bMaxIdx) {
+        if (bMinIdx !== bFirstIdx && bMinIdx !== bLastIdx) pushIdx(bMinIdx, bMinVal);
+        if (bMaxIdx !== bFirstIdx && bMaxIdx !== bLastIdx) pushIdx(bMaxIdx, bMaxVal);
+      } else {
+        if (bMaxIdx !== bFirstIdx && bMaxIdx !== bLastIdx) pushIdx(bMaxIdx, bMaxVal);
+        if (bMinIdx !== bFirstIdx && bMinIdx !== bLastIdx) pushIdx(bMinIdx, bMinVal);
+      }
+      if (bLastIdx !== bFirstIdx) {
+        pushIdx(bLastIdx);
+      }
+    };
+
+    for (let i = segStart; i < segEnd; i++) {
+      const val = readVal(i);
+      let b = Math.floor((t[i] - t0) * invBinWidth);
+      if (b < 0) b = 0;
+      else if (b >= bucketCount) b = bucketCount - 1;
+
+      if (b !== curBucket) {
+        flushBucket();
+        curBucket = b;
+        bFirstIdx = i;
+        bLastIdx = i;
+        bMinIdx = i;
+        bMaxIdx = i;
+        bMinVal = val;
+        bMaxVal = val;
+        bCount = 1;
+      } else {
+        bLastIdx = i;
+        bCount++;
+        if (val < bMinVal) {
+          bMinVal = val;
+          bMinIdx = i;
+        }
+        if (val > bMaxVal) {
+          bMaxVal = val;
+          bMaxIdx = i;
+        }
+      }
+    }
+    flushBucket();
+    return out;
+  }
+
+  // Fallback for degenerate zero-span timestamps: index-based bucketing
   const out: DecimatedPoint[] = [];
   const step = len / bucketCount;
-
-  // Always include exact first sample
   out.push({ time: t[segStart], value: readVal(segStart) });
 
   for (let b = 0; b < bucketCount; b++) {
@@ -117,7 +205,6 @@ export function decimateMinMaxSegment(
     }
   }
 
-  // Always include exact last sample
   const lastIdx = segEnd - 1;
   if (out[out.length - 1].time !== t[lastIdx]) {
     out.push({ time: t[lastIdx], value: readVal(lastIdx) });
@@ -128,6 +215,8 @@ export function decimateMinMaxSegment(
 
 /**
  * Largest-Triangle-Three-Buckets (LTTB) decimation preserving visual curve geometry.
+ * Partitions interior buckets by physical time when timestamps have positive span so
+ * adaptive-timestep data allocates resolution evenly across the horizontal screen axis.
  */
 export function decimateLttbSegment(
   t: Float64Array,
@@ -146,13 +235,89 @@ export function decimateLttbSegment(
     return out;
   }
 
+  const t0 = t[segStart];
+  const tLast = t[segEnd - 1];
+  const span = tLast - t0;
+  const numBuckets = threshold - 2;
+
+  if (span > 0 && Number.isFinite(span)) {
+    // Group interior samples [segStart + 1, segEnd - 1) into non-empty physical-time buckets
+    const bucketStarts: number[] = [];
+    const bucketEnds: number[] = [];
+    const invBinWidth = numBuckets / span;
+    let curBin = -1;
+
+    for (let i = segStart + 1; i < segEnd - 1; i++) {
+      let b = Math.floor((t[i] - t0) * invBinWidth);
+      if (b < 0) b = 0;
+      else if (b >= numBuckets) b = numBuckets - 1;
+      if (b !== curBin) {
+        if (bucketStarts.length > 0) {
+          bucketEnds.push(i);
+        }
+        bucketStarts.push(i);
+        curBin = b;
+      }
+    }
+    if (bucketStarts.length > 0) {
+      bucketEnds.push(segEnd - 1);
+    }
+
+    const m = bucketStarts.length;
+    const sampled: DecimatedPoint[] = new Array(m + 2);
+    let a = segStart;
+    sampled[0] = { time: t[a], value: readVal(a) };
+
+    for (let bi = 0; bi < m; bi++) {
+      let avgTime = 0;
+      let avgVal = 0;
+      if (bi + 1 < m) {
+        const nextStart = bucketStarts[bi + 1];
+        const nextEnd = bucketEnds[bi + 1];
+        const nextCount = Math.max(1, nextEnd - nextStart);
+        for (let j = nextStart; j < nextEnd; j++) {
+          avgTime += t[j];
+          avgVal += readVal(j);
+        }
+        avgTime /= nextCount;
+        avgVal /= nextCount;
+      } else {
+        avgTime = t[segEnd - 1];
+        avgVal = readVal(segEnd - 1);
+      }
+
+      const rangeStart = bucketStarts[bi];
+      const rangeEnd = bucketEnds[bi];
+      const pointATime = t[a];
+      const pointAVal = readVal(a);
+
+      let maxArea = -1;
+      let nextA = rangeStart;
+      for (let j = rangeStart; j < rangeEnd; j++) {
+        const area = Math.abs(
+          (pointATime - avgTime) * (readVal(j) - pointAVal) -
+            (pointATime - t[j]) * (avgVal - pointAVal)
+        );
+        if (area > maxArea) {
+          maxArea = area;
+          nextA = j;
+        }
+      }
+
+      sampled[bi + 1] = { time: t[nextA], value: readVal(nextA) };
+      a = nextA;
+    }
+
+    sampled[m + 1] = { time: t[segEnd - 1], value: readVal(segEnd - 1) };
+    return sampled;
+  }
+
   const sampled: DecimatedPoint[] = new Array(threshold);
   const every = (len - 2) / (threshold - 2);
   let a = segStart;
   sampled[0] = { time: t[a], value: readVal(a) };
 
   for (let i = 0; i < threshold - 2; i++) {
-    // Average point in next bucket
     const avgStart = segStart + Math.floor((i + 1) * every) + 1;
     const avgEnd = Math.min(segEnd, segStart + Math.floor((i + 2) * every) + 1);
 
@@ -166,7 +331,6 @@ export function decimateLttbSegment(
     avgTime /= avgCount;
     avgVal /= avgCount;
 
-    // Current bucket range
     const rangeStart = segStart + Math.floor(i * every) + 1;
     const rangeEnd = Math.min(segEnd - 1, segStart + Math.floor((i + 1) * every) + 1);
 
@@ -214,10 +378,16 @@ export function buildDecimatedSegments(
 
   const segments = splitContiguousSegments(t, readVal, s, e, gapThreshold);
   const targetWidth = Math.max(100, Math.round(pixelWidth));
+  const totalSpan = e - 1 > s ? t[e - 1] - t[s] : 0;
 
   return segments.map((seg) => {
     const segLen = seg.end - seg.start;
-    const segBudget = Math.max(8, Math.round((segLen / pointsInView) * targetWidth));
+    const segSpan = seg.end - 1 > seg.start ? t[seg.end - 1] - t[seg.start] : 0;
+    const ratio =
+      totalSpan > 0 && segSpan > 0
+        ? segSpan / totalSpan
+        : segLen / pointsInView;
+    const segBudget = Math.max(8, Math.round(ratio * targetWidth));
 
     if (pointsInView <= targetWidth * 2 && pointsInView <= 10000) {
       const pts: DecimatedPoint[] = [];
