@@ -13,6 +13,7 @@ import {
 import { analyzeSamplingQuality, getTimeUnitMultiplier } from '../modules/qualityCheck';
 import { resampleUniform } from '../modules/resampler';
 import { selectTimeDecimationIndices, selectArrayByIndices } from '../modules/timeDecimator';
+import { inferSpiceExpressionUnit, isLtspiceExportText } from './ltspiceParser';
 
 const TIME_HEADER_REGEX = /^(time|t|timestamp|date|datetime|time_s|time_ms|time_us|time_ns|time_ps|seconds|sec|t_sec|t_s|x)($|[\s_(\[])/i;
 
@@ -103,6 +104,8 @@ export function parseNumericCell(raw: string, targetUnit?: string): number {
 export function inferCsvChannelUnit(header: string): string {
   const h = (header || '').trim();
   if (!h) return 'V';
+  const spiceUnit = inferSpiceExpressionUnit(h);
+  if (spiceUnit === 'W') return 'W';
   const bracketMatch = h.match(/[\(\[\{]\s*([µμunmk]?[VAW]|°C|degC|C|K|Hz|kHz|MHz|Ω|Ohm|rpm|%|pct|percent)\s*[\)\]\}]/i);
   if (bracketMatch) {
     const u = bracketMatch[1];
@@ -123,6 +126,7 @@ export function inferCsvChannelUnit(header: string): string {
     if (/^w$/i.test(u)) return 'W';
     return u;
   }
+  if (spiceUnit) return spiceUnit;
   if (/duty|pwm_?(?:[abcuvw123]|d)|^d_?[abcuvw]$/i.test(h)) return /%|pct|percent/i.test(h) ? '%' : '';
   if (/^(t_?pcb|t_?pad|t_?j|temp|ntc|t_?case)/i.test(h) || /temp|°c|degc/i.test(h)) return '°C';
   if (/^(i_?[a-z0-9]*|ids|i_ds|curr)/i.test(h)) return 'A';
@@ -512,6 +516,9 @@ export function previewCsv(text: string): CsvPreviewInfo {
   };
 
   info.quality = computeCsvPreviewQuality(clean, info, timeUnit, null);
+  if (info.quality && timeColIndex >= 0 && isLtspiceExportText(clean)) {
+    info.quality.timebasePolicy = 'adaptive-solver';
+  }
   return info;
 }
 
@@ -525,6 +532,7 @@ export interface ParseCsvOptions {
   columnMappings: CsvColumnMapping[];
   resample: boolean;
   colors: string[];
+  timebasePolicy?: 'measured-clock' | 'adaptive-solver';
 }
 
 /**
@@ -697,6 +705,12 @@ export function parseFullCsv(
   }
   quality.nonMonotonicCount = (quality.nonMonotonicCount || 0) + nonMonotonicRawCount;
   quality.syntheticClockUsed = syntheticClockUsed;
+  const resolvedTimebasePolicy: 'measured-clock' | 'adaptive-solver' =
+    options.timebasePolicy ??
+    (!syntheticClockUsed && overrideFs === null && isLtspiceExportText(clean)
+      ? 'adaptive-solver'
+      : 'measured-clock');
+  quality.timebasePolicy = resolvedTimebasePolicy;
   if (!timeDecimationRequested) quality.rawGapCount = quality.gapCount;
   const channels: Record<string, WaveformChannel> = {};
   const drawOrder: string[] = [];
@@ -716,6 +730,7 @@ export function parseFullCsv(
       sampleRate: fs,
       nominalDt: dt,
       signalNanCount: chNanCount,
+      timebasePolicy: resolvedTimebasePolicy,
     };
 
     if (options.resample && !timeDecimationRequested && overrideFs === null && (!quality.isUniformSampling || quality.qualityStatus !== 'uniform')) {
@@ -742,6 +757,7 @@ export function parseFullCsv(
         rawGapCount: quality.gapCount,
         resampledFromNonUniform: true,
         signalNanCount: chNanCount,
+        timebasePolicy: resolvedTimebasePolicy,
       };
     }
 
@@ -752,6 +768,15 @@ export function parseFullCsv(
       if (!isNaN(val) && isFinite(val)) {
         if (val < min) min = val;
         if (val > max) max = val;
+      }
+    }
+    if (chRawV !== finalV) {
+      for (let i = 0; i < chRawV.length; i++) {
+        const val = chRawV[i];
+        if (!isNaN(val) && isFinite(val)) {
+          if (val < min) min = val;
+          if (val > max) max = val;
+        }
       }
     }
     if (!isFinite(min)) min = -1;

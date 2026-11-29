@@ -15,6 +15,7 @@ import {
   DEFAULT_SAMPLING_GAP_FACTOR,
   alignChannelsToCommonTimebase,
   inspectTimebase,
+  isAdaptiveSolverChannel,
   validateChannelIntegrity,
 } from './timeSync';
 
@@ -480,7 +481,11 @@ export function computeXYAlignedTrajectory(
     return makeInvalidXY('INSUFFICIENT_DATA', '公共时间轴对齐后有效配对样本数不足 (< 2)。');
   }
 
-  const tb = inspectTimebase(synced.time, 0, totalPts - 1, DEFAULT_SAMPLING_GAP_FACTOR);
+  const xyGapFactor =
+    isAdaptiveSolverChannel(xCh) && isAdaptiveSolverChannel(yCh)
+      ? Infinity
+      : DEFAULT_SAMPLING_GAP_FACTOR;
+  const tb = inspectTimebase(synced.time, 0, totalPts - 1, xyGapFactor);
   const segments = extractContinuousValidSegments(synced.time, xValues, yValues, tb.gapThresholdSec);
 
   let totalWeight = 0;

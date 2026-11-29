@@ -40,6 +40,13 @@ export interface SamplingMetadata {
   sourceRowsDecimated?: boolean;
   /** Preview thinning counts are based on a bounded row scan, not the full file. */
   decimationCountEstimated?: boolean;
+  /**
+   * Gap-detection policy for timebase integration and interpolation:
+   * - 'measured-clock' (default): acquired captures where dt > 3.5 * medianDt marks a missing-sample gap.
+   * - 'adaptive-solver': variable-timestep solver exports (e.g. LTspice) where wide steps between dense
+   *   switching events are valid piecewise-linear segments; only NaN/Inf or explicit run splits break continuity.
+   */
+  timebasePolicy?: 'measured-clock' | 'adaptive-solver';
 }
 
 export type ChannelCoupling = 'DC' | 'AC';
@@ -128,6 +135,7 @@ export interface WaveformChannel {
   // Real-time interactive horizontal time shift Δt relative to immutable timeShiftBaseT
   timeShiftSec?: number;
   timeShiftBaseT?: Float64Array;
+  timeShiftBaseRawT?: Float64Array;
 
   // Vertical scaling limits (8 divisions total: vMin = -4*voltsPerDiv - vOffset, vMax = +4*voltsPerDiv - vOffset)
   vMin: number;

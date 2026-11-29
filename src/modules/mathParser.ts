@@ -7,7 +7,10 @@
 import { WaveformChannel } from '../types/models';
 import {
   areTimebasesSynchronized,
+  getAnalyticalSeries,
+  getChannelGapFactor,
   inspectTimebase,
+  isAdaptiveSolverChannel,
   parsePhysicalUnit,
   sampleSeriesAtTimeStrict,
   validateChannelIntegrity,
@@ -321,13 +324,24 @@ function sampleChannelOntoTimebase(
   masterT: Float64Array | undefined,
   sampleCount: number
 ): Float32Array {
-  const integrity = validateChannelIntegrity(ch, 1, DEFAULT_SAMPLING_GAP_FACTOR);
+  const series = getAnalyticalSeries(ch);
+  const integrity = validateChannelIntegrity(ch, 1, series.gapFactor);
   if (!integrity.valid) {
     throw new Error(integrity.invalidReason || `Channel "${ch.name}" failed time-series integrity check.`);
   }
 
-  const srcT = ch.t;
-  const srcV = ch.v;
+  let srcT = ch.t;
+  let srcV = ch.v;
+  let gapLimit = integrity.timebase.gapThresholdSec;
+  if (series.isRaw) {
+    const rawTb = inspectTimebase(series.t, 0, series.t.length - 1, series.gapFactor);
+    if (rawTb.monotonic) {
+      srcT = series.t;
+      srcV = series.v;
+      gapLimit = rawTb.gapThresholdSec;
+    }
+  }
+
   if (!masterT || masterT.length === 0) return srcV;
 
   // Fast path ONLY when identical reference OR full element-wise synchronized timebase
@@ -340,11 +354,10 @@ function sampleChannelOntoTimebase(
 
   // Evaluate raw channel values without coupling/inversion side-effects unless already baked in
   const rawViewCh: WaveformChannel =
-    ch.coupling === 'AC' || ch.inverted
-      ? { ...ch, coupling: 'DC', inverted: false }
+    ch.coupling === 'AC' || ch.inverted || srcT !== ch.t || srcV !== ch.v
+      ? { ...ch, t: srcT, v: srcV, coupling: 'DC', inverted: false }
       : ch;
 
-  const gapLimit = integrity.timebase.gapThresholdSec;
   const out = new Float32Array(sampleCount);
   for (let i = 0; i < sampleCount; i++) {
     const qt = masterT[i];
@@ -602,6 +615,35 @@ export function evaluateRPN(
   return evaluateRPNResult(rpn, channels, channelAliases, sampleCount, dt, baseTimeArray, scalarVariables, gapThresholdOverride).values;
 }
 
+function inferBaseGapFactorFromRpn(
+  rpn: Token[],
+  channels: Record<string, WaveformChannel>,
+  channelAliases: Record<string, string>,
+  baseTimeArray?: Float64Array,
+  scalarVariables?: Record<string, number>
+): number {
+  const referenced: WaveformChannel[] = [];
+  for (const tok of rpn) {
+    if (tok.type !== 'identifier') continue;
+    if (scalarVariables && Object.prototype.hasOwnProperty.call(scalarVariables, tok.value.toLowerCase())) {
+      continue;
+    }
+    const ch = resolveChannelByIdentifier(tok.value, channels, channelAliases);
+    if (ch && !referenced.includes(ch)) referenced.push(ch);
+  }
+  if (referenced.length === 0) return DEFAULT_SAMPLING_GAP_FACTOR;
+
+  // If any referenced channel directly owns baseTimeArray, adopt its gap policy.
+  if (baseTimeArray) {
+    const directOwner = referenced.find((ch) => ch.t === baseTimeArray || ch.rawT === baseTimeArray);
+    if (directOwner) {
+      return getChannelGapFactor(directOwner);
+    }
+  }
+  // Otherwise, if all referenced channels are adaptive-solver, honor adaptive-solver continuity.
+  return referenced.every((ch) => isAdaptiveSolverChannel(ch)) ? Infinity : DEFAULT_SAMPLING_GAP_FACTOR;
+}
+
 function evaluateRPNResult(
   rpn: Token[],
   channels: Record<string, WaveformChannel>,
@@ -611,10 +653,14 @@ function evaluateRPNResult(
   baseTimeArray?: Float64Array,
   scalarVariables?: Record<string, number>,
   gapThresholdOverride?: number
-): { values: Float32Array; unit: string } {
+): { values: Float32Array; unit: string; isScalar: boolean } {
+  const inferredGapFactor =
+    gapThresholdOverride === undefined
+      ? inferBaseGapFactorFromRpn(rpn, channels, channelAliases, baseTimeArray, scalarVariables)
+      : DEFAULT_SAMPLING_GAP_FACTOR;
   const baseTb =
     baseTimeArray && baseTimeArray.length > 0
-      ? inspectTimebase(baseTimeArray, 0, baseTimeArray.length - 1, DEFAULT_SAMPLING_GAP_FACTOR)
+      ? inspectTimebase(baseTimeArray, 0, baseTimeArray.length - 1, inferredGapFactor)
       : null;
   if (baseTb && !baseTb.monotonic) {
     throw new Error(
@@ -1034,9 +1080,9 @@ function evaluateRPNResult(
   if (finalResult.isScalar) {
     const arr = new Float32Array(sampleCount);
     arr.fill(finalResult.val);
-    return { values: arr, unit: finalResult.unit };
+    return { values: arr, unit: finalResult.unit, isScalar: true };
   }
-  return { values: finalResult.val, unit: finalResult.unit };
+  return { values: finalResult.val, unit: finalResult.unit, isScalar: false };
 }
 
 /**
@@ -1251,22 +1297,87 @@ export function evaluateMathExpression(
 
   // Use the first referenced source channel as master timebase (falls back to first channel)
   const baseCh = (referencedIds[0] && channels[referencedIds[0]]) || visibleChList[0];
-  const baseIntegrity = validateChannelIntegrity(baseCh, 1, DEFAULT_SAMPLING_GAP_FACTOR);
+  const baseSeries = getAnalyticalSeries(baseCh);
+  const baseIntegrity = validateChannelIntegrity(baseCh, 1, baseSeries.gapFactor);
   if (!baseIntegrity.valid) {
     throw new Error(baseIntegrity.invalidReason || `Channel "${baseCh.name}" has invalid time/value arrays.`);
   }
 
-  const sampleCount = baseCh.v.length;
-  const dt = baseCh.dt || (baseCh.t.length > 1 ? baseCh.t[1] - baseCh.t[0] : 1e-4);
+  let evalT = baseCh.t;
+  let evalGapThreshold = baseIntegrity.timebase.gapThresholdSec;
+  let evaluatedOnRaw = false;
+  if (baseSeries.isRaw) {
+    const rawTb = inspectTimebase(baseSeries.t, 0, baseSeries.t.length - 1, baseSeries.gapFactor);
+    if (rawTb.monotonic) {
+      evalT = baseSeries.t;
+      evalGapThreshold = rawTb.gapThresholdSec;
+      evaluatedOnRaw = true;
+    }
+  }
 
-  const { values: v, unit } = evaluateRPNResult(rpn, channels, channelAliases, sampleCount, dt, baseCh.t);
+  const evalSampleCount = evalT.length;
+  const evalDt =
+    evaluatedOnRaw
+      ? (evalSampleCount > 1 ? (evalT[evalSampleCount - 1] - evalT[0]) / (evalSampleCount - 1) : 1e-4)
+      : (baseCh.dt || (evalSampleCount > 1 ? evalT[1] - evalT[0] : 1e-4));
 
-  // Compute min/max and count NaNs for scaling & audit
+  const { values: evalV, unit, isScalar } = evaluateRPNResult(
+    rpn,
+    channels,
+    channelAliases,
+    evalSampleCount,
+    evalDt,
+    evalT,
+    undefined,
+    evalGapThreshold
+  );
+
+  // If evaluated on high-resolution rawT/rawV, project onto baseCh.t for display/FFT while preserving
+  // exact rawT/rawV for subsequent Measure and chained Math operations.
+  let displayT: Float64Array = evalT;
+  let displayV: Float32Array = evalV;
+  let rawTOut: Float64Array | undefined = undefined;
+  let rawVOut: Float32Array | undefined = undefined;
+
+  if (evaluatedOnRaw) {
+    displayT = baseCh.t;
+    rawTOut = evalT;
+    rawVOut = evalV;
+    const dispN = displayT.length;
+    displayV = new Float32Array(dispN);
+    if (isScalar) {
+      displayV.fill(evalV.length > 0 ? evalV[0] : NaN);
+    } else {
+      let srcIdx = 0;
+      const srcN = evalT.length;
+      for (let i = 0; i < dispN; i++) {
+        const qt = displayT[i];
+        while (srcIdx < srcN - 2 && evalT[srcIdx + 1] < qt) srcIdx++;
+        const t0 = evalT[srcIdx];
+        const t1 = evalT[srcIdx + 1];
+        const v0 = evalV[srcIdx];
+        const v1 = evalV[srcIdx + 1];
+        const span = t1 - t0;
+        if (!Number.isFinite(v0) || !Number.isFinite(v1)) {
+          displayV[i] = NaN;
+        } else if (Number.isFinite(evalGapThreshold) && span > evalGapThreshold) {
+          displayV[i] = NaN;
+        } else if (span <= 1e-16) {
+          displayV[i] = v0;
+        } else {
+          const frac = Math.max(0, Math.min(1, (qt - t0) / span));
+          displayV[i] = v0 + frac * (v1 - v0);
+        }
+      }
+    }
+  }
+
+  // Compute min/max across exact analytical values (and display values) so spikes are not vertically clipped
   let min = Infinity;
   let max = -Infinity;
   let nanCount = 0;
-  for (let i = 0; i < sampleCount; i++) {
-    const val = v[i];
+  for (let i = 0; i < evalV.length; i++) {
+    const val = evalV[i];
     if (isFinite(val)) {
       if (val < min) min = val;
       if (val > max) max = val;
@@ -1278,7 +1389,8 @@ export function evaluateMathExpression(
   if (!isFinite(max)) max = 1;
   const margin = (max - min) * 0.1 || 0.1;
 
-  const freshTbMeta = analyzeSamplingQuality(baseCh.t);
+  const freshTbMeta = analyzeSamplingQuality(displayT);
+  const derivedTimebasePolicy = isAdaptiveSolverChannel(baseCh) ? 'adaptive-solver' : baseCh.metadata?.timebasePolicy;
 
   return {
     id: channelId,
@@ -1286,8 +1398,10 @@ export function evaluateMathExpression(
     unit,
     color: '#ff007f', // distinctive magenta/pink for math
     visible: true,
-    t: baseCh.t,
-    v,
+    t: displayT,
+    v: displayV,
+    rawT: rawTOut,
+    rawV: rawVOut,
     fs: freshTbMeta.sampleRate,
     dt: freshTbMeta.nominalDt ?? freshTbMeta.medianDt,
     isMath: true,
@@ -1302,6 +1416,8 @@ export function evaluateMathExpression(
       sourceModel: 'math_expression',
       invalidSamples: nanCount,
       signalNanCount: nanCount,
+      resampledFromNonUniform: evaluatedOnRaw ? true : undefined,
+      timebasePolicy: derivedTimebasePolicy,
     },
     vMin: min - margin,
     vMax: max + margin,

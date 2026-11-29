@@ -15,9 +15,9 @@ import {
   WaveformChannel,
   CursorsState,
 } from '../types/models';
-import { computeChannelMean, getChannelDisplayValue } from './oscilloscopeScale';
+import { computeChannelMean } from './oscilloscopeScale';
 import { evaluateRPN, tokenizeMath, toRPN } from './mathParser';
-import { DEFAULT_SAMPLING_GAP_FACTOR, validateChannelIntegrity } from './timeSync';
+import { getAnalyticalSeries, inspectTimebase, validateChannelIntegrity } from './timeSync';
 
 export interface MeasurementDefinition {
   key: MeasurementMetricKey;
@@ -468,7 +468,8 @@ export function computeMeasurements(
   cursors: CursorsState,
   viewTimeBounds?: { tStart: number; tEnd: number }
 ): ChannelMeasurements {
-  const integrity = validateChannelIntegrity(channel, 1, DEFAULT_SAMPLING_GAP_FACTOR);
+  const series = getAnalyticalSeries(channel);
+  const integrity = validateChannelIntegrity(channel, 1, series.gapFactor);
   if (!integrity.valid) {
     return emptyMeasurements(
       channel,
@@ -482,14 +483,59 @@ export function computeMeasurements(
     );
   }
 
-  const tRaw = channel.t;
-  const vRaw = channel.v;
+  let tRaw = channel.t;
+  let vRaw = channel.v;
+  let analyticalTimebase = integrity.timebase;
+  let usingRawSeries = false;
+  if (series.isRaw) {
+    const rawTb = inspectTimebase(series.t, 0, series.t.length - 1, series.gapFactor);
+    if (rawTb.monotonic) {
+      tRaw = series.t;
+      vRaw = series.v;
+      analyticalTimebase = rawTb;
+      usingRawSeries = true;
+    }
+  }
   const totalN = tRaw.length;
-  const gapThreshold = integrity.timebase.gapThresholdSec;
+  const gapThreshold = analyticalTimebase.gapThresholdSec;
 
-  const isConditioned = channel.coupling === 'AC' || !!channel.inverted;
-  const cachedMean = channel.coupling === 'AC' ? computeChannelMean(channel) : 0;
-  const valAtRaw = (idx: number) => (isConditioned ? getChannelDisplayValue(channel, idx, cachedMean) : vRaw[idx]);
+  // When measuring the raw analytical series under 'view' gate without explicit viewTimeBounds,
+  // map display-grid viewIndices onto physical time bounds so slicing rawT matches the visible window.
+  let effectiveViewTimeBounds = viewTimeBounds;
+  if (gate === 'view' && !effectiveViewTimeBounds && usingRawSeries) {
+    const dispLen = channel.t.length;
+    if (
+      dispLen === 0 ||
+      viewIndices.endIndex < 0 ||
+      viewIndices.startIndex >= dispLen ||
+      viewIndices.endIndex < viewIndices.startIndex
+    ) {
+      return emptyMeasurements(
+        channel,
+        gate,
+        'Selected view index window has no overlap with waveform.',
+        false,
+        0,
+        0,
+        0,
+        'NO_OVERLAP'
+      );
+    }
+    const sDisp = Math.max(0, viewIndices.startIndex);
+    const eDisp = Math.min(dispLen - 1, viewIndices.endIndex);
+    effectiveViewTimeBounds = { tStart: channel.t[sDisp], tEnd: channel.t[eDisp] };
+  }
+
+  const isAC = channel.coupling === 'AC';
+  const isInv = !!channel.inverted;
+  const cachedMean = isAC ? computeChannelMean(channel) : 0;
+  const valAtRaw = (idx: number) => {
+    let val = vRaw[idx];
+    if (isNaN(val)) return NaN;
+    if (isAC) val -= cachedMean;
+    if (isInv) val = -val;
+    return val;
+  };
 
   const gated = extractGatedSamples(
     tRaw,
@@ -499,7 +545,7 @@ export function computeMeasurements(
     viewIndices,
     cursors,
     gapThreshold,
-    viewTimeBounds
+    effectiveViewTimeBounds
   );
   if (!gated.hasOverlap) {
     return emptyMeasurements(
@@ -735,9 +781,17 @@ export function computeMeasurements(
       }
     }
 
-    // Prune narrow ringing bounces/glitches (turn-on dips, turn-off spikes, or intermediate Miller/dead-time shelves)
-    // from alternating events before pairing rising edges, preventing 2x PWM frequency doubling while keeping low-duty PWM intact.
-    if (events.length >= 4) {
+    // Preserve complete threshold-crossing rising/falling pairs for pulse-width & high-time measurement.
+    // Repetition-period / cycle-start identification runs on a separate copy (`cycleEvents` / `cycleRisingEdges`)
+    // so collapsing multi-pulse cycles (e.g. double-pulse H-bridge power traces) NEVER deletes valid falling edges.
+    const pulseEvents = events.slice();
+    let cycleEvents = events.slice();
+    let cycleRisingEdges = risingEdges.slice();
+    let cycleFallingEdges = fallingEdges.slice();
+
+    // Pass A (cycle detection only): prune narrow ringing bounces/glitches or secondary sub-cycle spikes
+    // when finding fundamental repetition cycles, preventing 2x frequency doubling while keeping pulseEvents intact.
+    if (cycleEvents.length >= 4) {
       const upperQuantile = (arr: number[], q: number) => {
         if (arr.length === 0) return 0;
         const s = arr.slice().sort((a, b) => a - b);
@@ -748,46 +802,47 @@ export function computeMeasurements(
 
       let changed = true;
       let pass = 0;
-      while (changed && pass < 6 && events.length >= 4) {
+      while (changed && pass < 6 && cycleEvents.length >= 4) {
         changed = false;
         pass++;
         const highDurs: number[] = [];
         const lowDurs: number[] = [];
         const allDurs: number[] = [];
-        for (let k = 0; k + 1 < events.length; k++) {
-          if (events[k].segmentId !== events[k + 1].segmentId) continue;
-          const d = events[k + 1].time - events[k].time;
+        for (let k = 0; k + 1 < cycleEvents.length; k++) {
+          if (cycleEvents[k].segmentId !== cycleEvents[k + 1].segmentId) continue;
+          const d = cycleEvents[k + 1].time - cycleEvents[k].time;
           if (!(d > 0)) continue;
           allDurs.push(d);
-          if (events[k].type === 'rise' && events[k + 1].type === 'fall') highDurs.push(d);
-          else if (events[k].type === 'fall' && events[k + 1].type === 'rise') lowDurs.push(d);
+          if (cycleEvents[k].type === 'rise' && cycleEvents[k + 1].type === 'fall') highDurs.push(d);
+          else if (cycleEvents[k].type === 'fall' && cycleEvents[k + 1].type === 'rise') lowDurs.push(d);
         }
         const refHigh = upperQuantile(highDurs, 0.85);
         const refLow = upperQuantile(lowDurs, 0.85);
         const refPhase = upperQuantile(allDurs, 0.85);
         if (!(refPhase > 0)) break;
 
-        const nextEvents: typeof events = [];
+        const nextEvents: typeof cycleEvents = [];
         let k = 0;
-        while (k < events.length) {
-          if (k + 1 < events.length && events[k].segmentId === events[k + 1].segmentId) {
-            const dur = events[k + 1].time - events[k].time;
-            const isHigh = events[k].type === 'rise' && events[k + 1].type === 'fall';
+        while (k < cycleEvents.length) {
+          if (k + 1 < cycleEvents.length && cycleEvents[k].segmentId === cycleEvents[k + 1].segmentId) {
+            const dur = cycleEvents[k + 1].time - cycleEvents[k].time;
+            const isHigh = cycleEvents[k].type === 'rise' && cycleEvents[k + 1].type === 'fall';
             const samePolarityRef = isHigh ? refHigh : refLow;
+            const oppositePolarityRef = isHigh ? refLow : refHigh;
             const prevDur =
-              k > 0 && events[k - 1].segmentId === events[k].segmentId
-                ? events[k].time - events[k - 1].time
+              k > 0 && cycleEvents[k - 1].segmentId === cycleEvents[k].segmentId
+                ? cycleEvents[k].time - cycleEvents[k - 1].time
                 : Infinity;
             const nextDur =
-              k + 2 < events.length && events[k + 1].segmentId === events[k + 2].segmentId
-                ? events[k + 2].time - events[k + 1].time
+              k + 2 < cycleEvents.length && cycleEvents[k + 1].segmentId === cycleEvents[k + 2].segmentId
+                ? cycleEvents[k + 2].time - cycleEvents[k + 1].time
                 : Infinity;
 
             // Check whether this interior half-cycle fails to reach the opposite steady-state rail region
             let failsRailExcursion = false;
-            if (k > 0 && k + 1 < events.length - 1) {
-              const s0 = Math.max(startIdx, Math.min(events[k].sampleIdx, events[k + 1].sampleIdx) - 1);
-              const s1 = Math.min(endIdx, Math.max(events[k].sampleIdx, events[k + 1].sampleIdx) + 1);
+            if (k > 0 && k + 1 < cycleEvents.length - 1) {
+              const s0 = Math.max(startIdx, Math.min(cycleEvents[k].sampleIdx, cycleEvents[k + 1].sampleIdx) - 1);
+              const s1 = Math.min(endIdx, Math.max(cycleEvents[k].sampleIdx, cycleEvents[k + 1].sampleIdx) + 1);
               if (isHigh) {
                 let pMax = -Infinity;
                 for (let m = s0; m <= s1; m++) {
@@ -808,52 +863,56 @@ export function computeMeasurements(
             const isShortPair =
               failsRailExcursion ||
               (samePolarityRef > 0 && dur < samePolarityRef * 0.22 && (prevDur > dur * 2.2 || nextDur > dur * 2.2)) ||
-              (dur < refPhase * 0.14 && prevDur < refPhase * 0.14 && prevDur <= nextDur) ||
-              (dur < refPhase * 0.14 && nextDur < refPhase * 0.14 && nextDur <= prevDur);
+              (samePolarityRef > 0 &&
+                oppositePolarityRef > 0 &&
+                dur < samePolarityRef * 0.45 &&
+                ((prevDur < oppositePolarityRef * 0.14 && prevDur <= nextDur) ||
+                  (nextDur < oppositePolarityRef * 0.14 && nextDur <= prevDur)));
             if (isShortPair) {
               k += 2;
               changed = true;
               continue;
             }
           }
-          nextEvents.push(events[k]);
+          nextEvents.push(cycleEvents[k]);
           k++;
         }
         if (changed && nextEvents.length >= 2) {
-          events = nextEvents;
+          cycleEvents = nextEvents;
         } else {
           break;
         }
       }
-      risingEdges = events
+      cycleRisingEdges = cycleEvents
         .filter((ev) => ev.type === 'rise')
         .map((ev) => ({ time: ev.time, segmentId: ev.segmentId, sampleIdx: ev.sampleIdx }));
-      fallingEdges = events
+      cycleFallingEdges = cycleEvents
         .filter((ev) => ev.type === 'fall')
         .map((ev) => ({ time: ev.time, segmentId: ev.segmentId }));
     }
 
-    // Collapse systematic alternating sub-cycle period-doubling [d_a, d_b, d_a, d_b] where every cycle
-    // was split into a main pulse and a secondary bounce/shelf pulse (so d_a + d_b = T_true).
-    if (risingEdges.length >= 4) {
+    // Pass B (cycle detection only): collapse systematic alternating sub-cycle period-doubling [d_a, d_b, d_a, d_b]
+    // such as double-pulse-per-period power waveforms or bounce/shelf pulses so same-phase edges determine T_true.
+    // Note: pulseEvents is NEVER mutated, so valid falling edges inside each cycle remain intact.
+    if (cycleRisingEdges.length >= 4) {
       const pulseWidthForRise = (rIdx: number): number => {
-        const r0 = risingEdges[rIdx];
-        const r1 = risingEdges[rIdx + 1];
+        const r0 = cycleRisingEdges[rIdx];
+        const r1 = cycleRisingEdges[rIdx + 1];
         if (!r0 || !r1 || r0.segmentId !== r1.segmentId) return 0;
-        const fe = fallingEdges.find((f) => f.segmentId === r0.segmentId && f.time > r0.time && f.time < r1.time);
+        const fe = cycleFallingEdges.find((f) => f.segmentId === r0.segmentId && f.time > r0.time && f.time < r1.time);
         return fe ? fe.time - r0.time : (r1.time - r0.time) * 0.5;
       };
       const intervals: Array<{ idx: number; dt: number; width: number; seg: number }> = [];
-      for (let k = 0; k + 1 < risingEdges.length; k++) {
-        if (risingEdges[k].segmentId === risingEdges[k + 1].segmentId) {
-          const dt = risingEdges[k + 1].time - risingEdges[k].time;
-          if (dt > 0) intervals.push({ idx: k, dt, width: pulseWidthForRise(k), seg: risingEdges[k].segmentId });
+      for (let k = 0; k + 1 < cycleRisingEdges.length; k++) {
+        if (cycleRisingEdges[k].segmentId === cycleRisingEdges[k + 1].segmentId) {
+          const dt = cycleRisingEdges[k + 1].time - cycleRisingEdges[k].time;
+          if (dt > 0) intervals.push({ idx: k, dt, width: pulseWidthForRise(k), seg: cycleRisingEdges[k].segmentId });
         }
       }
       if (intervals.length >= 3) {
         const sampleDt =
-          integrity.timebase.dtMedian && integrity.timebase.dtMedian > 0
-            ? integrity.timebase.dtMedian
+          analyticalTimebase.dtMedian && analyticalTimebase.dtMedian > 0
+            ? analyticalTimebase.dtMedian
             : endIdx > startIdx
             ? Math.abs(t[endIdx] - t[startIdx]) / Math.max(1, endIdx - startIdx)
             : 0;
@@ -867,26 +926,29 @@ export function computeMeasurements(
           validTriples++;
           const pair1 = a.dt + b.dt;
           const pair2 = b.dt + c.dt;
-          const pairConsistent = Math.abs(pair1 - pair2) / Math.max(pair1, pair2) <= 0.16;
+          const pairRelDiff = Math.abs(pair1 - pair2) / Math.max(pair1, pair2);
+          const pairConsistent = pairRelDiff <= 0.16;
+          const pairStrictConsistent = pairRelDiff <= 0.05;
           const maxW = Math.max(a.width, b.width);
           const minW = Math.min(a.width, b.width);
           const maxDt = Math.max(a.dt, b.dt);
           const minDt = Math.min(a.dt, b.dt);
+          const dtAlternates = (a.dt - b.dt) * (b.dt - c.dt) < 0 && Math.abs(a.dt - b.dt) > 2.2 * sampleDt;
+          const wAlternates = (a.width - b.width) * (b.width - c.width) < 0 && maxW > 2.2 * sampleDt;
           const dtSeverelyAlternates =
-            (a.dt - b.dt) * (b.dt - c.dt) < 0 &&
-            Math.abs(a.dt - b.dt) > 2.2 * sampleDt &&
-            minDt < maxDt * 0.40 &&
-            minW < maxW * 0.65;
+            dtAlternates &&
+            ((minDt < maxDt * 0.40 && minW < maxW * 0.65) ||
+              (pairStrictConsistent && minDt < maxDt * 0.45) ||
+              (pairStrictConsistent && minDt < maxDt * 0.85 && wAlternates && minW < maxW * 0.65));
           const widthAlternates =
-            (a.width - b.width) * (b.width - c.width) < 0 &&
-            maxW > 2.2 * sampleDt &&
-            minW < maxW * 0.30;
+            wAlternates &&
+            (minW < maxW * 0.30 || (pairStrictConsistent && minW < maxW * 0.55));
           if (pairConsistent && (dtSeverelyAlternates || widthAlternates)) {
             altTriples++;
           }
         }
         if (validTriples >= 1 && altTriples / validTriples >= 0.65) {
-          // Determine whether odd-indexed or even-indexed intervals carry the smaller secondary pulse
+          // Pick the dominant phase (larger pulse width, or longer inter-pulse spacing as tie-breaker)
           let evenScore = 0;
           let oddScore = 0;
           for (let k = 0; k < intervals.length; k++) {
@@ -895,34 +957,27 @@ export function computeMeasurements(
             else oddScore += score;
           }
           const dropOddRise = evenScore >= oddScore;
-          const filteredRising: typeof risingEdges = [];
-          const suppressedRanges: Array<{ t0: number; t1: number; seg: number }> = [];
-          for (let k = 0; k < risingEdges.length; k++) {
+          const filteredRising: typeof cycleRisingEdges = [];
+          for (let k = 0; k < cycleRisingEdges.length; k++) {
             const shouldDrop = dropOddRise ? k % 2 === 1 : k > 0 && k % 2 === 0;
-            if (shouldDrop && filteredRising.length > 0 && filteredRising[filteredRising.length - 1].segmentId === risingEdges[k].segmentId) {
-              const prevKept = filteredRising[filteredRising.length - 1];
-              suppressedRanges.push({ t0: prevKept.time, t1: risingEdges[k].time, seg: risingEdges[k].segmentId });
+            if (shouldDrop && filteredRising.length > 0 && filteredRising[filteredRising.length - 1].segmentId === cycleRisingEdges[k].segmentId) {
               continue;
             }
-            filteredRising.push(risingEdges[k]);
+            filteredRising.push(cycleRisingEdges[k]);
           }
-          if (filteredRising.length >= 2 && suppressedRanges.length > 0) {
-            risingEdges = filteredRising;
-            const isGlitch = (seg: number, tm: number) =>
-              suppressedRanges.some((g) => g.seg === seg && tm > g.t0 && tm <= g.t1);
-            fallingEdges = fallingEdges.filter((fe) => !isGlitch(fe.segmentId, fe.time));
-            events = events.filter((ev) => !isGlitch(ev.segmentId, ev.time));
+          if (filteredRising.length >= 2) {
+            cycleRisingEdges = filteredRising;
           }
         }
       }
     }
 
-    // Secondary period check: suppress remaining sub-cycle glitches using ceiling quantile (safe on >= 2 periods)
-    if (risingEdges.length >= 3) {
+    // Pass C (cycle detection only): suppress remaining sub-cycle rising edges using ceiling quantile (safe on >= 2 periods)
+    if (cycleRisingEdges.length >= 3) {
       const rawPeriods: number[] = [];
-      for (let k = 0; k + 1 < risingEdges.length; k++) {
-        if (risingEdges[k].segmentId === risingEdges[k + 1].segmentId) {
-          const p = risingEdges[k + 1].time - risingEdges[k].time;
+      for (let k = 0; k + 1 < cycleRisingEdges.length; k++) {
+        if (cycleRisingEdges[k].segmentId === cycleRisingEdges[k + 1].segmentId) {
+          const p = cycleRisingEdges[k + 1].time - cycleRisingEdges[k].time;
           if (p > 0) rawPeriods.push(p);
         }
       }
@@ -930,35 +985,30 @@ export function computeMeasurements(
         const sortedP = rawPeriods.slice().sort((a, b) => a - b);
         const upperRefPeriod = sortedP[Math.min(sortedP.length - 1, Math.ceil((sortedP.length - 1) * 0.80))];
         const minValidPeriod = upperRefPeriod * 0.35;
-        const filteredRising: typeof risingEdges = [risingEdges[0]];
-        const suppressedRiseTimes: Array<{ t0: number; t1: number; seg: number }> = [];
-        for (let k = 1; k < risingEdges.length; k++) {
+        const filteredRising: typeof cycleRisingEdges = [cycleRisingEdges[0]];
+        for (let k = 1; k < cycleRisingEdges.length; k++) {
           const prevKept = filteredRising[filteredRising.length - 1];
-          const curr = risingEdges[k];
+          const curr = cycleRisingEdges[k];
           if (curr.segmentId === prevKept.segmentId && curr.time - prevKept.time < minValidPeriod) {
-            const next = risingEdges[k + 1];
+            const next = cycleRisingEdges[k + 1];
             const mergedMatchesUpper =
               next &&
               next.segmentId === prevKept.segmentId &&
               next.time - prevKept.time <= upperRefPeriod * 1.45;
-            if (mergedMatchesUpper || (k === risingEdges.length - 1 && curr.time - prevKept.time < upperRefPeriod * 0.25)) {
-              suppressedRiseTimes.push({ t0: prevKept.time, t1: curr.time, seg: curr.segmentId });
+            if (mergedMatchesUpper || (k === cycleRisingEdges.length - 1 && curr.time - prevKept.time < upperRefPeriod * 0.25)) {
               continue;
             }
           }
           filteredRising.push(curr);
         }
-        if (suppressedRiseTimes.length > 0 && filteredRising.length >= 2) {
-          risingEdges = filteredRising;
-          const isGlitchEvent = (seg: number, tm: number) =>
-            suppressedRiseTimes.some((g) => g.seg === seg && tm > g.t0 && tm <= g.t1);
-          fallingEdges = fallingEdges.filter((fe) => !isGlitchEvent(fe.segmentId, fe.time));
-          events = events.filter((ev) => !isGlitchEvent(ev.segmentId, ev.time));
+        if (filteredRising.length >= 2) {
+          cycleRisingEdges = filteredRising;
         }
       }
     }
 
-    // Period & per-cycle amplitude stats across consecutive rising edges within the SAME continuous segment
+    // Period, per-cycle amplitude stats, and exact accumulated above-threshold duty cycle
+    // across consecutive same-phase rising edges within the SAME continuous segment.
     const segmentPeriods: number[] = [];
     const segmentFreqs: number[] = [];
     const cycMaxArr: number[] = [];
@@ -967,22 +1017,24 @@ export function computeMeasurements(
     const cycRmsArr: number[] = [];
     const cycOvshArr: number[] = [];
     const cycUnshArr: number[] = [];
+    const cycleDuties: number[] = [];
 
-    for (let k = 0; k + 1 < risingEdges.length; k++) {
-      const r0 = risingEdges[k];
-      const r1 = risingEdges[k + 1];
+    for (let k = 0; k + 1 < cycleRisingEdges.length; k++) {
+      const r0 = cycleRisingEdges[k];
+      const r1 = cycleRisingEdges[k + 1];
       if (r0.segmentId === r1.segmentId && r1.time > r0.time) {
         const pSec = r1.time - r0.time;
         segmentPeriods.push(pSec);
         segmentFreqs.push(1 / pSec);
 
-        // O(N) non-overlapping per-cycle amplitude scan
+        // O(N) non-overlapping per-cycle scan for amplitude stats + exact piecewise-linear time above midLevel
         const idxA = Math.max(startIdx, r0.sampleIdx);
         const idxB = Math.min(endIdx, r1.sampleIdx);
         if (idxB > idxA) {
           let cMin = midLevel;
           let cMax = midLevel;
           let cSqInt = 0;
+          let highDur = 0;
           let prevTime = r0.time;
           let prevValue = midLevel;
           for (let idx = idxA; idx <= idxB; idx++) {
@@ -990,7 +1042,21 @@ export function computeMeasurements(
             const vCur = idx === idxB ? midLevel : valAt(idx);
             const currentTime = idx === idxB ? r1.time : t[idx];
             const dt = currentTime - prevTime;
-            cSqInt += ((prevValue * prevValue + prevValue * vCur + vCur * vCur) / 3) * dt;
+            if (dt > 0 && isFinite(prevValue) && isFinite(vCur)) {
+              cSqInt += ((prevValue * prevValue + prevValue * vCur + vCur * vCur) / 3) * dt;
+              // Exact piecewise-linear time spent at or above midLevel on this segment
+              const prevAbove = prevValue >= midLevel;
+              const curAbove = vCur >= midLevel;
+              if (prevAbove && curAbove) {
+                highDur += dt;
+              } else if (prevAbove !== curAbove) {
+                const dv = vCur - prevValue;
+                if (Math.abs(dv) > 1e-15) {
+                  const crossFrac = Math.max(0, Math.min(1, (midLevel - prevValue) / dv));
+                  highDur += prevAbove ? crossFrac * dt : (1 - crossFrac) * dt;
+                }
+              }
+            }
             if (vCur < cMin) cMin = vCur;
             if (vCur > cMax) cMax = vCur;
             prevTime = currentTime;
@@ -1001,6 +1067,7 @@ export function computeMeasurements(
             cycMinArr.push(cMin);
             cycVppArr.push(cMax - cMin);
             cycRmsArr.push(Math.sqrt(Math.max(0, cSqInt / pSec)));
+            cycleDuties.push(Math.max(0, Math.min(100, (highDur / pSec) * 100)));
             if (baseAmp > 1e-12) {
               cycOvshArr.push(Math.max(0, ((cMax - vtop) / baseAmp) * 100));
               cycUnshArr.push(Math.max(0, ((vbase - cMin) / baseAmp) * 100));
@@ -1037,12 +1104,12 @@ export function computeMeasurements(
     if (ovshStat) cycleStats.overshoot = ovshStat;
     if (unshStat) cycleStats.undershoot = unshStat;
 
-    // +Width & -Width across consecutive alternating edges within the SAME continuous segment
+    // +Width & -Width across consecutive alternating threshold crossings from uncorrupted pulseEvents
     const posWidths: number[] = [];
     const negWidths: number[] = [];
-    for (let k = 0; k + 1 < events.length; k++) {
-      const e1 = events[k];
-      const e2 = events[k + 1];
+    for (let k = 0; k + 1 < pulseEvents.length; k++) {
+      const e1 = pulseEvents[k];
+      const e2 = pulseEvents[k + 1];
       if (e1.segmentId !== e2.segmentId) continue;
       const dur = e2.time - e1.time;
       if (dur > 0) {
@@ -1059,32 +1126,6 @@ export function computeMeasurements(
       negWidth = negWidths.reduce((a, b) => a + b, 0) / negWidths.length;
       const nwStat = summarizeCycleDistribution(negWidths);
       if (nwStat) cycleStats.negWidth = nwStat;
-    }
-
-    // Cycle-by-cycle duty cycle array across consecutive rising edges in the SAME continuous segment
-    const cycleDuties: number[] = [];
-    let fallCursor = 0;
-    for (let k = 0; k + 1 < risingEdges.length; k++) {
-      const rStart = risingEdges[k];
-      const rEnd = risingEdges[k + 1];
-      if (rStart.segmentId !== rEnd.segmentId) continue;
-      const cycPeriod = rEnd.time - rStart.time;
-      if (cycPeriod <= 0) continue;
-      while (
-        fallCursor < fallingEdges.length &&
-        (fallingEdges[fallCursor].segmentId < rStart.segmentId ||
-          (fallingEdges[fallCursor].segmentId === rStart.segmentId && fallingEdges[fallCursor].time <= rStart.time))
-      ) {
-        fallCursor++;
-      }
-      if (
-        fallCursor < fallingEdges.length &&
-        fallingEdges[fallCursor].segmentId === rStart.segmentId &&
-        fallingEdges[fallCursor].time < rEnd.time
-      ) {
-        const highDur = fallingEdges[fallCursor].time - rStart.time;
-        cycleDuties.push(Math.max(0, Math.min(100, (highDur / cycPeriod) * 100)));
-      }
     }
 
     const dStat = summarizeCycleDistribution(cycleDuties);
@@ -1244,7 +1285,8 @@ export function evaluateCustomMeasurementDetailed(
   viewTimeBounds?: { tStart: number; tEnd: number }
 ): CustomMeasurementDetailedResult {
   try {
-    const integrity = validateChannelIntegrity(channel, 1, DEFAULT_SAMPLING_GAP_FACTOR);
+    const series = getAnalyticalSeries(channel);
+    const integrity = validateChannelIntegrity(channel, 1, series.gapFactor);
     if (!integrity.valid) {
       return {
         value: null,
@@ -1254,22 +1296,62 @@ export function evaluateCustomMeasurementDetailed(
       };
     }
 
-    const totalN = channel.t.length;
-    const gapThreshold = integrity.timebase.gapThresholdSec;
-    const isConditioned = channel.coupling === 'AC' || !!channel.inverted;
-    const cachedMean = channel.coupling === 'AC' ? computeChannelMean(channel) : 0;
-    const valAtRaw = (idx: number) =>
-      isConditioned ? getChannelDisplayValue(channel, idx, cachedMean) : channel.v[idx];
+    let tRaw = channel.t;
+    let vRaw = channel.v;
+    let gapThreshold = integrity.timebase.gapThresholdSec;
+    let usingRawSeries = false;
+    if (series.isRaw) {
+      const rawTb = inspectTimebase(series.t, 0, series.t.length - 1, series.gapFactor);
+      if (rawTb.monotonic) {
+        tRaw = series.t;
+        vRaw = series.v;
+        gapThreshold = rawTb.gapThresholdSec;
+        usingRawSeries = true;
+      }
+    }
+
+    let effectiveViewTimeBounds = viewTimeBounds;
+    if (gate === 'view' && !effectiveViewTimeBounds && usingRawSeries) {
+      const dispLen = channel.t.length;
+      if (
+        dispLen === 0 ||
+        viewIndices.endIndex < 0 ||
+        viewIndices.startIndex >= dispLen ||
+        viewIndices.endIndex < viewIndices.startIndex
+      ) {
+        return {
+          value: null,
+          valid: false,
+          status: 'NO_OVERLAP',
+          reason: 'Selected view index window has no overlap with waveform.',
+        };
+      }
+      const sDisp = Math.max(0, viewIndices.startIndex);
+      const eDisp = Math.min(dispLen - 1, viewIndices.endIndex);
+      effectiveViewTimeBounds = { tStart: channel.t[sDisp], tEnd: channel.t[eDisp] };
+    }
+
+    const totalN = tRaw.length;
+    const isAC = channel.coupling === 'AC';
+    const isInv = !!channel.inverted;
+    const cachedMean = isAC ? computeChannelMean(channel) : 0;
+    const valAtRaw = (idx: number) => {
+      let val = vRaw[idx];
+      if (isNaN(val)) return NaN;
+      if (isAC) val -= cachedMean;
+      if (isInv) val = -val;
+      return val;
+    };
 
     const gated = extractGatedSamples(
-      channel.t,
+      tRaw,
       valAtRaw,
       totalN,
       gate,
       viewIndices,
       cursors,
       gapThreshold,
-      viewTimeBounds
+      effectiveViewTimeBounds
     );
     if (!gated.hasOverlap) {
       return {
@@ -1292,6 +1374,12 @@ export function evaluateCustomMeasurementDetailed(
       inverted: false,
       t: sliceT,
       v: sliceV,
+      rawT: undefined,
+      rawV: undefined,
+      metadata: {
+        ...channel.metadata,
+        resampledFromNonUniform: false,
+      },
     };
 
     const scalarVars: Record<string, number> = {

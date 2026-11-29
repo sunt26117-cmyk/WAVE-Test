@@ -10,6 +10,67 @@ import { resampleUniform } from './resampler';
 
 export const DEFAULT_SAMPLING_GAP_FACTOR = 3.5;
 
+export interface AnalyticalSeries {
+  t: Float64Array;
+  v: Float32Array;
+  isRaw: boolean;
+  gapFactor: number;
+}
+
+/**
+ * Returns true when a channel originates from an adaptive-timestep solver (e.g. LTspice)
+ * whose wide inter-event intervals are valid piecewise-linear segments rather than missing-sample gaps.
+ */
+export function isAdaptiveSolverChannel(ch: WaveformChannel | null | undefined): boolean {
+  return ch?.metadata?.timebasePolicy === 'adaptive-solver';
+}
+
+/**
+ * Resolves the gap-detection multiplier for a channel:
+ * Infinity for adaptive-solver channels (only NaN/Inf or explicit breaks split segments),
+ * or defaultFactor (3.5x median dt) for measured/acquired captures.
+ */
+export function getChannelGapFactor(
+  ch: WaveformChannel | null | undefined,
+  defaultFactor = DEFAULT_SAMPLING_GAP_FACTOR
+): number {
+  return isAdaptiveSolverChannel(ch) ? Infinity : defaultFactor;
+}
+
+/**
+ * Returns the authoritative time-domain arrays for analytical operations (Measure, AC mean, time-domain Math).
+ * When a channel was resampled onto a coarser uniform grid for display/FFT and has NOT been edited in-place,
+ * returns the high-resolution rawT/rawV arrays so narrow switching spikes are preserved without resampling loss.
+ * Once a channel is edited in-place (hasEdits === true), always uses the active edited t/v arrays.
+ */
+export function getAnalyticalSeries(
+  ch: WaveformChannel,
+  defaultGapFactor = DEFAULT_SAMPLING_GAP_FACTOR
+): AnalyticalSeries {
+  const gapFactor = getChannelGapFactor(ch, defaultGapFactor);
+  const canUseRaw =
+    !ch.hasEdits &&
+    Boolean(ch.metadata?.resampledFromNonUniform) &&
+    Boolean(ch.rawT) &&
+    Boolean(ch.rawV) &&
+    ch.rawT!.length >= 2 &&
+    ch.rawT!.length === ch.rawV!.length;
+  if (canUseRaw) {
+    return {
+      t: ch.rawT!,
+      v: ch.rawV!,
+      isRaw: true,
+      gapFactor,
+    };
+  }
+  return {
+    t: ch.t,
+    v: ch.v,
+    isRaw: false,
+    gapFactor,
+  };
+}
+
 export interface TimebaseCheckResult {
   monotonic: boolean;
   nonMonotonicIndex: number | null;
@@ -143,7 +204,7 @@ export interface ChannelIntegrityResult {
 export function validateChannelIntegrity(
   ch: WaveformChannel | null | undefined,
   minSamples = 2,
-  gapFactor = DEFAULT_SAMPLING_GAP_FACTOR
+  gapFactor?: number
 ): ChannelIntegrityResult {
   const emptyTb: TimebaseCheckResult = {
     monotonic: false,
@@ -175,7 +236,8 @@ export function validateChannelIntegrity(
       timebase: emptyTb,
     };
   }
-  const tb = inspectTimebase(ch.t, 0, n - 1, gapFactor);
+  const effectiveGapFactor = gapFactor !== undefined ? gapFactor : getChannelGapFactor(ch);
+  const tb = inspectTimebase(ch.t, 0, n - 1, effectiveGapFactor);
   if (!tb.monotonic) {
     return {
       valid: false,
@@ -536,7 +598,7 @@ export function alignChannelsToCommonTimebase(
   options: AlignChannelsOptions = {}
 ): AlignedChannelsResult {
   const allowPartialNaNs = Boolean(options.allowPartialNaNs);
-  const gapFactor = options.gapFactor ?? DEFAULT_SAMPLING_GAP_FACTOR;
+  const explicitGapFactor = options.gapFactor;
 
   if (channels.length === 0) {
     return {
@@ -561,7 +623,8 @@ export function alignChannelsToCommonTimebase(
   const chTimebases: TimebaseCheckResult[] = [];
 
   for (const ch of channels) {
-    const integrity = validateChannelIntegrity(ch, 2, gapFactor);
+    const chGapFactor = explicitGapFactor !== undefined ? explicitGapFactor : getChannelGapFactor(ch);
+    const integrity = validateChannelIntegrity(ch, 2, chGapFactor);
     if (!integrity.valid) {
       const msg = integrity.invalidReason || `通道 "${ch?.name || ''}" 数据不完整。`;
       return {

@@ -29,6 +29,7 @@ import {
   alignChannelsToCommonTimebase,
   DEFAULT_SAMPLING_GAP_FACTOR,
   inspectTimebase,
+  isAdaptiveSolverChannel,
   sampleSeriesAtTime,
 } from './timeSync';
 import { computeChannelMean } from './oscilloscopeScale';
@@ -845,7 +846,11 @@ export function analyzeDoublePulseTest(
     }
   }
 
-  const syncTb = inspectTimebase(time, 0, len - 1, DEFAULT_SAMPLING_GAP_FACTOR);
+  const dptGapFactor =
+    isAdaptiveSolverChannel(vgsCh) && isAdaptiveSolverChannel(vdsCh) && isAdaptiveSolverChannel(idsCh)
+      ? Infinity
+      : DEFAULT_SAMPLING_GAP_FACTOR;
+  const syncTb = inspectTimebase(time, 0, len - 1, dptGapFactor);
   const gapThresholdSec = syncTb.gapThresholdSec;
   const assertCleanWindow = (i0: number, i1: number, label: string) => {
     for (let j = i0; j <= i1; j++) {

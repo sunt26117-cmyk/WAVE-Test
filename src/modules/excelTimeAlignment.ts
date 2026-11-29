@@ -280,9 +280,15 @@ export function mergeExcelChannelsByTime(
     }
 
     let rawT: Float64Array | undefined;
+    let baseRawT: Float64Array | undefined;
     if (source.rawT) {
       rawT = new Float64Array(source.rawT.length);
-      for (let i = 0; i < source.rawT.length; i++) rawT[i] = source.rawT[i] + totalOffsetSec;
+      baseRawT = new Float64Array(source.rawT.length);
+      const rawBaseOffset = timeMode === 'align-start' ? -source.t[0] : baseOffsetSec;
+      for (let i = 0; i < source.rawT.length; i++) {
+        baseRawT[i] = source.rawT[i] + rawBaseOffset;
+        rawT[i] = source.rawT[i] + totalOffsetSec;
+      }
     }
 
     const hasUserAdjustShift = timeMode === 'auto-best' && Math.abs(alignShiftSec) > 1e-15;
@@ -295,6 +301,7 @@ export function mergeExcelChannelsByTime(
       rawT,
       timeShiftSec: hasUserAdjustShift ? alignShiftSec : 0,
       timeShiftBaseT: hasUserAdjustShift ? baseT : undefined,
+      timeShiftBaseRawT: hasUserAdjustShift ? baseRawT : undefined,
     };
     mergedChannels[id] = cloned;
     drawOrder.push(id);

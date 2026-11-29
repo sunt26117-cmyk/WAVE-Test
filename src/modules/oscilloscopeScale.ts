@@ -6,7 +6,7 @@
  */
 
 import { WaveformChannel, TabState, ViewState } from '../types/models';
-import { inspectTimebase } from './timeSync';
+import { getAnalyticalSeries, inspectTimebase } from './timeSync';
 
 export interface PlotArea {
   x: number;
@@ -65,28 +65,35 @@ export function stepScale125(current: number, direction: 1 | -1): number {
   return STANDARD_125_VALUES[nextIdx];
 }
 
-const channelMeans = new WeakMap<WaveformChannel, { t: Float64Array; v: Float32Array; version: number | undefined; mean: number }>();
+const channelMeans = new WeakMap<
+  WaveformChannel,
+  { t: Float64Array; v: Float32Array; version: number | undefined; gapFactor: number; mean: number }
+>();
 
-/** Computes the full-record time mean for AC coupling, using the same gap rule as Measure. */
+/** Computes the full-record time mean for AC coupling, using the same analytical series and gap rule as Measure. */
 export function computeChannelMean(ch: WaveformChannel): number {
-  const { t, v, dataVersion: version } = ch;
+  const series = getAnalyticalSeries(ch);
+  const { t, v, gapFactor } = series;
+  const version = ch.dataVersion;
   if (!t || !v || t.length !== v.length || !v.length) return 0;
   const cached = channelMeans.get(ch);
-  if (cached?.t === t && cached.v === v && cached.version === version) return cached.mean;
+  if (cached?.t === t && cached.v === v && cached.version === version && cached.gapFactor === gapFactor) {
+    return cached.mean;
+  }
 
-  const timebase = inspectTimebase(t);
+  const timebase = inspectTimebase(t, 0, t.length - 1, gapFactor);
   let area = 0;
   let duration = 0;
   if (timebase.monotonic) {
     for (let i = 1; i < v.length; i++) {
       const dt = t[i] - t[i - 1];
-      if (dt > timebase.gapThresholdSec || !Number.isFinite(v[i - 1]) || !Number.isFinite(v[i])) continue;
+      if ((Number.isFinite(timebase.gapThresholdSec) && dt > timebase.gapThresholdSec) || !Number.isFinite(v[i - 1]) || !Number.isFinite(v[i])) continue;
       area += 0.5 * (v[i - 1] + v[i]) * dt;
       duration += dt;
     }
   }
   const mean = duration > 0 ? area / duration : v.length === 1 && Number.isFinite(v[0]) ? v[0] : 0;
-  channelMeans.set(ch, { t, v, version, mean });
+  channelMeans.set(ch, { t, v, version, gapFactor, mean });
   return mean;
 }
 

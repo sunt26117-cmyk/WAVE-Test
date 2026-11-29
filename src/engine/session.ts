@@ -39,6 +39,11 @@ export interface SerializedChannel {
   metadata: any;
   t: number[];
   v: number[];
+  rawT?: number[];
+  rawV?: number[];
+  timeShiftSec?: number;
+  timeShiftBaseT?: number[];
+  timeShiftBaseRawT?: number[];
   refV?: number[];
   hasEdits?: boolean;
   showRef?: boolean;
@@ -85,6 +90,12 @@ export function serializeSession(tabs: TabState[], activeTabIndex: number): stri
     for (const [id, ch] of Object.entries(tab.channels)) {
       const tArr = Array.from(ch.t);
       const vArr = Array.from(ch.v);
+      const hasDistinctRaw =
+        Boolean(ch.rawT) &&
+        Boolean(ch.rawV) &&
+        ch.rawT!.length >= 2 &&
+        ch.rawT!.length === ch.rawV!.length &&
+        (Boolean(ch.metadata?.resampledFromNonUniform) || ch.rawT !== ch.t || ch.rawV !== ch.v);
 
       serializedChannels[id] = {
         id: ch.id,
@@ -106,6 +117,11 @@ export function serializeSession(tabs: TabState[], activeTabIndex: number): stri
         metadata: ch.metadata,
         t: tArr,
         v: vArr,
+        rawT: hasDistinctRaw ? Array.from(ch.rawT!) : undefined,
+        rawV: hasDistinctRaw ? Array.from(ch.rawV!) : undefined,
+        timeShiftSec: ch.timeShiftSec ? ch.timeShiftSec : undefined,
+        timeShiftBaseT: ch.timeShiftBaseT ? Array.from(ch.timeShiftBaseT) : undefined,
+        timeShiftBaseRawT: hasDistinctRaw && ch.timeShiftBaseRawT ? Array.from(ch.timeShiftBaseRawT) : undefined,
         refV: ch.refV ? Array.from(ch.refV) : undefined,
         hasEdits: ch.hasEdits,
         showRef: ch.showRef,
@@ -205,6 +221,44 @@ export function deserializeSession(jsonStr: string): { tabs: TabState[]; activeT
         vArr[i] = vv === null || vv === undefined ? NaN : Number(vv);
       }
 
+      let rawTArr: Float64Array | undefined;
+      let rawVArr: Float32Array | undefined;
+      if (
+        Array.isArray(sCh.rawT) &&
+        Array.isArray(sCh.rawV) &&
+        sCh.rawT.length >= 2 &&
+        sCh.rawT.length === sCh.rawV.length
+      ) {
+        const tmpRawT = new Float64Array(sCh.rawT.length);
+        const tmpRawV = new Float32Array(sCh.rawV.length);
+        let rawValid = true;
+        for (let i = 0; i < sCh.rawT.length; i++) {
+          const rtv = Number(sCh.rawT[i]);
+          if (!Number.isFinite(rtv)) {
+            rawValid = false;
+            break;
+          }
+          tmpRawT[i] = rtv;
+          const rvv = sCh.rawV[i];
+          tmpRawV[i] = rvv === null || rvv === undefined ? NaN : Number(rvv);
+        }
+        if (rawValid) {
+          rawTArr = tmpRawT;
+          rawVArr = tmpRawV;
+        }
+      }
+
+      const timeShiftSec =
+        typeof sCh.timeShiftSec === 'number' && Number.isFinite(sCh.timeShiftSec) ? sCh.timeShiftSec : undefined;
+      const timeShiftBaseT =
+        Array.isArray(sCh.timeShiftBaseT) && sCh.timeShiftBaseT.length === sCh.t.length
+          ? Float64Array.from(sCh.timeShiftBaseT.map(Number))
+          : undefined;
+      const timeShiftBaseRawT =
+        rawTArr && Array.isArray(sCh.timeShiftBaseRawT) && sCh.timeShiftBaseRawT.length === rawTArr.length
+          ? Float64Array.from(sCh.timeShiftBaseRawT.map(Number))
+          : undefined;
+
       const ch: WaveformChannel = {
         id: String(sCh.id || id),
         name: String(sCh.name || id),
@@ -225,6 +279,11 @@ export function deserializeSession(jsonStr: string): { tabs: TabState[]; activeT
         metadata: sCh.metadata || {},
         t: tArr,
         v: vArr,
+        rawT: rawTArr,
+        rawV: rawVArr,
+        timeShiftSec,
+        timeShiftBaseT,
+        timeShiftBaseRawT,
         refV,
         hasEdits: !!sCh.hasEdits,
         showRef: sCh.showRef !== undefined ? !!sCh.showRef : true,

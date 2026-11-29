@@ -177,6 +177,19 @@ export function applyChannelTimeShift(ch: WaveformChannel, totalShiftSec: number
     nextT[i] = base[i] + totalShiftSec;
   }
   ch.t = nextT;
+
+  if (ch.rawT && ch.rawT.length > 0) {
+    if (!ch.timeShiftBaseRawT || ch.timeShiftBaseRawT.length !== ch.rawT.length) {
+      ch.timeShiftBaseRawT = new Float64Array(ch.rawT);
+    }
+    const baseRaw = ch.timeShiftBaseRawT;
+    const nextRawT = new Float64Array(baseRaw.length);
+    for (let i = 0; i < baseRaw.length; i++) {
+      nextRawT[i] = baseRaw[i] + totalShiftSec;
+    }
+    ch.rawT = nextRawT;
+  }
+
   ch.timeShiftSec = totalShiftSec;
   bumpChannelDataVersion(ch);
 }
@@ -187,13 +200,18 @@ export function applyChannelTimeShift(ch: WaveformChannel, totalShiftSec: number
 export function resetChannelTimeShift(ch: WaveformChannel): boolean {
   const hadShift = Boolean(
     (ch.timeShiftBaseT && ch.timeShiftBaseT.length === ch.t.length) ||
+      (ch.timeShiftBaseRawT && ch.rawT && ch.timeShiftBaseRawT.length === ch.rawT.length) ||
       (ch.timeShiftSec && Math.abs(ch.timeShiftSec) > 0)
   );
   if (ch.timeShiftBaseT && ch.timeShiftBaseT.length === ch.t.length) {
     ch.t = new Float64Array(ch.timeShiftBaseT);
   }
+  if (ch.timeShiftBaseRawT && ch.rawT && ch.timeShiftBaseRawT.length === ch.rawT.length) {
+    ch.rawT = new Float64Array(ch.timeShiftBaseRawT);
+  }
   ch.timeShiftSec = 0;
   delete ch.timeShiftBaseT;
+  delete ch.timeShiftBaseRawT;
   if (hadShift) bumpChannelDataVersion(ch);
   return hadShift;
 }

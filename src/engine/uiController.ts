@@ -295,8 +295,10 @@ export class OscilloscopeApp {
         v?: Float32Array;
         refV?: Float32Array;
         t?: Float64Array;
+        rawT?: Float64Array;
         timeShiftSec?: number;
         timeShiftBaseT?: Float64Array;
+        timeShiftBaseRawT?: Float64Array;
       }
     >;
   }> = [];
@@ -529,8 +531,10 @@ export class OscilloscopeApp {
         v: includeData ? new Float32Array(ch.v) : undefined,
         refV: includeData && ch.refV ? new Float32Array(ch.refV) : undefined,
         t: includeData ? new Float64Array(ch.t) : undefined,
+        rawT: includeData && ch.rawT ? new Float64Array(ch.rawT) : undefined,
         timeShiftSec: ch.timeShiftSec,
         timeShiftBaseT: includeData && ch.timeShiftBaseT ? new Float64Array(ch.timeShiftBaseT) : undefined,
+        timeShiftBaseRawT: includeData && ch.timeShiftBaseRawT ? new Float64Array(ch.timeShiftBaseRawT) : undefined,
       };
     }
     return {
@@ -572,8 +576,11 @@ export class OscilloscopeApp {
       if (st.v) ch.v = new Float32Array(st.v);
       if (st.refV) ch.refV = new Float32Array(st.refV);
       if (st.t) ch.t = new Float64Array(st.t);
+      if (st.rawT) ch.rawT = new Float64Array(st.rawT);
       ch.timeShiftSec = st.timeShiftSec;
       ch.timeShiftBaseT = st.timeShiftBaseT ? new Float64Array(st.timeShiftBaseT) : undefined;
+      ch.timeShiftBaseRawT = st.timeShiftBaseRawT ? new Float64Array(st.timeShiftBaseRawT) : undefined;
+      ch.dataVersion = (ch.dataVersion ?? 0) + 1;
     }
 
     this.editVersion++;
@@ -1255,6 +1262,7 @@ export class OscilloscopeApp {
       ensureReferenceLocked(srcCh);
       srcCh.v = new Float32Array(res.v);
       srcCh.hasEdits = true;
+      srcCh.dataVersion = (srcCh.dataVersion ?? 0) + 1;
       this.editVersion++;
       this.cachedSpectrum = null;
       this.cachedSpectrumKey = '';
@@ -1280,6 +1288,13 @@ export class OscilloscopeApp {
       visible: true,
       t: srcCh.t,
       v: new Float32Array(res.v),
+      rawT: undefined,
+      rawV: undefined,
+      timeShiftBaseRawT: undefined,
+      metadata: {
+        ...srcCh.metadata,
+        resampledFromNonUniform: false,
+      },
       isMath: true,
       channelKind: 'computed',
       derivedKind: 'filter',
@@ -4754,6 +4769,13 @@ export class OscilloscopeApp {
         visible: true,
         t: chTime,
         v: new Float32Array(sp.values),
+        rawT: undefined,
+        rawV: undefined,
+        timeShiftBaseRawT: undefined,
+        metadata: {
+          ...baseCh.metadata,
+          resampledFromNonUniform: false,
+        },
         isMath: true,
         channelKind: 'computed',
         derivedKind: 'math',

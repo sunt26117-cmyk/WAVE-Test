@@ -19,15 +19,176 @@ export interface LtspiceParseResult {
   stepCount: number;
 }
 
+const SPICE_NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
+const SPICE_UNIT_ONLY_RE = /^(?:[µμunmkM]?[VAW]|°C|degC|Hz|kHz|MHz|Ω|Ohm|rpm|%|pct|percent)$/i;
+const SPICE_VOLTAGE_CALL_RE = /^v\(([^()]+)\)$/i;
+const SPICE_CURRENT_CALL_RE = /^(?:ix|i[dgsbce]?)\(([^()]+)\)$/i;
+const SPICE_POWER_CALL_RE = /^p\(([^()]+)\)$/i;
+
+function stripOuterParens(raw: string): string {
+  let s = raw.trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '(') depth++;
+      else if (s[i] === ')') {
+        depth--;
+        if (depth === 0 && i < s.length - 1) {
+          wrapsWhole = false;
+          break;
+        }
+      }
+    }
+    if (!wrapsWhole) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function splitTopLevelAddSub(expr: string): string[] {
+  const terms: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < expr.length; i++) {
+    const ch = expr[i];
+    if (ch === '(') {
+      depth++;
+      continue;
+    }
+    if (ch === ')') {
+      depth--;
+      continue;
+    }
+    if (depth === 0 && (ch === '+' || ch === '-')) {
+      const prev = expr.slice(start, i).trim();
+      // Ignore leading unary +/- and scientific notation exponent (e.g. 1e-3)
+      if (prev.length === 0) continue;
+      if (/[eE]$/.test(prev) && /\d[eE]$/.test(prev)) continue;
+      if (/[*/]$/.test(prev)) continue;
+      terms.push(prev);
+      start = i + 1;
+    }
+  }
+  const tail = expr.slice(start).trim();
+  if (tail.length > 0) terms.push(tail);
+  return terms;
+}
+
+function splitTopLevelMul(term: string): string[] {
+  const factors: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < term.length; i++) {
+    const ch = term[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth--;
+    else if (depth === 0 && ch === '*') {
+      factors.push(term.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  factors.push(term.slice(start).trim());
+  return factors.filter((f) => f.length > 0);
+}
+
+type SpiceExprDim = 'V' | 'A' | 'W' | 'num';
+
+function classifySpiceSubExpr(raw: string, depth = 0): SpiceExprDim | null {
+  if (depth > 8) return null;
+  let s = stripOuterParens(raw);
+  if (!s) return null;
+
+  // Strip leading unary sign(s)
+  while (s.startsWith('+') || s.startsWith('-')) {
+    s = stripOuterParens(s.slice(1));
+    if (!s) return null;
+  }
+
+  if (SPICE_NUMERIC_RE.test(s)) return 'num';
+
+  // Additive expression: all terms must share the same physical dimension (V, A, or W)
+  const addTerms = splitTopLevelAddSub(s);
+  if (addTerms.length > 1) {
+    let commonDim: SpiceExprDim | null = null;
+    for (const t of addTerms) {
+      const d = classifySpiceSubExpr(t, depth + 1);
+      if (!d || d === 'num') return null;
+      if (commonDim === null) commonDim = d;
+      else if (commonDim !== d) return null;
+    }
+    return commonDim;
+  }
+
+  // Multiplicative expression: V * I (or V * Ix, etc.) with optional scalar factors => W
+  const mulFactors = splitTopLevelMul(s);
+  if (mulFactors.length > 1) {
+    let vCount = 0;
+    let aCount = 0;
+    let wCount = 0;
+    for (const f of mulFactors) {
+      const d = classifySpiceSubExpr(f, depth + 1);
+      if (!d) return null;
+      if (d === 'V') vCount++;
+      else if (d === 'A') aCount++;
+      else if (d === 'W') wCount++;
+    }
+    if (vCount === 1 && aCount === 1 && wCount === 0) return 'W';
+    if (wCount === 1 && vCount === 0 && aCount === 0) return 'W';
+    if (vCount === 1 && aCount === 0 && wCount === 0) return 'V';
+    if (aCount === 1 && vCount === 0 && wCount === 0) return 'A';
+    return null;
+  }
+
+  // Atomic SPICE trace function calls
+  const vMatch = SPICE_VOLTAGE_CALL_RE.exec(s);
+  if (vMatch) {
+    const inner = vMatch[1].trim();
+    if (depth === 0 && SPICE_UNIT_ONLY_RE.test(inner)) return null;
+    return 'V';
+  }
+  const iMatch = SPICE_CURRENT_CALL_RE.exec(s);
+  if (iMatch) {
+    const inner = iMatch[1].trim();
+    if (depth === 0 && SPICE_UNIT_ONLY_RE.test(inner)) return null;
+    return 'A';
+  }
+  const pMatch = SPICE_POWER_CALL_RE.exec(s);
+  if (pMatch) {
+    const inner = pMatch[1].trim();
+    if (depth === 0 && SPICE_UNIT_ONLY_RE.test(inner)) return null;
+    return 'W';
+  }
+  return null;
+}
+
+/**
+ * Infers physical unit ('W' | 'A' | 'V') for SPICE / LTspice trace expressions such as:
+ *   V(N001)*Ix(U1:D)+V(N002)*Ix(U1:G)+V(N003)*Ix(U1:S)  -> 'W'
+ *   (V(d)-V(s))*I(R1)                                    -> 'W'
+ *   Ix(U1:D) + Ix(U2:D)                                  -> 'A'
+ *   V(n1) - V(n2)                                        -> 'V'
+ */
+export function inferSpiceExpressionUnit(expr: string): 'W' | 'A' | 'V' | null {
+  const trimmed = (expr || '').trim();
+  if (!trimmed || !trimmed.includes('(')) return null;
+  const dim = classifySpiceSubExpr(trimmed, 0);
+  if (dim === 'W' || dim === 'A' || dim === 'V') return dim;
+  return null;
+}
+
 function inferLtspiceUnit(varName: string, varType: string): string {
   const t = (varType || '').toLowerCase();
   const n = (varName || '').toLowerCase();
-  if (t.includes('voltage') || n.startsWith('v(') || n.startsWith('v_')) return 'V';
-  if (t.includes('current') || n.startsWith('i(') || n.startsWith('ix(') || n.startsWith('i_')) return 'A';
-  if (t.includes('power') || n.startsWith('p(')) return 'W';
+  if (t.includes('power')) return 'W';
   if (t.includes('frequency') || n === 'frequency' || n === 'freq') return 'Hz';
   if (t.includes('time') || n === 'time') return 's';
   if (t.includes('temp')) return '°C';
+  const exprUnit = inferSpiceExpressionUnit(varName);
+  if (exprUnit) return exprUnit;
+  if (t.includes('current') || n.startsWith('i(') || n.startsWith('ix(') || n.startsWith('i_')) return 'A';
+  if (t.includes('voltage') || n.startsWith('v(') || n.startsWith('v_')) return 'V';
+  if (n.startsWith('p(')) return 'W';
   return 'V';
 }
 
@@ -170,9 +331,13 @@ function buildChannelsFromRuns(
       let finalV: Float32Array = rawV;
       let fs = baseQuality.sampleRate;
       let dt = baseQuality.nominalDt;
-      let chMeta = { ...baseQuality };
+      let chMeta = {
+        ...baseQuality,
+        timebasePolicy: 'adaptive-solver' as const,
+      };
 
-      // SPICE solvers use adaptive time steps; resample onto a uniform grid so FFT/Math/Trigger stay accurate
+      // SPICE solvers use adaptive time steps; keep rawT/rawV for exact analytical Measure/Math
+      // while building a uniform grid on t/v for display/FFT.
       if (!baseQuality.isUniformSampling || baseQuality.qualityStatus !== 'uniform') {
         const res = resampleUniform(rawT, rawV, { allowGapInterpolation: true });
         finalT = res.t;
@@ -193,6 +358,9 @@ function buildChannelsFromRuns(
           jitterMax: 0,
           gapCount: 0,
           gapIndices: [],
+          rawGapCount: baseQuality.gapCount,
+          resampledFromNonUniform: true,
+          timebasePolicy: 'adaptive-solver' as const,
         };
       }
 
@@ -203,6 +371,15 @@ function buildChannelsFromRuns(
         if (isFinite(val)) {
           if (val < min) min = val;
           if (val > max) max = val;
+        }
+      }
+      if (rawV !== finalV) {
+        for (let i = 0; i < rawV.length; i++) {
+          const val = rawV[i];
+          if (isFinite(val)) {
+            if (val < min) min = val;
+            if (val > max) max = val;
+          }
         }
       }
       if (!isFinite(min)) min = -1;
@@ -377,7 +554,7 @@ export function isLtspiceExportText(text: string): boolean {
   const hasStepInfo = /Step Information:/i.test(text);
   const firstLine = head.split(/\r?\n/).find((l) => l.trim().length > 0) || '';
   const looksLikeLtspiceHeader =
-    /^time\t/i.test(firstLine) && /\b[VI]\([^)]+\)/i.test(firstLine);
+    /^time\t/i.test(firstLine) && /\b(?:V|Ix|I[dgsbce]?|P)\([^)]+\)/i.test(firstLine);
   return hasStepInfo || looksLikeLtspiceHeader;
 }
 
@@ -410,11 +587,21 @@ export function parseLtspiceText(text: string, colors: string[]): LtspiceParseRe
     throw new Error('Invalid LTspice text export header.');
   }
 
-  const varDefs: RawVariableDef[] = headerCols.map((name, idx) => ({
-    index: idx,
-    name,
-    type: idx === 0 ? 'time' : name.toLowerCase().startsWith('i(') ? 'current' : 'voltage',
-  }));
+  const varDefs: RawVariableDef[] = headerCols.map((name, idx) => {
+    if (idx === 0) return { index: idx, name, type: 'time' };
+    const inferred = inferSpiceExpressionUnit(name);
+    const type =
+      inferred === 'W'
+        ? 'power'
+        : inferred === 'A'
+        ? 'current'
+        : inferred === 'V'
+        ? 'voltage'
+        : /^(?:ix|i[dgsbce]?)\(/i.test(name)
+        ? 'current'
+        : 'voltage';
+    return { index: idx, name, type };
+  });
 
   const runs: Array<{ stepLabel?: string; t: number[]; vars: number[][] }> = [];
   let currentRun: { stepLabel?: string; t: number[]; vars: number[][] } = {
