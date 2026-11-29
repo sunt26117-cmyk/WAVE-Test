@@ -1921,35 +1921,35 @@
             <span class="text-[10px] font-semibold text-slate-300 whitespace-nowrap shrink-0" title="一次指认共享通道，自动同步到各 Tab 下拉框；仍可在各 Tab 内单独覆盖">全局通道映射:</span>
             <label class="flex items-center gap-1 text-[10px] text-slate-400">
               <span>Vds</span>
-              <select id="thermMapVdsSelect" class="max-w-[115px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-cyan-200 font-mono text-[10px]"></select>
+              <select id="thermMapVdsSelect" class="max-w-[115px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]"></select>
             </label>
             <label class="flex items-center gap-1 text-[10px] text-slate-400">
               <span>Ids</span>
-              <select id="thermMapIdsSelect" class="max-w-[115px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-emerald-200 font-mono text-[10px]"></select>
+              <select id="thermMapIdsSelect" class="max-w-[115px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]"></select>
             </label>
             <label class="flex items-center gap-1 text-[10px] text-slate-400">
               <span>Vgs</span>
-              <select id="thermMapVgsSelect" class="max-w-[110px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-amber-200 font-mono text-[10px]"></select>
+              <select id="thermMapVgsSelect" class="max-w-[110px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]"></select>
             </label>
             <label class="flex items-center gap-1 text-[10px] text-slate-400">
               <span>T/PCB</span>
-              <select id="thermMapTempSelect" class="max-w-[115px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-yellow-200 font-mono text-[10px]"></select>
+              <select id="thermMapTempSelect" class="max-w-[115px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]"></select>
             </label>
             <label class="flex items-center gap-1 text-[10px] text-slate-400">
               <span>P</span>
-              <select id="thermMapPowerSelect" class="max-w-[105px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-orange-200 font-mono text-[10px]"></select>
+              <select id="thermMapPowerSelect" class="max-w-[105px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]"></select>
             </label>
             <label class="flex items-center gap-1 text-[10px] text-slate-400">
               <span>Vbus</span>
-              <select id="thermMapVbusSelect" class="max-w-[110px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-white font-mono text-[10px]"></select>
+              <select id="thermMapVbusSelect" class="max-w-[110px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]"></select>
             </label>
             <label class="flex items-center gap-1 text-[10px] text-slate-400">
               <span>Ia</span>
-              <select id="thermMapIaSelect" class="max-w-[105px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-white font-mono text-[10px]"></select>
+              <select id="thermMapIaSelect" class="max-w-[105px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]"></select>
             </label>
             <label class="flex items-center gap-1 text-[10px] text-slate-400">
               <span>Ib</span>
-              <select id="thermMapIbSelect" class="max-w-[105px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-white font-mono text-[10px]"></select>
+              <select id="thermMapIbSelect" class="max-w-[105px] bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]"></select>
             </label>
           </div>
         </div>
@@ -2008,7 +2008,7 @@
                       </div>
                       <div>
                         <label class="block text-[10px] text-slate-400 mb-1">阶跃功率 ΔP (W)</label>
-                        <input id="thermPowerWInput" type="number" step="any" value="40" class="w-full bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 text-amber-300 font-mono" />
+                        <input id="thermPowerWInput" type="number" step="any" value="40" class="w-full bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 text-fg font-mono" />
                       </div>
                     </div>
 
@@ -2038,7 +2038,7 @@
                     <div class="flex items-center gap-1.5">
                       <button id="thermCalcViPowerBtn" type="button" class="flex-1 px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-cyan-600/50 text-cyan-300 font-mono text-[10px] rounded-sm cursor-pointer whitespace-nowrap" title="计算当前区间有效阶跃 ΔP = V × I">计算 V×I</button>
                       <button id="thermReadPowerChBtn" type="button" class="hidden flex-1 px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 font-mono text-[10px] rounded-sm cursor-pointer whitespace-nowrap" title="读取所选 Power 通道均值">读取 P</button>
-                      <button id="thermInjectViPowerBtn" type="button" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-amber-500/50 text-amber-200 font-mono text-[10px] rounded-sm cursor-pointer whitespace-nowrap" title="将计算的 P(t) = V(t)×I(t) 波形注入示波器">+ P(t) 到示波器</button>
+                      <button id="thermInjectViPowerBtn" type="button" class="wvp-btn px-2.5 py-1 font-mono text-[10px] rounded-sm cursor-pointer whitespace-nowrap" title="将计算的 P(t) = V(t)×I(t) 波形注入示波器">+ P(t) 到示波器</button>
                     </div>
                     <div id="thermViPowerMeta" class="text-[10px] font-mono text-slate-400 bg-[#12161c] border border-[#1b222c] px-2 py-1 rounded-xs tabular-nums leading-relaxed">
                       Auto V×I: 支持波形×波形、或单侧输入恒定电压/电流，自动换算 mV/mA 并剔除阶跃前待机功率。
@@ -2123,7 +2123,7 @@
                   <div id="thermPhysicsChecks" class="flex flex-wrap gap-1.5 font-mono text-[10px]"></div>
                 </div>
 
-                <div id="thermWarningsBox" class="hidden bg-amber-950/50 border border-amber-500/60 text-amber-200 px-2.5 py-1.5 rounded-sm font-mono text-[11px]"></div>
+                <div id="thermWarningsBox" class="hidden wvp-alert-warn border px-2.5 py-1.5 rounded-sm font-mono text-[11px]"></div>
 
                 <!-- Thermal resistance results -->
                 <section class="rounded-sm border border-line bg-panel" aria-labelledby="thermRcTableTitle">
@@ -2187,7 +2187,7 @@
                       <button id="thermCopySpiceBtn" type="button" class="px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-xs text-[11px] cursor-pointer">复制 SPICE</button>
                       <button id="thermDownloadSpiceBtn" type="button" class="px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-xs text-[11px] cursor-pointer">下载 .lib</button>
                       <button id="thermApplyToSimBtn" type="button" class="px-2 py-0.5 bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-600/60 text-emerald-200 rounded-xs text-[11px] cursor-pointer">应用到 Tj 仿真</button>
-                      <button id="thermInjectSmoothBtn" type="button" class="px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-amber-200 rounded-xs text-[11px] cursor-pointer">注入平滑拟合曲线</button>
+                      <button id="thermInjectSmoothBtn" type="button" class="wvp-btn px-2 py-0.5 rounded-xs text-[11px] cursor-pointer">注入平滑拟合曲线</button>
                       <button id="thermTriggerWatchBtn" type="button" class="px-2 py-0.5 bg-[#162229] hover:bg-[#1d303a] border border-cyan-600/50 text-cyan-300 font-mono text-[10px] rounded-xs cursor-pointer">联动 Watch LTspice</button>
                     </div>
                   </div>
@@ -2206,14 +2206,14 @@
                 <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3 space-y-2.5">
                   <div class="flex flex-wrap items-center justify-between gap-1.5 pb-2 border-b border-[#222933]">
                     <span class="text-slate-200 font-semibold text-[11px]">当前激活热网络 (Cauer)</span>
-                    <span id="thermLossCauerSummary" class="font-mono text-amber-300 text-[10px] tabular-nums" title="软件回退 RC 网络，不对应任何具体 MOSFET。仅作计算链路演示，不可用于真实 Tj、热设计裕量或器件选型。">软件回退三阶热网络（非器件数据）</span>
+                    <span id="thermLossCauerSummary" class="font-mono wvp-text-warn text-[10px] tabular-nums" title="软件回退 RC 网络，不对应任何具体 MOSFET。仅作计算链路演示，不可用于真实 Tj、热设计裕量或器件选型。">软件回退三阶热网络（非器件数据）</span>
                   </div>
-                  <div id="thermLossFallbackBanner" class="bg-amber-950/35 border border-amber-600/60 rounded-xs px-2.5 py-2 space-y-1.5">
+                  <div id="thermLossFallbackBanner" class="wvp-alert-warn border rounded-xs px-2.5 py-2 space-y-1.5">
                     <div class="flex items-start justify-between gap-2">
-                      <span class="text-[11px] font-semibold text-amber-200">⚠ 软件回退热网络 · 仅作链路演示（不可用于器件选型或设计裕量）</span>
-                      <button id="thermLossGoTab1Btn" type="button" class="px-2 py-0.5 bg-amber-900/60 hover:bg-amber-800/70 border border-amber-500/60 text-amber-100 rounded-xs text-[10px] cursor-pointer whitespace-nowrap shrink-0">去 1. 热阻反演 →</button>
+                      <span class="text-[11px] font-semibold">⚠ 软件回退热网络 · 仅作链路演示（不可用于器件选型或设计裕量）</span>
+                      <button id="thermLossGoTab1Btn" type="button" class="wvp-btn px-2 py-0.5 rounded-xs text-[10px] cursor-pointer whitespace-nowrap shrink-0">去 1. 热阻反演 →</button>
                     </div>
-                    <p class="text-[10px] leading-relaxed text-amber-100/80">初始三阶 Cauer (1.22 °C/W) 非目标器件实测参数；正式设计请先在「1. 热阻」反演目标器件 Zth(t) 并点击应用，再对比结温。</p>
+                    <p class="text-[10px] leading-relaxed text-fg-secondary">初始三阶 Cauer (1.22 °C/W) 非目标器件实测参数；正式设计请先在「1. 热阻」反演目标器件 Zth(t) 并点击应用，再对比结温。</p>
                   </div>
 
                   <div class="grid grid-cols-2 gap-2">
@@ -2289,25 +2289,25 @@
                 <div class="thermal-kpi-sticky space-y-2">
                   <div class="flex items-center justify-between gap-2 bg-[#0c0f13] border border-[#222933] rounded-sm px-2.5 py-1.5">
                     <span class="text-[11px] font-semibold text-slate-200">损耗剥离与闭环温升汇总</span>
-                    <span id="thermLossProvenanceTag" class="px-2 py-0.5 bg-amber-950/70 border border-amber-500/60 text-amber-200 font-mono text-[10px] rounded-xs">▲ 软件回退估算</span>
+                    <span id="thermLossProvenanceTag" class="wvp-alert-warn border px-2 py-0.5 font-mono text-[10px] rounded-xs">▲ 软件回退估算</span>
                   </div>
                   <div class="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-7 gap-2 font-mono tabular-nums">
                     <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[10px] text-slate-400">原始积分 E_raw</div><div id="thermLossRawE" class="text-slate-200 font-semibold mt-0.5">--</div></div>
                     <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[10px] text-slate-400">对齐后 E_deskew</div><div id="thermLossDeskewE" class="text-cyan-300 font-semibold mt-0.5">--</div></div>
                     <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[10px] text-slate-400">剥离后 E_strip</div><div id="thermLossStrippedE" class="text-emerald-300 font-semibold mt-0.5">--</div></div>
-                    <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[10px] text-slate-400">平均功耗 P_mean</div><div id="thermLossPmean" class="text-amber-300 font-semibold mt-0.5">--</div></div>
-                    <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div id="thermLossTjMaxLabel" class="text-[10px] text-amber-300">Tj* Max（回退估算）</div><div id="thermLossTjMax" class="text-pink-300 font-semibold mt-0.5">--</div></div>
-                    <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div id="thermLossDeltaTjLabel" class="text-[10px] text-amber-300">ΔTj* Peak（回退估算）</div><div id="thermLossDeltaTj" class="text-slate-100 font-semibold mt-0.5">--</div></div>
+                    <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[10px] text-slate-400">平均功耗 P_mean</div><div id="thermLossPmean" class="text-fg font-semibold mt-0.5">--</div></div>
+                    <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div id="thermLossTjMaxLabel" class="text-[10px] text-fg-muted">Tj* Max（回退估算）</div><div id="thermLossTjMax" class="text-pink-300 font-semibold mt-0.5">--</div></div>
+                    <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div id="thermLossDeltaTjLabel" class="text-[10px] text-fg-muted">ΔTj* Peak（回退估算）</div><div id="thermLossDeltaTj" class="text-fg font-semibold mt-0.5">--</div></div>
                     <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[10px] text-slate-400">开关事件数</div><div id="thermLossSwCount" class="text-slate-300 font-semibold mt-0.5">--</div></div>
                   </div>
                 </div>
 
-                <div id="thermLossWarningsBox" class="hidden bg-amber-950/50 border border-amber-500/60 text-amber-200 px-2.5 py-1.5 rounded-sm font-mono text-[10px] space-y-0.5"></div>
+                <div id="thermLossWarningsBox" class="hidden wvp-alert-warn border px-2.5 py-1.5 rounded-sm font-mono text-[10px] space-y-0.5"></div>
 
                 <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2">
                   <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <span id="thermLossPlotTitle" class="text-[11px] font-semibold text-slate-200">剥离开关功率 P_loss(t) 与闭环结温 Tj(t)</span>
-                    <span class="text-[10px] font-mono text-slate-400"><span class="text-amber-300">■ P_loss (W)</span> · <span id="thermLossTjLegend" class="text-pink-300">■ Tj (°C)</span></span>
+                    <span class="text-[10px] font-mono text-fg-secondary inline-flex items-center gap-2"><span class="inline-flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-[1px]" style="background-color:var(--swatch-power)"></span>P_loss (W)</span><span>·</span><span id="thermLossTjLegend" class="text-pink-300">■ Tj (°C)</span></span>
                   </div>
                   <canvas id="thermLossCanvas" class="w-full h-[300px] block rounded-xs"></canvas>
                 </div>
@@ -2369,7 +2369,7 @@
                       </div>
                       <div>
                         <label class="block text-[10px] text-slate-400 mb-1">Vds_max (V)</label>
-                        <input id="thermSoaVdsMaxInput" type="number" min="1" step="1" value="60" class="w-full bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 text-amber-300 font-mono text-[11px]" />
+                        <input id="thermSoaVdsMaxInput" type="number" min="1" step="1" value="60" class="w-full bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 text-fg font-mono text-[11px]" />
                       </div>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5">
@@ -2417,7 +2417,7 @@
                   <div class="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] tabular-nums">
                     <div class="flex flex-wrap items-center gap-2.5">
                       <span id="thermSoaStatusBadge" class="px-2.5 py-0.5 bg-[#12161c] border border-[#222933] text-slate-400 rounded-xs">就绪</span>
-                      <span>最大占用率: <strong id="thermSoaMaxUtil" class="text-amber-300">--</strong></span>
+                      <span>最大占用率: <strong id="thermSoaMaxUtil" class="text-fg">--</strong></span>
                       <span>最小裕量: <strong id="thermSoaMinMargin" class="text-emerald-300">--</strong></span>
                     </div>
                     <div class="flex items-center gap-2">
@@ -2427,7 +2427,7 @@
                   </div>
                 </div>
 
-                <div id="thermSoaWarningsBox" class="hidden bg-amber-950/50 border border-amber-500/60 text-amber-200 px-2.5 py-1.5 rounded-xs font-mono text-[10px]"></div>
+                <div id="thermSoaWarningsBox" class="hidden wvp-alert-warn border px-2.5 py-1.5 rounded-xs font-mono text-[10px]"></div>
 
                 <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2.5 flex-1 min-h-0">
                   <div class="flex items-center justify-between mb-1.5">
@@ -2458,14 +2458,14 @@
               <div id="focDataFlowBar" class="bg-[#0c0f13] border border-[#222933] rounded-sm px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono shrink-0">
                 <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span class="text-slate-400">数据链路:</span>
-                  <span id="focFlowThermalStatus" class="text-amber-300">热网络: 软件回退 ⚠</span>
+                  <span id="focFlowThermalStatus" class="wvp-text-warn">热网络: 软件回退 ⚠</span>
                   <span class="text-slate-600">·</span>
                   <span id="focFlowSwStatus" class="text-slate-300">开关能量: 手填 / 未填</span>
                   <span class="text-slate-600">·</span>
-                  <span id="focFlowRdsStatus" class="text-amber-300">Rds25: 未核对 ✗</span>
+                  <span id="focFlowRdsStatus" class="wvp-text-warn">Rds25: 未核对 ✗</span>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-                  <span id="focModelSourceBadge" class="px-1.5 py-0.5 bg-[#12161c] border border-[#222933] text-amber-300 font-mono text-[10px] rounded-xs">来源: 系统默认 Fallback 模型</span>
+                  <span id="focModelSourceBadge" class="wvp-alert-warn border px-1.5 py-0.5 font-mono text-[10px] rounded-xs">来源: 系统默认 Fallback 模型</span>
                   <span id="focZthValidBadge" class="px-1.5 py-0.5 bg-[#12161c] border border-[#222933] text-slate-300 font-mono text-[10px] rounded-xs">Zth Ready</span>
                   <span id="focModelSummaryBadge" class="text-[10px] font-mono text-slate-400 truncate max-w-[220px]">ZthJC + Zth_board Ready</span>
                 </div>
@@ -2477,11 +2477,11 @@
                   <!-- Quick Profiles & Demo -->
                   <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2.5 space-y-2">
                     <div class="flex flex-wrap items-center justify-between gap-1.5">
-                      <span class="text-[11px] font-semibold text-amber-300 uppercase tracking-wider">起算预设与器件档案</span>
+                      <span class="text-[11px] font-semibold text-fg uppercase tracking-wider">起算预设与器件档案</span>
                       <a href="https://www.nexperia.com/interactive-datasheet?id=BUK7Q6R0-40H" target="_blank" rel="noopener noreferrer" class="px-2 py-0.5 bg-[#17212a] hover:bg-[#20303e] border border-cyan-700/60 text-cyan-200 font-mono text-[10px] rounded-xs" title="打开 Nexperia 对该精确料号提供的官方精密电热交互数据手册；需要网络。">官方手册 ↗</a>
                     </div>
                     <div class="flex flex-wrap items-center gap-1.5">
-                      <button id="focApplyStarterBtn" type="button" class="px-2 py-1 bg-[#162229] hover:bg-[#1d303a] border border-amber-600/50 text-amber-200 font-mono text-[10px] rounded-xs cursor-pointer" title="应用 12V 汽车供电起算工况；不自动填充或伪造器件损耗与热参数。">12V 汽车起算值</button>
+                      <button id="focApplyStarterBtn" type="button" class="wvp-btn px-2 py-1 font-mono text-[10px] rounded-xs cursor-pointer" title="应用 12V 汽车供电起算工况；不自动填充或伪造器件损耗与热参数。">12V 汽车起算值</button>
                       <button id="focApplyBuk7ProfileBtn" type="button" class="px-2 py-1 bg-[#17251e] hover:bg-[#20382a] border border-emerald-600/60 text-emerald-200 font-mono text-[10px] rounded-xs cursor-pointer" title="载入 Nexperia BUK7Q6R0-40H 数据手册有明确依据的参数；不伪造 Eon/Eoff。">BUK7Q6R0-40H</button>
                       <button id="focLoadDemoBtn" type="button" class="px-2 py-1 bg-[#162229] hover:bg-[#1e303a] border border-cyan-600/50 text-cyan-200 font-mono text-[10px] rounded-xs cursor-pointer">载入 FOC 三相示例</button>
                     </div>
@@ -2506,13 +2506,13 @@
                     <div data-foc-mode-panel="steady" class="border border-cyan-700/40 bg-cyan-950/15 rounded-xs p-2 space-y-2">
                       <div class="text-[11px] font-semibold text-cyan-200">恒定工况 · 平均损耗 / 六管稳态结温</div>
                       <div id="focSteadyOperatingPointHint" class="text-[10px] text-slate-300 leading-relaxed">等待从 FOC 测功台导入固定 Id/Iq 工作点。</div>
-                      <label id="focSteadyAngleWrap" class="hidden items-center gap-1.5 text-[10px] text-amber-200" title="零速时转子电角度决定三相直流电流分配；必须按实际转子位置输入，90°仅为默认相位约定。">
+                      <label id="focSteadyAngleWrap" class="hidden items-center gap-1.5 text-[10px] text-fg-secondary" title="零速时转子电角度决定三相直流电流分配；必须按实际转子位置输入，90°仅为默认相位约定。">
                         <span>锁定转子 θe</span>
-                        <input id="focSteadyAngleInput" type="number" min="0" max="360" step="1" value="90" class="w-16 bg-[#12161c] border border-[#46515f] rounded-xs px-1.5 py-0.5 text-white font-mono" />°
+                        <input id="focSteadyAngleInput" type="number" min="0" max="360" step="1" value="90" class="w-16 bg-[#12161c] border border-[#46515f] rounded-xs px-1.5 py-0.5 text-fg font-mono" />°
                       </label>
                       <div class="flex flex-wrap items-center gap-1.5 pt-1">
                         <button id="focRunSteadyBtn" type="button" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">运行稳态评估</button>
-                        <button id="focRunVoltageEnvelopeBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-amber-200 font-semibold rounded-sm text-[11px] cursor-pointer">9 / 13.5 / 16V 边界</button>
+                        <button id="focRunVoltageEnvelopeBtn" type="button" class="wvp-btn px-2.5 py-1.5 font-semibold rounded-sm text-[11px] cursor-pointer">9 / 13.5 / 16V 边界</button>
                       </div>
                       <div class="text-[10px] text-slate-400 leading-relaxed">典型 13.5V（汽车 9～16V）；旋转工况按完整电周期平均，零速按固定电角度计算。</div>
                     </div>
@@ -2524,7 +2524,7 @@
                       <div class="flex flex-wrap items-center gap-1.5">
                         <button id="focRunSimBtn" type="button" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">运行瞬态 6-MOS Tj(t)</button>
                         <button id="focInjectBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-emerald-200 rounded-sm text-[11px] cursor-pointer">注入 Tj 到示波器</button>
-                        <button id="focRunSweepBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-amber-200 rounded-sm text-[11px] cursor-pointer">SVPWM vs DPWM1 扫频</button>
+                        <button id="focRunSweepBtn" type="button" class="wvp-btn px-2.5 py-1.5 rounded-sm text-[11px] cursor-pointer">SVPWM vs DPWM1 扫频</button>
                       </div>
                     </div>
 
@@ -2542,14 +2542,14 @@
                         </label>
                         <label class="text-slate-400">
                           <span class="block mb-0.5">R_s (Ω)</span>
-                          <input id="focStallRsInput" type="number" step="0.01" min="0.001" value="0.25" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-amber-200 font-mono" title="0.25Ω 为占位假设。输入应为已按星形/三角形换算的单相等效绕组电阻，并按堵转绕组温度修正；用于计算 m ≈ 2·I_pk·(R_phase+Rds)/Vbus" />
+                          <input id="focStallRsInput" type="number" step="0.01" min="0.001" value="0.25" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-fg font-mono" title="0.25Ω 为占位假设。输入应为已按星形/三角形换算的单相等效绕组电阻，并按堵转绕组温度修正；用于计算 m ≈ 2·I_pk·(R_phase+Rds)/Vbus" />
                         </label>
                       </div>
-                      <select id="focStallDutyModeSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-amber-200 font-mono text-[10px]">
+                      <select id="focStallDutyModeSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-fg font-mono text-[10px]">
                         <option value="resistive" selected>零速堵转 SVPWM (压降 m≈2·I·(R_s+Rds)/Vbus)</option>
                         <option value="user_m">强制使用设定 m 与调制方式</option>
                       </select>
-                      <div class="text-[10px] text-amber-400/90" title="需要先将线间电阻换算成单相等效值，并修正到堵转绕组温度">0.25Ω 为默认假设；请用实测单相等效相电阻替换。</div>
+                      <div class="text-[10px] text-fg-muted" title="需要先将线间电阻换算成单相等效值，并修正到堵转绕组温度">0.25Ω 为默认假设；请用实测单相等效相电阻替换。</div>
                       <button id="focRunStallBtn" type="button" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">运行堵转扫描与 I²t 评估</button>
                     </div>
 
@@ -2600,12 +2600,12 @@
                     <!-- Mode 5: Card 1C Derating Curve -->
                     <div id="focDeratingCurveCard" data-foc-mode-panel="derating" class="hidden border border-[#222933] bg-[#10151c] rounded-xs p-2 space-y-2">
                       <div class="flex flex-wrap items-center justify-between gap-1.5">
-                        <span class="text-[11px] font-semibold text-amber-300">温度 × 电压电流降额曲线 (I_rms,max vs T_amb)</span>
+                        <span class="text-[11px] font-semibold text-fg">温度 × 电压电流降额曲线 (I_rms,max vs T_amb)</span>
                         <span class="font-mono text-[10px] text-slate-400">二分求解 + 终值复算</span>
                       </div>
                       <div class="grid grid-cols-2 gap-1.5 text-[10px] font-mono">
                         <label class="text-slate-400">Tj_limit (°C) <input id="focDerateTjLimitInput" type="number" min="40" max="220" step="5" value="150" class="mt-0.5 w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-rose-300" /></label>
-                        <label class="text-slate-400">I_pk 上限 (A) <input id="focDerateImaxInput" type="number" min="5" max="1000" step="10" value="200" class="mt-0.5 w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-amber-200" /></label>
+                        <label class="text-slate-400">I_pk 上限 (A) <input id="focDerateImaxInput" type="number" min="5" max="1000" step="10" value="200" class="mt-0.5 w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-fg" /></label>
                         <label class="text-slate-400">Tamb 序列 (°C) <input id="focDerateTambListInput" type="text" value="25,45,65,85,105,125" class="mt-0.5 w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white" /></label>
                         <label class="text-slate-400">Vbus 序列 (V) <input id="focDerateVbusListInput" type="text" value="9,13.5,16" class="mt-0.5 w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-cyan-200" /></label>
                       </div>
@@ -2789,8 +2789,8 @@
                           <input id="focEossIncludedChk" type="checkbox" class="accent-sky-400 cursor-pointer" />
                           <span>Esw 已含 Eoss 电容损耗（防重复计损）</span>
                         </label>
-                        <label class="inline-flex items-center gap-1.5 text-amber-200 cursor-pointer" title="Nexperia 的 Qr 定义包含存储电荷 Qs 和输出电荷 Qoss。若当前 Qr 输入采用该定义，软件会禁止再独立叠加 Eoss，防止同一电容性恢复被重复计量。">
-                          <input id="focQrrIncludesQossChk" type="checkbox" class="accent-amber-400 cursor-pointer" />
+                        <label class="inline-flex items-center gap-1.5 text-fg-secondary cursor-pointer" title="Nexperia 的 Qr 定义包含存储电荷 Qs 和输出电荷 Qoss。若当前 Qr 输入采用该定义，软件会禁止再独立叠加 Eoss，防止同一电容性恢复被重复计量。">
+                          <input id="focQrrIncludesQossChk" type="checkbox" class="accent-cyan-500 cursor-pointer" />
                           <span>Qr 已包含 Qoss（Nexperia：Qr=Qs+Qoss）</span>
                         </label>
                       </div>
@@ -2826,7 +2826,7 @@
                       </div>
                       <div>
                         <label class="block text-[10px] text-slate-400 mb-0.5" title="选填。用于 4D DPT LUT 关断能量 Eoff 插值；留空时不允许使用依赖 Rg 的 LUT 维度。">Rg_off (Ω)</label>
-                        <input id="focRgoffInput" type="number" step="0.5" min="0" value="" placeholder="选填" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-amber-200 font-mono text-[11px]" />
+                        <input id="focRgoffInput" type="number" step="0.5" min="0" value="" placeholder="选填" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-fg font-mono text-[11px]" />
                       </div>
                       <div>
                         <label class="block text-[10px] text-slate-400 mb-0.5" title="空间热耦合模式下 PCB 铜箔厚度 (oz) 与布局节距 (mm)。">铜厚 (oz) / 节距 (mm)</label>
@@ -2905,17 +2905,17 @@
                   <div class="thermal-kpi-sticky space-y-1.5">
                     <div class="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
                       <span class="text-slate-400">6-MOS 热评估指标总览</span>
-                      <span id="focProvenanceBadge" class="px-1.5 py-0.5 rounded-xs border border-amber-600/50 bg-amber-950/35 text-amber-300">数据可信度: 软件回退 / 未确认</span>
+                      <span id="focProvenanceBadge" class="wvp-alert-warn border px-1.5 py-0.5 rounded-xs">数据可信度: 软件回退 / 未确认</span>
                     </div>
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
                       <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">最热管 (Hottest)</div><div id="focKpiHottest" class="text-pink-300 font-semibold mt-0.5">--</div></div>
-                      <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">总损耗 / PCB 稳态温</div><div id="focKpiPower" class="text-amber-300 font-semibold mt-0.5">--</div></div>
+                      <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">总损耗 / PCB 稳态温</div><div id="focKpiPower" class="text-fg font-semibold mt-0.5">--</div></div>
                       <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">堵转最差电角度</div><div id="focKpiStallAngle" class="text-rose-300 font-semibold mt-0.5">--</div></div>
                       <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">Tj_limit 许用时间 / I²t</div><div id="focKpiStallSafe" class="text-emerald-300 font-semibold mt-0.5">--</div></div>
                     </div>
                   </div>
 
-                  <div id="focSimWarningsBox" class="hidden bg-amber-950/45 border border-amber-500/50 text-amber-200 px-2.5 py-2 rounded-xs font-mono text-[10px] space-y-1"></div>
+                  <div id="focSimWarningsBox" class="hidden wvp-alert-warn border px-2.5 py-2 rounded-xs font-mono text-[10px] space-y-1"></div>
 
                   <!-- Card 3: Plot Switcher + Canvas -->
                   <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2">
@@ -2936,8 +2936,8 @@
                   <div id="focSteadyResultBox" class="hidden bg-[#0c0f13] border border-cyan-700/40 rounded-sm p-2.5 space-y-2">
                     <div class="text-[11px] font-semibold text-cyan-200">恒定工况稳态计算结果</div>
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
-                      <div class="bg-[#111821] border border-[#26313d] p-2 rounded-sm"><div class="text-[9px] text-slate-400">模型状态</div><div id="focSteadyQualification" class="text-amber-300 font-semibold mt-0.5">--</div></div>
-                      <div class="bg-[#111821] border border-[#26313d] p-2 rounded-sm"><div class="text-[9px] text-slate-400">六颗 MOS 合计损耗</div><div id="focSteadyPower" class="text-amber-200 font-semibold mt-0.5">--</div></div>
+                      <div class="bg-[#111821] border border-[#26313d] p-2 rounded-sm"><div class="text-[9px] text-slate-400">模型状态</div><div id="focSteadyQualification" class="wvp-text-warn font-semibold mt-0.5">--</div></div>
+                      <div class="bg-[#111821] border border-[#26313d] p-2 rounded-sm"><div class="text-[9px] text-slate-400">六颗 MOS 合计损耗</div><div id="focSteadyPower" class="text-fg font-semibold mt-0.5">--</div></div>
                       <div class="bg-[#111821] border border-[#26313d] p-2 rounded-sm"><div class="text-[9px] text-slate-400">PCB Board 稳态温度</div><div id="focSteadyBoard" class="text-emerald-200 font-semibold mt-0.5">--</div></div>
                       <div class="bg-[#111821] border border-[#26313d] p-2 rounded-sm"><div class="text-[9px] text-slate-400">最高 MOS 稳态结温</div><div id="focSteadyTjMax" class="text-pink-200 font-semibold mt-0.5">--</div></div>
                     </div>
@@ -2957,8 +2957,8 @@
                   </div>
 
                   <!-- Voltage Envelope Result Box -->
-                  <div id="focVoltageEnvelopeBox" class="hidden bg-[#0c0f13] border border-amber-700/40 rounded-sm p-2.5 space-y-2">
-                    <div class="text-[11px] font-semibold text-amber-200">12V 汽车供电电压边界评估 · 9 / 13.5 / 16V</div>
+                  <div id="focVoltageEnvelopeBox" class="hidden bg-[#0c0f13] border border-[#222933] rounded-sm p-2.5 space-y-2">
+                    <div class="text-[11px] font-semibold text-fg">12V 汽车供电电压边界评估 · 9 / 13.5 / 16V</div>
                     <div class="overflow-x-auto">
                       <table class="w-full text-[10px] font-mono text-left whitespace-nowrap">
                         <thead class="text-slate-400"><tr><th class="px-2 py-1">Vdc</th><th class="px-2 py-1">Required m</th><th class="px-2 py-1">Pcond(W)</th><th class="px-2 py-1">Psw(W)</th><th class="px-2 py-1">Pdead(W)</th><th class="px-2 py-1">P6MOS(W)</th><th class="px-2 py-1">Tj max(°C)</th><th class="px-2 py-1">状态</th></tr></thead>
@@ -2975,7 +2975,7 @@
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
                       <div class="bg-[#111821] border border-[#26313d] p-1.5 rounded-xs"><div class="text-[9px] text-slate-400">全局峰值 Tj</div><div id="focMissionKpiPeak" class="text-pink-300 font-semibold mt-0.5">--</div></div>
                       <div class="bg-[#111821] border border-[#26313d] p-1.5 rounded-xs"><div class="text-[9px] text-slate-400">最高 PCB 温度</div><div id="focMissionKpiBoard" class="text-emerald-300 font-semibold mt-0.5">--</div></div>
-                      <div class="bg-[#111821] border border-[#26313d] p-1.5 rounded-xs"><div class="text-[9px] text-slate-400">末/首循环热棘轮 ΔTj</div><div id="focMissionKpiRatchet" class="text-amber-300 font-semibold mt-0.5">--</div></div>
+                      <div class="bg-[#111821] border border-[#26313d] p-1.5 rounded-xs"><div class="text-[9px] text-slate-400">末/首循环热棘轮 ΔTj</div><div id="focMissionKpiRatchet" class="text-fg font-semibold mt-0.5">--</div></div>
                       <div class="bg-[#111821] border border-[#26313d] p-1.5 rounded-xs"><div class="text-[9px] text-slate-400">剖面热约束判定</div><div id="focMissionKpiStatus" class="text-cyan-300 font-semibold mt-0.5">--</div></div>
                     </div>
                     <div class="overflow-x-auto max-h-40 overflow-y-auto border border-[#1b222c] rounded-xs">
@@ -2989,8 +2989,8 @@
                   </div>
 
                   <!-- Derating Curve Results -->
-                  <div id="focDeratingResultBox" class="hidden bg-[#0c0f13] border border-amber-700/40 rounded-sm p-2.5 space-y-1.5">
-                    <div class="text-[11px] font-semibold text-amber-300">温度 × 电压电流降额标定表</div>
+                  <div id="focDeratingResultBox" class="hidden bg-[#0c0f13] border border-[#222933] rounded-sm p-2.5 space-y-1.5">
+                    <div class="text-[11px] font-semibold text-fg">温度 × 电压电流降额标定表</div>
                     <div class="overflow-x-auto max-h-44 overflow-y-auto border border-[#1b222c] rounded-xs">
                       <table class="w-full text-[10px] font-mono text-left whitespace-nowrap tabular-nums">
                         <thead class="bg-[#161b22] text-slate-400 sticky top-0">
@@ -3011,7 +3011,7 @@
                           <th class="px-2 py-1">Tj Avg</th>
                           <th class="px-2 py-1 text-pink-300">Tj Peak</th>
                           <th class="px-2 py-1">ΔTj Ripple</th>
-                          <th class="px-2 py-1 text-amber-300">P Avg</th>
+                          <th class="px-2 py-1">P Avg</th>
                           <th class="px-2 py-1">P Cond</th>
                           <th class="px-2 py-1">P Sw</th>
                           <th class="px-2 py-1">P Dead</th>
@@ -3053,7 +3053,7 @@
                   <div class="grid grid-cols-2 gap-2 items-end">
                     <div>
                       <label class="block text-[10px] text-slate-400 mb-0.5">门极 Vgs (V)</label>
-                      <select id="dptVgsSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-amber-200 font-mono text-[11px]"></select>
+                      <select id="dptVgsSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-fg font-mono text-[11px]"></select>
                     </div>
                     <div>
                       <label class="block text-[10px] text-slate-400 mb-0.5">漏源 Vds (V)</label>
@@ -3101,11 +3101,11 @@
                     </label>
                     <label class="text-slate-400" title="DPT 测试时的实际关断门极回路总电阻（含驱动器等效输出阻抗与外置电阻）。4.7Ω 不是默认通用值。">
                       <span class="block mb-0.5">Rg_off (Ω)</span>
-                      <input id="dptMatrixRgoffInput" type="number" step="0.5" min="0" placeholder="必填" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-amber-200" />
+                      <input id="dptMatrixRgoffInput" type="number" step="0.5" min="0" placeholder="必填" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-fg" />
                     </label>
                   </div>
-                  <label class="flex items-center gap-1.5 text-[10px] text-amber-200 cursor-pointer" title="保存 DPT 工况点前，确认 Tj 与 Rg_on/off 是该次测试的实际工况，而不是占位默认值。任一输入变化后需重新确认。">
-                    <input id="dptMatrixConditionConfirmedChk" type="checkbox" class="accent-amber-400" />
+                  <label class="flex items-center gap-1.5 text-[10px] text-fg-secondary cursor-pointer" title="保存 DPT 工况点前，确认 Tj 与 Rg_on/off 是该次测试的实际工况，而不是占位默认值。任一输入变化后需重新确认。">
+                    <input id="dptMatrixConditionConfirmedChk" type="checkbox" class="accent-cyan-500" />
                     <span>测试 Tj / Rg 已按实际条件核实</span>
                   </label>
                   <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
@@ -3125,13 +3125,13 @@
 
               <!-- Right Column: DPT KPI Grid, Dual-Window Plot & LUT Table -->
               <div class="thermal-right-col space-y-2.5">
-                <div id="dptWarningsBox" class="hidden bg-amber-950/50 border border-amber-500/60 text-amber-200 px-2.5 py-1.5 rounded-sm font-mono text-[10px] space-y-0.5"></div>
+                <div id="dptWarningsBox" class="hidden wvp-alert-warn border px-2.5 py-1.5 rounded-sm font-mono text-[10px] space-y-0.5"></div>
 
                 <!-- DPT KPI Grid -->
                 <div class="thermal-kpi-sticky">
                   <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 font-mono text-[11px] tabular-nums">
                     <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">E_on (开通损耗)</div><div id="dptKpiEon" class="text-emerald-300 font-semibold mt-0.5">--</div></div>
-                    <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">E_off (关断损耗)</div><div id="dptKpiEoff" class="text-amber-300 font-semibold mt-0.5">--</div></div>
+                    <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">E_off (关断损耗)</div><div id="dptKpiEoff" class="text-fg font-semibold mt-0.5">--</div></div>
                     <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">E_sw 总开关损耗</div><div id="dptKpiEsw" class="text-cyan-300 font-semibold mt-0.5">--</div></div>
                     <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">Vds 峰值 / 过冲</div><div id="dptKpiVdsPeak" class="text-rose-300 font-semibold mt-0.5">--</div></div>
                     <div class="bg-[#0c0f13] border border-[#222933] p-2 rounded-sm"><div class="text-[9px] text-slate-400">关断 dv/dt &amp; di/dt</div><div id="dptKpiDvDiOff" class="text-slate-200 font-semibold mt-0.5">--</div></div>
@@ -3146,7 +3146,7 @@
                 <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2">
                   <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                     <span class="text-[11px] font-semibold text-slate-200">关断窗口 (左) &amp; 开通 + 反向恢复窗口 (右)</span>
-                    <span class="text-[10px] font-mono text-slate-400"><span class="text-amber-300">■ Vgs</span> · <span class="text-cyan-300">■ Vds</span> · <span class="text-emerald-300">■ Ids</span> · <span class="text-pink-300">▒ 损耗积分区</span></span>
+                    <span class="text-[10px] font-mono text-fg-secondary inline-flex items-center gap-2"><span class="inline-flex items-center gap-1"><span class="inline-block w-2 h-2 rounded-[1px]" style="background-color:var(--swatch-vgs)"></span>Vgs</span><span>·</span><span class="text-cyan-300">■ Vds</span><span>·</span><span class="text-emerald-300">■ Ids</span><span>·</span><span class="text-pink-300">▒ 损耗积分区</span></span>
                   </div>
                   <canvas id="dptPreviewCanvas" class="w-full h-[250px] block rounded-xs"></canvas>
                 </div>
@@ -3166,7 +3166,7 @@
                           <th class="px-2 py-1">Tj (°C)</th>
                           <th class="px-2 py-1">Rg_on / Rg_off (Ω)</th>
                           <th class="px-2 py-1 text-emerald-300">Eon (µJ)</th>
-                          <th class="px-2 py-1 text-amber-300">Eoff (µJ)</th>
+                          <th class="px-2 py-1">Eoff (µJ)</th>
                           <th class="px-2 py-1 text-cyan-300">Esw (µJ)</th>
                           <th class="px-2 py-1 text-pink-300">Qrr (nC)</th>
                           <th class="px-2 py-1"></th>

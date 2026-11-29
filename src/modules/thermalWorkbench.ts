@@ -631,34 +631,34 @@ export class ThermalWorkbenchController {
     if (thermEl) {
       if (this.focModelSource === 'tab1_extracted') {
         thermEl.textContent = `✓ 热网络: Tab 1 反演 (${this.activeCauerStages.length}阶)`;
-        thermEl.className = 'text-emerald-300';
+        thermEl.className = 'wvp-text-ok';
       } else if (this.focModelSource === 'default_demo') {
         thermEl.textContent = 'ℹ 热网络: Demo 默认模型';
-        thermEl.className = 'text-cyan-300';
+        thermEl.className = 'wvp-text-info';
       } else {
         thermEl.textContent = '⚠ 热网络: 软件回退';
-        thermEl.className = 'text-amber-300';
+        thermEl.className = 'wvp-text-warn';
       }
     }
     if (swEl) {
       if (this.useDptMatrixInFoc && this.dptMatrix.length > 0) {
         swEl.textContent = `✓ 开关能量: 4D DPT LUT (${this.dptMatrix.length}点)`;
-        swEl.className = 'text-emerald-300';
+        swEl.className = 'wvp-text-ok';
       } else if (eswRaw) {
         swEl.textContent = `✓ 开关能量: 单点 Esw (${eswRaw}µJ)`;
-        swEl.className = 'text-cyan-300';
+        swEl.className = 'wvp-text-info';
       } else {
         swEl.textContent = '⚠ 开关能量: 未填 (计为 0)';
-        swEl.className = 'text-amber-300';
+        swEl.className = 'wvp-text-warn';
       }
     }
     if (rdsEl) {
       if (rdsConfirmed) {
         rdsEl.textContent = '✓ Rds25: 已核对';
-        rdsEl.className = 'text-emerald-300';
+        rdsEl.className = 'wvp-text-ok';
       } else {
         rdsEl.textContent = '✗ Rds25: 未核对';
-        rdsEl.className = 'text-amber-300';
+        rdsEl.className = 'wvp-text-warn';
       }
     }
     if (provEl) {
@@ -669,16 +669,16 @@ export class ThermalWorkbenchController {
           this.lastFocSim?.resultQualification === 'DEVICE_PARAMETERIZED');
       if (qualified) {
         provEl.textContent = '数据可信度: 器件参数化 (已核对)';
-        provEl.className = 'px-1.5 py-0.5 rounded-xs border border-emerald-600/60 bg-emerald-950/35 text-emerald-300';
+        provEl.className = 'wvp-alert-ok border px-1.5 py-0.5 rounded-xs';
       } else if (this.focModelSource === 'default_demo') {
         provEl.textContent = '数据可信度: Demo 示例 (非实车结论)';
-        provEl.className = 'px-1.5 py-0.5 rounded-xs border border-cyan-600/60 bg-cyan-950/35 text-cyan-300';
+        provEl.className = 'wvp-alert-info border px-1.5 py-0.5 rounded-xs';
       } else {
         provEl.textContent =
           this.focModelSource === 'fallback_default'
             ? '数据可信度: 软件回退 / 估算*'
             : '数据可信度: 部分参数未核对*';
-        provEl.className = 'px-1.5 py-0.5 rounded-xs border border-amber-600/50 bg-amber-950/35 text-amber-300';
+        provEl.className = 'wvp-alert-warn border px-1.5 py-0.5 rounded-xs';
       }
     }
   }
@@ -2099,10 +2099,10 @@ export class ThermalWorkbenchController {
     if (rthEl) {
       rthEl.innerText = isFailed ? `${res.totalRthCauer.toFixed(4)} °C/W (无效)` : `${res.totalRthCauer.toFixed(4)} °C/W`;
       rthEl.className = isFailed
-        ? 'text-rose-400 font-semibold mt-0.5'
+        ? 'wvp-text-danger font-semibold mt-0.5'
         : audit.status === 'reduced'
-        ? 'text-amber-300 font-semibold mt-0.5'
-        : 'text-emerald-300 font-semibold mt-0.5';
+        ? 'wvp-text-warn font-semibold mt-0.5'
+        : 'wvp-text-ok font-semibold mt-0.5';
     }
     setText('thermStatR2', res.rSquared.toFixed(5));
     setText('thermStatRmse', `${res.rmseC.toFixed(3)} °C`);
@@ -2121,24 +2121,24 @@ export class ThermalWorkbenchController {
       auditBox.classList.remove('hidden');
       auditBox.className =
         audit.status === 'valid'
-          ? 'bg-emerald-950/20 border border-emerald-600/40 rounded-sm p-2.5 space-y-1.5 text-[11px]'
+          ? 'wvp-alert-ok border rounded-sm p-2.5 space-y-1.5 text-[11px]'
           : audit.status === 'reduced'
-          ? 'bg-amber-950/25 border border-amber-500/50 rounded-sm p-2.5 space-y-1.5 text-[11px]'
-          : 'bg-rose-950/35 border border-rose-500/70 rounded-sm p-2.5 space-y-1.5 text-[11px]';
+          ? 'wvp-alert-warn border rounded-sm p-2.5 space-y-1.5 text-[11px]'
+          : 'wvp-alert-danger border rounded-sm p-2.5 space-y-1.5 text-[11px]';
     }
     if (physBadge) {
       if (audit.status === 'valid') {
         physBadge.innerText = `PHYSICS VALID (${audit.effectiveOrder}-RC)`;
         physBadge.className =
-          'px-2 py-0.5 bg-emerald-950/80 border border-emerald-500/60 text-emerald-300 font-mono text-[10px] font-semibold rounded-xs shrink-0';
+          'wvp-alert-ok border px-2 py-0.5 font-mono text-[10px] font-semibold rounded-xs shrink-0';
       } else if (audit.status === 'reduced') {
         physBadge.innerText = `AUTO-REDUCED (${audit.requestedOrder}→${audit.effectiveOrder}-RC)`;
         physBadge.className =
-          'px-2 py-0.5 bg-amber-950/80 border border-amber-500/60 text-amber-300 font-mono text-[10px] font-semibold rounded-xs shrink-0';
+          'wvp-alert-warn border px-2 py-0.5 font-mono text-[10px] font-semibold rounded-xs shrink-0';
       } else {
         physBadge.innerText = 'FIT FAILED (拟合失败)';
         physBadge.className =
-          'px-2 py-0.5 bg-rose-950/90 border border-rose-500/80 text-rose-200 font-mono text-[10px] font-semibold rounded-xs shrink-0';
+          'wvp-alert-danger border px-2 py-0.5 font-mono text-[10px] font-semibold rounded-xs shrink-0';
       }
     }
     if (physSum) physSum.innerText = audit.summary;
@@ -2604,8 +2604,9 @@ export class ThermalWorkbenchController {
     if (el) {
       const rTot = this.activeCauerStages.reduce((s, st) => s + st.r, 0);
       el.innerText = `${this.cauerSourceLabel} | 阶数=${this.activeCauerStages.length} | Rth=${rTot.toFixed(4)} °C/W`;
-      el.classList.toggle('text-amber-300', isFallback);
-      el.classList.toggle('text-emerald-300', !isFallback);
+      el.classList.remove('text-amber-300', 'text-emerald-300');
+      el.classList.toggle('wvp-text-warn', isFallback);
+      el.classList.toggle('wvp-text-ok', !isFallback);
       el.title = isFallback
         ? '软件回退 RC 参数，不对应任何具体 MOSFET 或 PCB。仅用于演示和验证计算链路，不可将结果作为真实 Tj、热设计裕量或器件选型结论。请先导入/反演目标器件的 ZthJC(t) 或已验证 Cauer 网络。'
         : '当前网络来源于 Tab 1 热阻抗反演；请确认热路径与测温位置匹配。焊盘到环境模型输出为 Tpad 等效温度，不是芯片真实 Tj。';
@@ -2616,16 +2617,16 @@ export class ThermalWorkbenchController {
     if (provTag) {
       if (isFallback) {
         provTag.textContent = '来源: 软件回退 ⚠ (仅链路验证)';
-        provTag.className = 'px-1.5 py-0.5 rounded-xs border border-amber-600/50 bg-amber-950/35 text-amber-300';
+        provTag.className = 'wvp-alert-warn border px-1.5 py-0.5 rounded-xs font-mono text-[10px]';
       } else if (this.focModelSource === 'tab1_extracted') {
         const isPad = this.activePathMode === 'pad_ambient';
         provTag.textContent = isPad
           ? `来源: Tab 1 反演 (${this.activeCauerStages.length}阶 · 焊盘等效)`
           : `来源: Tab 1 实测反演 (${this.activeCauerStages.length}阶)`;
-        provTag.className = 'px-1.5 py-0.5 rounded-xs border border-emerald-600/60 bg-emerald-950/35 text-emerald-300';
+        provTag.className = 'wvp-alert-ok border px-1.5 py-0.5 rounded-xs font-mono text-[10px]';
       } else {
         provTag.textContent = '来源: Demo 默认模型';
-        provTag.className = 'px-1.5 py-0.5 rounded-xs border border-cyan-600/60 bg-cyan-950/35 text-cyan-300';
+        provTag.className = 'wvp-alert-info border px-1.5 py-0.5 rounded-xs font-mono text-[10px]';
       }
     }
     this.updateFocDataFlowBar();
@@ -3146,16 +3147,16 @@ export class ThermalWorkbenchController {
       if (res.status === 'INVALID') {
         statusBadge.innerText = 'SOA INVALID';
         statusBadge.className =
-          'px-2.5 py-0.5 bg-red-950/80 border border-red-500/70 text-red-200 font-mono text-xs font-semibold rounded-xs';
+          'wvp-alert-danger border px-2.5 py-0.5 font-mono text-xs font-semibold rounded-xs';
       } else if (res.status === 'INDETERMINATE') {
         statusBadge.innerText = 'SOA INDETERMINATE';
         statusBadge.className =
-          'px-2.5 py-0.5 bg-amber-950/80 border border-amber-500/70 text-amber-200 font-mono text-xs font-semibold rounded-xs';
+          'wvp-alert-warn border px-2.5 py-0.5 font-mono text-xs font-semibold rounded-xs';
       } else {
         statusBadge.innerText = res.pass ? 'SOA PASS' : `SOA FAIL (${res.violationCount} pts)`;
         statusBadge.className = res.pass
-          ? 'px-2.5 py-0.5 bg-emerald-950/70 border border-emerald-500/60 text-emerald-300 font-mono text-xs font-semibold rounded-xs'
-          : 'px-2.5 py-0.5 bg-red-950/80 border border-red-500/70 text-red-200 font-mono text-xs font-semibold rounded-xs';
+          ? 'wvp-alert-ok border px-2.5 py-0.5 font-mono text-xs font-semibold rounded-xs'
+          : 'wvp-alert-danger border px-2.5 py-0.5 font-mono text-xs font-semibold rounded-xs';
       }
     }
     const setText = (id: string, txt: string) => {
@@ -3535,8 +3536,8 @@ export class ThermalWorkbenchController {
       const s = summarizePcbSpatialNetwork(model);
       bar.className =
         s.statusGlyph === '●'
-          ? 'mt-1.5 font-mono tabular-nums text-[10px] text-emerald-300'
-          : 'mt-1.5 font-mono tabular-nums text-[10px] text-amber-300';
+          ? 'mt-1.5 font-mono tabular-nums text-[10px] wvp-text-ok'
+          : 'mt-1.5 font-mono tabular-nums text-[10px] wvp-text-warn';
       bar.textContent =
         `${s.statusGlyph} ${s.statusText} · ` +
         `Cpcb ${s.cPcbRangeJPerC[0].toFixed(2)}–${s.cPcbRangeJPerC[1].toFixed(2)} J/°C · ` +
@@ -3930,14 +3931,14 @@ export class ThermalWorkbenchController {
     if (zthBadge) {
       if (model.splitFeasible === false) {
         zthBadge.innerText = 'SPLIT INFEASIBLE';
-        zthBadge.className = 'px-1.5 py-0.5 bg-red-950/75 border border-red-500/60 text-red-200 font-mono text-[10px] rounded-xs';
+        zthBadge.className = 'wvp-alert-danger border px-1.5 py-0.5 font-mono text-[10px] rounded-xs';
       } else if (model.zthValidation) {
         zthBadge.innerText = model.zthValidation.passed
           ? `Zth Split OK (${model.zthValidation.maxRelErrPct.toFixed(1)}%)`
           : `Zth Mismatch (${model.zthValidation.maxRelErrPct.toFixed(1)}%)`;
         zthBadge.className = model.zthValidation.passed
-          ? 'px-1.5 py-0.5 bg-emerald-950/70 border border-emerald-500/60 text-emerald-300 font-mono text-[10px] rounded-xs'
-          : 'px-1.5 py-0.5 bg-amber-950/75 border border-amber-500/60 text-amber-200 font-mono text-[10px] rounded-xs';
+          ? 'wvp-alert-ok border px-1.5 py-0.5 font-mono text-[10px] rounded-xs'
+          : 'wvp-alert-warn border px-1.5 py-0.5 font-mono text-[10px] rounded-xs';
       } else {
         zthBadge.innerText = 'Zth Preset';
         zthBadge.className = 'px-1.5 py-0.5 bg-[#12161c] border border-[#222933] text-slate-300 font-mono text-[10px] rounded-xs';
@@ -3948,20 +3949,16 @@ export class ThermalWorkbenchController {
     if (srcBadge) {
       if (model.splitFeasible === false) {
         srcBadge.innerText = '来源: RθJC 拆分冲突 (不可信)';
-        srcBadge.className =
-          'px-1.5 py-0.5 bg-red-950/75 border border-red-500/60 text-red-200 font-mono text-[10px] rounded-xs';
+        srcBadge.className = 'wvp-alert-danger border px-1.5 py-0.5 font-mono text-[10px] rounded-xs';
       } else if (this.focModelSource === 'tab1_extracted') {
         srcBadge.innerText = `来源: Tab 1 反演 (${this.activeCauerStages.length} 阶)`;
-        srcBadge.className =
-          'px-1.5 py-0.5 bg-emerald-950/70 border border-emerald-500/60 text-emerald-300 font-mono text-[10px] rounded-xs';
+        srcBadge.className = 'wvp-alert-ok border px-1.5 py-0.5 font-mono text-[10px] rounded-xs';
       } else if (this.focModelSource === 'default_demo') {
         srcBadge.innerText = '来源: Demo 自带默认模型';
-        srcBadge.className =
-          'px-1.5 py-0.5 bg-cyan-950/70 border border-cyan-500/60 text-cyan-300 font-mono text-[10px] rounded-xs';
+        srcBadge.className = 'wvp-alert-info border px-1.5 py-0.5 font-mono text-[10px] rounded-xs';
       } else {
         srcBadge.innerText = '来源: 系统默认 Fallback 模型';
-        srcBadge.className =
-          'px-1.5 py-0.5 bg-slate-800 border border-slate-600/70 text-slate-300 font-mono text-[10px] rounded-xs';
+        srcBadge.className = 'wvp-alert-warn border px-1.5 py-0.5 font-mono text-[10px] rounded-xs';
       }
     }
 
@@ -4101,7 +4098,7 @@ export class ThermalWorkbenchController {
     const tjEl = document.getElementById('focSteadyTjMax');
     if (qualificationEl) {
       qualificationEl.textContent = `${result.resultQualification}${result.steadyConverged ? '' : ' · 未收敛'}${result.thermalRunaway ? ' · 热失控' : ''}`;
-      qualificationEl.className = `font-semibold mt-0.5 ${qualified ? 'text-emerald-300' : 'text-amber-300'}`;
+      qualificationEl.className = `font-semibold mt-0.5 ${qualified ? 'wvp-text-ok' : 'wvp-text-warn'}`;
     }
     const thermalPointUsable = result.steadyConverged && !result.thermalRunaway;
     if (powerEl) powerEl.textContent = thermalPointUsable ? `${result.pInverterTotalW.toFixed(3)} W` : '--（热稳态无效）';
@@ -4125,7 +4122,7 @@ export class ThermalWorkbenchController {
         ];
         cells.forEach((value, index) => {
           const td = document.createElement('td');
-          td.className = `px-2 py-1 ${index === 0 ? 'font-semibold text-cyan-300' : index === 4 ? 'text-amber-300' : index === 6 ? 'text-pink-300' : 'text-slate-200'}`;
+          td.className = `px-2 py-1 ${index === 0 ? 'font-semibold text-cyan-300' : index === 4 ? 'font-semibold text-fg' : index === 6 ? 'text-pink-300' : 'text-slate-200'}`;
           td.textContent = value;
           tr.appendChild(td);
         });
@@ -4183,7 +4180,7 @@ export class ThermalWorkbenchController {
       ];
       values.forEach((value, index) => {
         const td = document.createElement('td');
-        td.className = `px-2 py-1 ${index === 0 ? 'font-semibold text-cyan-300' : index === 5 ? 'text-amber-300' : index === 6 ? 'text-pink-300' : index === 7 ? (resultUsable ? 'text-emerald-300' : 'text-rose-300') : 'text-slate-200'}`;
+        td.className = `px-2 py-1 ${index === 0 ? 'font-semibold text-cyan-300' : index === 5 ? 'font-semibold text-fg' : index === 6 ? 'text-pink-300' : index === 7 ? (resultUsable ? 'wvp-text-ok' : 'wvp-text-danger') : 'text-slate-200'}`;
         td.textContent = value;
         if (index === 7) td.title = row.note;
         tr.appendChild(td);
@@ -4357,7 +4354,7 @@ export class ThermalWorkbenchController {
             <td class="px-2 py-1" title="${resultIsQualified ? '参数化模型输出；仍需实际 PCB/器件数据验证' : '带 * 表示假设或不完整损耗模型估算，不可作为热设计签核值'}">${s.tjAvgC.toFixed(2)}${resultIsQualified ? '' : '*'} °C</td>
             <td class="px-2 py-1 text-pink-300" title="${resultIsQualified ? '参数化模型输出；仍需实际 PCB/器件数据验证' : '带 * 表示假设或不完整损耗模型估算，不可作为热设计签核值'}">${s.tjPeakC.toFixed(2)}${resultIsQualified ? '' : '*'} °C</td>
             <td class="px-2 py-1">${s.tjRippleC.toFixed(2)}${resultIsQualified ? '' : '*'} °C</td>
-            <td class="px-2 py-1 text-amber-300">${s.pAvgW.toFixed(2)}${resultIsQualified ? '' : '*'} W</td>
+            <td class="px-2 py-1 font-semibold text-fg">${s.pAvgW.toFixed(2)}${resultIsQualified ? '' : '*'} W</td>
             <td class="px-2 py-1">${s.pCondAvgW.toFixed(2)}${resultIsQualified ? '' : '*'} W</td>
             <td class="px-2 py-1">${s.pSwAvgW.toFixed(2)}${resultIsQualified ? '' : '*'} W</td>
             <td class="px-2 py-1">${s.pDeadAvgW.toFixed(2)}${resultIsQualified ? '' : '*'} W</td>
@@ -4516,8 +4513,8 @@ export class ThermalWorkbenchController {
           : `稳态超限；本时域未越限`;
         const transientThermalLimitCrossed = res.tSafeSec !== null;
         safeEl.className = res.steadySafe && !transientThermalLimitCrossed
-          ? 'text-emerald-300 font-semibold'
-          : res.resultQualification !== 'DEVICE_PARAMETERIZED' ? 'text-amber-300 font-semibold' : 'text-rose-300 font-semibold';
+          ? 'wvp-text-ok font-semibold'
+          : res.resultQualification !== 'DEVICE_PARAMETERIZED' ? 'wvp-text-warn font-semibold' : 'wvp-text-danger font-semibold';
       }
 
       this.drawFocCanvas();
@@ -5038,7 +5035,7 @@ export class ThermalWorkbenchController {
           </select>
         </td>
         <td class="px-1.5 py-1"><input data-field="durationSec" type="number" step="any" min="0.001" value="${stage.durationSec}" class="w-14 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-white" /></td>
-        <td class="px-1.5 py-1"><input data-field="iqPeakA" type="number" step="1" value="${stage.iqPeakA}" class="w-14 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-amber-200" /></td>
+        <td class="px-1.5 py-1"><input data-field="iqPeakA" type="number" step="1" value="${stage.iqPeakA}" class="w-14 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-fg" /></td>
         <td class="px-1.5 py-1">
           ${isLock ? '' : `<input data-field="electricalFrequencyHz" type="number" step="any" min="0" value="${stage.electricalFrequencyHz}" class="w-16 bg-input border border-line px-1 py-0.5" aria-label="电频率 (Hz)" />`}
           <input data-field="electricalAngleDeg" type="number" step="any" min="0" max="360" value="${stage.electricalAngleDeg ?? ''}" placeholder="沿用角度" class="w-16 bg-input border border-line px-1 py-0.5" aria-label="起始电角度 (°)" />
@@ -5148,8 +5145,8 @@ export class ThermalWorkbenchController {
       statusEl.textContent = res.exceededLimit
         ? `越限 @ ${res.firstExceedTimeSec?.toFixed(2)}s (> ${res.tjLimitC}°C)`
         : `${res.resultQualification === 'DEVICE_PARAMETERIZED' ? '在限值内' : '估算'} (余量 ${(res.tjLimitC - res.tjPeakGlobalC).toFixed(1)}°C)`;
-      statusEl.className = `font-semibold mt-0.5 ${res.exceededLimit ? 'text-rose-300' :
-        res.resultQualification === 'DEVICE_PARAMETERIZED' ? 'text-emerald-300' : 'text-amber-300'}`;
+      statusEl.className = `font-semibold mt-0.5 ${res.exceededLimit ? 'wvp-text-danger' :
+        res.resultQualification === 'DEVICE_PARAMETERIZED' ? 'wvp-text-ok' : 'wvp-text-warn'}`;
     }
 
     const tbody = document.getElementById('focMissionSummaryTableBody');
@@ -5162,7 +5159,7 @@ export class ThermalWorkbenchController {
       tr.innerHTML = `
         <td class="px-2 py-1 text-slate-200">C${s.cycleIndex} · ${escapeHtml(s.label)}</td>
         <td class="px-2 py-1 text-slate-400">${s.tStartSec.toFixed(3)}~${s.tEndSec.toFixed(3)}</td>
-        <td class="px-2 py-1 text-amber-300">${s.pInvAvgW.toFixed(2)}</td>
+        <td class="px-2 py-1 font-semibold text-fg">${s.pInvAvgW.toFixed(2)}</td>
         <td class="px-2 py-1 text-slate-300">${tjStart.toFixed(1)}</td>
         <td class="px-2 py-1 ${s.exceededLimit ? 'text-rose-300 font-semibold' : 'text-pink-300'}">${s.tjPeakC.toFixed(1)}</td>
         <td class="px-2 py-1 text-slate-200">${s.tjEndC.toFixed(1)}</td>
@@ -5287,8 +5284,8 @@ export class ThermalWorkbenchController {
           <td class="px-2 py-1 text-cyan-300 font-semibold">${pt.iRmsMaxA !== null ? pt.iRmsMaxA.toFixed(2) : '--'}</td>
           <td class="px-2 py-1 text-slate-300">${pt.iPeakMaxA !== null ? pt.iPeakMaxA.toFixed(2) : '--'}</td>
           <td class="px-2 py-1 text-pink-300">${pt.tjAtMaxC !== null ? pt.tjAtMaxC.toFixed(1) : '--'}</td>
-          <td class="px-2 py-1 text-amber-300">${pt.pInverterAtMaxW !== null ? pt.pInverterAtMaxW.toFixed(2) : '--'}</td>
-          <td class="px-2 py-1 ${isWarn ? 'text-amber-300' : 'text-emerald-300'}" title="${escapeHtml(pt.note)}">${reasonLabel[pt.limitReason]}</td>
+          <td class="px-2 py-1 font-semibold text-fg">${pt.pInverterAtMaxW !== null ? pt.pInverterAtMaxW.toFixed(2) : '--'}</td>
+          <td class="px-2 py-1 ${isWarn ? 'wvp-text-warn' : 'wvp-text-ok'}" title="${escapeHtml(pt.note)}">${reasonLabel[pt.limitReason]}</td>
         `;
         tbody.appendChild(tr);
       }
@@ -5678,7 +5675,7 @@ export class ThermalWorkbenchController {
         covBar.className = 'text-slate-400';
         covBar.textContent = '✖ 暂无实测 DPT 矩阵点 · 请由示波器分析保存或导入 4D 实测模板';
       } else {
-        covBar.className = cov.coversAutomotive9to16V ? 'text-emerald-300' : 'text-amber-300';
+        covBar.className = cov.coversAutomotive9to16V ? 'wvp-text-ok' : 'wvp-text-warn';
         covBar.textContent =
           `${cov.statusGlyph} ${cov.statusText} · ` +
           `${cov.pointCount} 点 · ` +
@@ -5706,7 +5703,7 @@ export class ThermalWorkbenchController {
         <td class="px-2 py-1">${pt.tjC.toFixed(0)}</td>
         <td class="px-2 py-1">${rgOnStr} / ${rgOffStr}</td>
         <td class="px-2 py-1 text-emerald-300">${pt.eOnUj.toFixed(2)}</td>
-        <td class="px-2 py-1 text-amber-300">${pt.eOffUj.toFixed(2)}</td>
+        <td class="px-2 py-1 font-semibold text-fg">${pt.eOffUj.toFixed(2)}</td>
         <td class="px-2 py-1 text-cyan-300">${(pt.eOnUj + pt.eOffUj).toFixed(2)}</td>
         <td class="px-2 py-1 text-pink-300">${pt.qRrNc.toFixed(1)}</td>
         <td class="px-2 py-1 text-center"><button type="button" data-dpt-del="${idx}" class="text-slate-400 hover:text-red-300 px-1 cursor-pointer">×</button></td>

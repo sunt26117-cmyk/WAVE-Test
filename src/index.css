@@ -50,17 +50,19 @@ html[data-theme="daylight"] {
   --canvas-stage: #ffffff;
   --focus-ring: rgba(2, 132, 199, 0.42);
   --ok: #047857;
-  --ok-soft: rgba(5, 150, 105, 0.11);
-  --ok-border: rgba(5, 150, 105, 0.38);
-  --warn: #b45309;
-  --warn-soft: rgba(217, 119, 6, 0.12);
-  --warn-border: rgba(217, 119, 6, 0.42);
+  --ok-soft: rgba(5, 150, 105, 0.10);
+  --ok-border: rgba(5, 150, 105, 0.34);
+  --warn: #7c4d0f;
+  --warn-soft: #fdf8eb;
+  --warn-border: #e5cfa0;
   --danger: #be123c;
-  --danger-soft: rgba(225, 29, 72, 0.10);
-  --danger-border: rgba(225, 29, 72, 0.40);
+  --danger-soft: rgba(225, 29, 72, 0.09);
+  --danger-border: rgba(225, 29, 72, 0.36);
   --info: #0369a1;
-  --info-soft: rgba(2, 132, 199, 0.11);
-  --info-border: rgba(2, 132, 199, 0.42);
+  --info-soft: rgba(2, 132, 199, 0.10);
+  --info-border: rgba(2, 132, 199, 0.36);
+  --swatch-power: #c25e0a;
+  --swatch-vgs: #a16207;
   --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(148, 163, 184, 0.35);
   --z-dropdown: 50;
   --z-modal: 60;
@@ -89,17 +91,19 @@ html[data-theme="obsidian"] {
   --canvas-stage: #090c11;
   --focus-ring: rgba(34, 211, 238, 0.45);
   --ok: #34d399;
-  --ok-soft: rgba(16, 185, 129, 0.13);
-  --ok-border: rgba(16, 185, 129, 0.45);
-  --warn: #fcd34d;
-  --warn-soft: rgba(245, 158, 11, 0.14);
-  --warn-border: rgba(245, 158, 11, 0.45);
+  --ok-soft: rgba(16, 185, 129, 0.12);
+  --ok-border: rgba(16, 185, 129, 0.40);
+  --warn: #f0c36d;
+  --warn-soft: rgba(245, 158, 11, 0.11);
+  --warn-border: rgba(245, 158, 11, 0.34);
   --danger: #fda4af;
-  --danger-soft: rgba(244, 63, 94, 0.14);
-  --danger-border: rgba(244, 63, 94, 0.48);
+  --danger-soft: rgba(244, 63, 94, 0.13);
+  --danger-border: rgba(244, 63, 94, 0.44);
   --info: #67e8f9;
-  --info-soft: rgba(6, 182, 212, 0.14);
-  --info-border: rgba(6, 182, 212, 0.48);
+  --info-soft: rgba(6, 182, 212, 0.13);
+  --info-border: rgba(6, 182, 212, 0.44);
+  --swatch-power: #fb923c;
+  --swatch-vgs: #facc15;
   --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.56), 0 0 0 1px rgba(57, 72, 94, 0.9);
 }
 
@@ -124,17 +128,19 @@ html[data-theme="midnight"] {
   --canvas-stage: #070c17;
   --focus-ring: rgba(56, 189, 248, 0.5);
   --ok: #34d399;
-  --ok-soft: rgba(16, 185, 129, 0.14);
-  --ok-border: rgba(16, 185, 129, 0.45);
-  --warn: #fde68a;
-  --warn-soft: rgba(245, 158, 11, 0.15);
-  --warn-border: rgba(245, 158, 11, 0.48);
+  --ok-soft: rgba(16, 185, 129, 0.13);
+  --ok-border: rgba(16, 185, 129, 0.42);
+  --warn: #f5ce7d;
+  --warn-soft: rgba(245, 158, 11, 0.12);
+  --warn-border: rgba(245, 158, 11, 0.38);
   --danger: #fda4af;
-  --danger-soft: rgba(244, 63, 94, 0.15);
-  --danger-border: rgba(244, 63, 94, 0.5);
+  --danger-soft: rgba(244, 63, 94, 0.14);
+  --danger-border: rgba(244, 63, 94, 0.46);
   --info: #7dd3fc;
-  --info-soft: rgba(56, 189, 248, 0.16);
-  --info-border: rgba(56, 189, 248, 0.5);
+  --info-soft: rgba(56, 189, 248, 0.15);
+  --info-border: rgba(56, 189, 248, 0.46);
+  --swatch-power: #fb923c;
+  --swatch-vgs: #fde047;
   --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(65, 87, 128, 0.9);
 }
 
@@ -233,6 +239,22 @@ body[data-workspace="focDyno"] .scope-only {
 .wvp-alert-danger {
   background-color: var(--danger-soft);
   border-color: var(--danger-border);
+  color: var(--danger);
+}
+
+.wvp-text-info {
+  color: var(--info);
+}
+
+.wvp-text-ok {
+  color: var(--ok);
+}
+
+.wvp-text-warn {
+  color: var(--warn);
+}
+
+.wvp-text-danger {
   color: var(--danger);
 }
 
@@ -853,10 +875,14 @@ html:not(.dark) .hover\:bg-sky-950\/50:hover {
 html:not(.dark) .bg-amber-800,
 html:not(.dark) .bg-amber-800\/70,
 html:not(.dark) .bg-amber-900\/60,
+html:not(.dark) .bg-amber-900\/70,
+html:not(.dark) .bg-amber-900\/80,
 html:not(.dark) .bg-amber-950,
+html:not(.dark) .bg-amber-950\/15,
 html:not(.dark) .bg-amber-950\/20,
 html:not(.dark) .bg-amber-950\/25,
 html:not(.dark) .bg-amber-950\/30,
+html:not(.dark) .bg-amber-950\/35,
 html:not(.dark) .bg-amber-950\/40,
 html:not(.dark) .bg-amber-950\/45,
 html:not(.dark) .bg-amber-950\/50,
@@ -864,16 +890,26 @@ html:not(.dark) .bg-amber-950\/60,
 html:not(.dark) .bg-amber-950\/70,
 html:not(.dark) .bg-amber-950\/75,
 html:not(.dark) .bg-amber-950\/80 {
-  background-color: rgba(217, 119, 6, 0.12) !important;
+  background-color: var(--warn-soft) !important;
+}
+
+html:not(.dark) .border-amber-500\/50,
+html:not(.dark) .border-amber-500\/60,
+html:not(.dark) .border-amber-500\/70,
+html:not(.dark) .border-amber-600\/50,
+html:not(.dark) .border-amber-600\/60,
+html:not(.dark) .border-amber-700\/40 {
+  border-color: var(--warn-border) !important;
 }
 
 html:not(.dark) .hover\:bg-amber-700:hover,
+html:not(.dark) .hover\:bg-amber-800\/70:hover,
 html:not(.dark) .hover\:bg-amber-900\/60:hover,
 html:not(.dark) .hover\:bg-amber-950\/30:hover,
 html:not(.dark) .hover\:bg-amber-950\/40:hover,
 html:not(.dark) .hover\:bg-amber-950\/50:hover,
 html:not(.dark) .hover\:bg-amber-950\/60:hover {
-  background-color: rgba(217, 119, 6, 0.21) !important;
+  background-color: rgba(217, 119, 6, 0.14) !important;
 }
 
 html:not(.dark) .bg-\[\#17251e\],
@@ -1010,11 +1046,15 @@ html:not(.dark) .text-sky-400 {
 
 html:not(.dark) .text-amber-50,
 html:not(.dark) .text-amber-100,
+html:not(.dark) .text-amber-100\/80,
 html:not(.dark) .text-amber-200,
+html:not(.dark) .text-amber-200\/80,
 html:not(.dark) .text-amber-300,
+html:not(.dark) .text-amber-300\/80,
 html:not(.dark) .text-amber-400,
+html:not(.dark) .text-amber-400\/90,
 html:not(.dark) .text-amber-500 {
-  color: #b45309 !important;
+  color: var(--warn) !important;
 }
 
 html:not(.dark) .text-emerald-100,
@@ -1103,11 +1143,11 @@ html:not(.dark) #channelSoftkeysBar > div {
   background-color: var(--bg-elevated) !important;
 }
 
-html:not(.dark) header {
+html:not(.dark) body > header {
   background-color: var(--bg-panel) !important;
 }
 
-html:not(.dark) footer {
+html:not(.dark) body > footer {
   background-color: var(--bg-panel) !important;
 }
 
@@ -1209,58 +1249,22 @@ html:not(.dark) footer {
   color: var(--text-primary);
 }
 
-html.dark .dyno-alert-warn {
-  background-color: rgba(245, 158, 11, 0.12);
-  border-color: rgba(245, 158, 11, 0.45);
-  color: #fde68a;
+.dyno-alert-warn {
+  background-color: var(--warn-soft);
+  border-color: var(--warn-border);
+  color: var(--warn);
 }
 
-html:not(.dark) .dyno-alert-warn {
-  background-color: rgba(245, 158, 11, 0.12);
-  border-color: rgba(217, 119, 6, 0.45);
-  color: #92400e;
+.dyno-alert-danger {
+  background-color: var(--danger-soft);
+  border-color: var(--danger-border);
+  color: var(--danger);
 }
 
-html.dark .dyno-alert-danger {
-  background-color: rgba(244, 63, 94, 0.12);
-  border-color: rgba(244, 63, 94, 0.45);
-  color: #fecdd3;
-}
-
-html:not(.dark) .dyno-alert-danger {
-  background-color: rgba(225, 29, 72, 0.1);
-  border-color: rgba(225, 29, 72, 0.4);
-  color: #9f1239;
-}
-
-html.dark .dyno-alert-ok {
-  color: #34d399;
-}
-
-html:not(.dark) .dyno-alert-ok {
-  color: #047857;
-}
-
-.pwm-protection {
-  container-type: inline-size;
-}
-
-html[data-theme="daylight"] .pwm-protection .dyno-btn-primary {
-  background-color: var(--accent-hover);
-}
-
-html[data-theme="daylight"] .pwm-protection .dyno-btn-primary:hover {
-  filter: brightness(0.9);
-}
-
-@container (min-width: 48rem) {
-  .pwm-timing-layout {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-  }
-
-  .pwm-soa-fields {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
+.dyno-alert-ok {
+  background-color: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
 }
 
 /* ==================== MOS Thermal Workbench Layout, Tabs & Handoff UX ==================== */

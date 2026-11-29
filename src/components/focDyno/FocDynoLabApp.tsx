@@ -263,7 +263,7 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
                 ['tab2', '02. 运行态推算与告警', isLogDemo || isParamsDemo],
                 ['tab3', '03. 稳态评估与交接', isExportPointDemo || isParamsDemo],
                 ['tab4', '04. 动态 dq 瞬态仿真', false],
-                ['protection', 'PWM 与保护', false],
+                ['protection', '05. PWM 与保护', false],
               ] as const
             ).map(([k, lbl, hasDemo]) => (
               <button
@@ -515,7 +515,9 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
               onNotify={showToast}
             />
           )}
-          {activeTab === 'protection' && <PwmProtectionPanel key={activeScopeTab?.id} scopeTab={activeScopeTab} />}
+          {activeTab === 'protection' && (
+            <PwmProtectionPanel key={activeScopeTab?.id} scopeTab={activeScopeTab} motorParams={params} />
+          )}
         </div>
       </div>
 
