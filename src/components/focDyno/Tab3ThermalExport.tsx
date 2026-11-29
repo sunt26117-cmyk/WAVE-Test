@@ -6,6 +6,7 @@ import {
   FocThermalHandoffPayload,
   buildOscilloscopeTabFromSixMos,
   buildThermalHandoffFromSixMos,
+  buildDynoMissionStage,
   computeDynoHandoffFingerprint,
 } from '../../modules/focDyno/scopeBridge';
 import { FocMissionStage } from '../../modules/focThermal';
@@ -38,6 +39,9 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   onHandoffSuccess,
   onNotify,
 }) => {
+  const [branch, setBranch] = useState<{ key: string; iq: number }>();
+  const branchKey = JSON.stringify([exportPoint, params]);
+  const confirmedIqA = branch?.key === branchKey ? branch.iq : undefined;
   const [tAmbC, setTAmbC] = useState(25);
   const [fsHz, setFsHz] = useState(20000);
   const [durationS, setDurationS] = useState(0.5);
@@ -70,14 +74,14 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   const currentHandoffFp = useMemo(
     () =>
       computeDynoHandoffFingerprint({
-        exportPoint,
+        exportPoint: { ...exportPoint, confirmedIqA },
         tAmbC,
         modulation,
         includeDuty,
         rdsRefTempC,
         params,
       }),
-    [exportPoint, tAmbC, modulation, includeDuty, rdsRefTempC, params]
+    [exportPoint, confirmedIqA, tAmbC, modulation, includeDuty, rdsRefTempC, params]
   );
 
   const handoffStatus: 'never' | 'synced' | 'stale' = !lastHandoffFp
@@ -98,10 +102,11 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
           durationS,
           modulation,
           includeDuty,
+          confirmedIqA,
         },
         params
       ),
-    [exportPoint, tAmbC, fsHz, durationS, modulation, includeDuty, params]
+    [exportPoint, confirmedIqA, tAmbC, fsHz, durationS, modulation, includeDuty, params]
   );
 
   const previewSamples = useMemo(() => {
@@ -115,7 +120,12 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
     return samples.slice(0, maxCount);
   }, [synth, durationS, fsHz]);
 
+  const needsIqConfirmation = synth.pointResult.alerts.iqSignAmbiguous && !synth.pointResult.iqBranchConfirmed;
   const handleDownloadCsv = () => {
+    if (needsIqConfirmation) {
+      onNotify('请确认 Iq 分支后导出。');
+      return;
+    }
     if (synth.error || !synth.csvContent) return;
     const blob = new Blob([synth.csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -129,6 +139,10 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   };
 
   const handleViewInScope = () => {
+    if (needsIqConfirmation) {
+      onNotify('请确认 Iq 分支后送入示波器。');
+      return;
+    }
     const tab = buildOscilloscopeTabFromSixMos(synth, exportPoint.nRpm);
     if (!tab) {
       onNotify(synth.error || '当前工况无物理实数解，无法生成示波器波形。');
@@ -146,7 +160,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   const handleImportToThermal = () => {
     const payload = buildThermalHandoffFromSixMos(synth, params, exportPoint.nRpm, tAmbC, { rdsRefTempC });
     if (!payload) {
-      onNotify(synth.error || '当前工况无物理实数解，无法导入 6-MOS 热评估。');
+      onNotify(synth.error || '请依据相电流或电流指令确认 Iq 分支后再送入热仿真。');
       return;
     }
     onSendToSixMosThermal(payload);
@@ -155,27 +169,11 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
 
   const handleAppendMissionStage = () => {
     if (!onAppendMissionStage) return;
-    if (synth.error) {
-      onNotify(synth.error || '当前工况无物理实数解，无法追加任务剖面阶段。');
+    const stage = buildDynoMissionStage(synth, params, durationS, rdsRefTempC);
+    if (!stage) {
+      onNotify(synth.error || '请依据相电流或电流指令确认 Iq 分支后再追加阶段。');
       return;
     }
-    const isStall = synth.summary.isStall || exportPoint.nRpm <= 0;
-    const stage: FocMissionStage = {
-      id: `dyno_${Date.now().toString(36)}`,
-      label: isStall
-        ? `堵转 ${synth.summary.iqPeakA.toFixed(1)}A`
-        : `${Math.round(exportPoint.nRpm)}rpm ${synth.summary.iqPeakA.toFixed(1)}A`,
-      mode: isStall ? 'locked_rotor' : 'rotating',
-      durationSec: Math.max(1, Number(durationS.toFixed(2))),
-      iqPeakA: Number(synth.summary.iqPeakA.toFixed(3)),
-      electricalFrequencyHz: Number(synth.summary.feHz.toFixed(3)),
-      electricalAngleDeg: isStall ? 90 : undefined,
-      vBusV: Number(synth.summary.vBusCapV.toFixed(3)),
-      modDepthM: Number(synth.summary.mCmd.toFixed(4)),
-      pfAngleDeg: Number(synth.summary.phiCmdDeg.toFixed(2)),
-      fswHz: params.fSwKhz * 1e3,
-      tAmbC,
-    };
     onAppendMissionStage(stage);
   };
 
@@ -221,6 +219,8 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   ];
 
   const preservedThermalParams = [
+    { key: 'rds25', label: 'Rds(on)@25°C 与温度曲线' },
+    { key: 'vsd', label: 'Vsd (V)' },
     { key: 'alpha', label: 'α (%/°C)' },
     { key: 'esw', label: 'Esw (µJ)' },
     { key: 'eoss', label: 'Eoss (µJ)' },
@@ -237,17 +237,6 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
       value: fmt(params.tDeadNs, 1),
     },
     {
-      key: 'rds25',
-      label: '参考结温折算 Rds25 (mΩ)',
-      value: fmt(convertedRds25MOhm, 2),
-      hint: rdsRefTempC !== 25 ? `由 ${rdsRefTempC.toFixed(0)}°C 热态 ${params.rdsOnMOhm.toFixed(2)} mΩ 折算` : '25°C 参考值直接写入',
-    },
-    {
-      key: 'vsd',
-      label: '体二极管压降 V_SD (V)',
-      value: fmt(params.vSdV, 3),
-    },
-    {
       key: 'rs_stall',
       label: '绕组相电阻 R_s (Ω)',
       value: fmt(pointResult.rsOhm, 5),
@@ -259,6 +248,19 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
     <div className="space-y-4">
       {/* Steady-state point & Export Configuration */}
       <div className="dyno-card space-y-4 rounded-sm border p-4">
+      {pointResult.alerts.iqSignAmbiguous && (
+        <label className="block rounded-md p-3 dyno-alert-warn text-sm">
+          根据实测相电流或控制器指令确认 Iq，再送入 MOS 热仿真
+          <select className="dyno-input ml-2" value={confirmedIqA ?? ''} onChange={(event) =>
+            setBranch(event.target.value === '' ? undefined : { key: branchKey, iq: Number(event.target.value) })}>
+            <option value="">待确认（预览使用绝对值最小的解）</option>
+            {pointResult.iqCandidatesA.map((candidate) => (
+              <option key={candidate} value={candidate}>{candidate.toFixed(4)} A</option>
+            ))}
+          </select>
+        </label>
+      )}
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold dyno-text-primary">稳态工况求解与 6-MOS 热交接</h3>
@@ -526,7 +528,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t dyno-border pt-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="dyno-text-muted">Dyno Rds 参考结温 (导出至热评估时自动折算为 Rds25):</span>
+            <span className="dyno-text-muted">Dyno Rds 参考结温（手动核对，热面板保留自己的器件配置）</span>
             {[25, 85, 100].map((t) => (
               <button
                 key={t}
@@ -549,7 +551,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
               className="dyno-input w-16 rounded-sm border px-2 py-0.5 font-mono text-[11px] text-right tabular-nums"
             />
             <span className="font-mono text-[11px] dyno-accent-text">
-              → 导出 Rds25 = {convertedRds25MOhm.toFixed(2)} mΩ
+              → 估算 Rds25 = {convertedRds25MOhm.toFixed(2)} mΩ
             </span>
           </div>
           <span className="text-[11px] dyno-text-muted">
@@ -631,7 +633,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold dyno-accent-text">将写入 MOS Thermal（17 项，含三相通道/工况/电气）</span>
+              <span className="font-semibold dyno-accent-text">将写入 MOS Thermal 的工况参数</span>
               <span className="font-mono dyno-text-muted">
                 {includeDuty ? '含 Duty_A/B/C' : '不含 Duty'}
               </span>

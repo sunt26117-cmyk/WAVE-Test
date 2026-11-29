@@ -1,3 +1,4 @@
+import { checkBenchOperatingPoint, reconcileBenchCsv } from './focDyno/benchReconciliation';
 /**
  * Waveform Viewer Pro - MOS Electro-Thermal & Dynamic SOA Workbench (Phase 1)
  * Orchestrates:
@@ -1349,6 +1350,53 @@ export class ThermalWorkbenchController {
       this.app.showToast('已应用 12V 汽车供电起算工况（标称 13.5V，常用边界 9～16V）；器件损耗与热参数仍须按实际 MOS/DPT/PCB 数据填写。', 'warn');
     });
     document.getElementById('focRunSimBtn')?.addEventListener('click', () => this.runFocSimulation());
+    const benchFile = document.getElementById('focBenchCsvInput') as HTMLInputElement | null;
+    let benchRead = 0;
+    benchFile?.addEventListener('change', async () => {
+      const request = ++benchRead;
+      const file = benchFile.files?.[0];
+      const output = document.getElementById('focBenchComparison');
+      if (!file || !output) return;
+      benchFile.value = '';
+      const model = this.lastFocSteadyResult;
+      output.textContent = `正在读取 ${file.name}…`;
+      try {
+        const csv = await file.text();
+        if (request !== benchRead || model !== this.lastFocSteadyResult) return;
+        const measured = reconcileBenchCsv(csv);
+        const mismatch = model ? checkBenchOperatingPoint(measured, model) : ['先计算对应的稳态工况'];
+        const comparison = (label: string, value: number | null, prediction: number | null | undefined, unit: string) => {
+          if (value === null) return `${label} · 缺少实测`;
+          const text = `${label} · 实测 ${value.toFixed(3)} ${unit}`;
+          return typeof prediction === 'number' && Number.isFinite(prediction)
+            ? `${text} · 模型 ${prediction.toFixed(3)} ${unit} · 实测减模型 ${(value - prediction).toFixed(3)} ${unit}`
+            : text;
+        };
+        const comparable = model && model.steadyConverged && !model.thermalRunaway && mismatch.length === 0
+          ? model : null;
+        output.textContent = [
+          `${file.name} · ${measured.sampleCount} 点 · ${measured.durationSec.toFixed(4)} s · ${model?.resultQualification ?? '无稳态模型'}`,
+          ...mismatch,
+          comparable ? '窗口工况匹配，显示实测与模型差值。' : '当前仅显示窗口实测统计，模型差值待核对。',
+          comparison('逆变器端 Vdc', measured.vdcV, comparable?.vBusConstV, 'V'),
+          comparison('转速', measured.speedRpm, comparable?.mechanicalSpeedRpm, 'rpm'),
+          comparison('轴端扭矩', measured.torqueNm, comparable?.torqueNm, 'N·m'),
+          comparison('逆变器端 DC 功率', measured.dcInputW, null, 'W'),
+          comparison('轴功率', measured.shaftW, comparable?.mechanicalPowerW, 'W'),
+          comparison('电机输入有功', measured.motorW, comparable?.motorElectricalPowerW, 'W'),
+          comparison('电机输入减轴功率', measured.motorLossW, null, 'W'),
+          comparison('DC 输入减电机输入 / 模型六管损耗', measured.inverterLossW, comparable?.pInverterTotalW, 'W'),
+          '总损耗差包含栅驱、分流器、铜箔等未入模损耗及仪表误差。',
+          comparison('PCB 板温', measured.boardC, comparable?.tBoardSteadyC, '°C'),
+          ...Object.entries(measured.channelMeans).map(([field, value]) =>
+            `${field} ${field.startsWith('I') ? 'RMS' : '均值'} · ${value.toFixed(4)}`),
+        ].join('\n');
+      } catch (error) {
+        if (request === benchRead && model === this.lastFocSteadyResult) {
+          output.textContent = error instanceof Error ? error.message : String(error);
+        }
+      }
+    });
     document.getElementById('focRunSteadyBtn')?.addEventListener('click', () => this.runFocSteadyState());
     document.getElementById('focRunVoltageEnvelopeBtn')?.addEventListener('click', () => this.runFocVoltageEnvelope());
     document.getElementById('focInjectBtn')?.addEventListener('click', () => this.injectFocTracesToScope());
@@ -1421,13 +1469,21 @@ export class ThermalWorkbenchController {
           id: typeof raw.id === 'string' ? raw.id : `imp_${i + 1}`,
           label: String(raw.label || `阶段 ${i + 1}`),
           mode: raw.mode === 'locked_rotor' ? 'locked_rotor' : 'rotating',
-          durationSec: Math.max(0.05, Number(raw.durationSec) || 5),
-          iqPeakA: Math.max(0, Number(raw.iqPeakA) || 0),
+          durationSec: Math.max(0.001, Number(raw.durationSec) || 5),
+          iqPeakA: Number(raw.iqPeakA) || 0,
           idPeakA: Number.isFinite(Number(raw.idPeakA)) ? Number(raw.idPeakA) : undefined,
           electricalFrequencyHz: Math.max(0, Number(raw.electricalFrequencyHz) || 0),
           electricalAngleDeg: Number.isFinite(Number(raw.electricalAngleDeg)) ? Number(raw.electricalAngleDeg) : undefined,
           vBusV: Math.max(1, Number(raw.vBusV) || 13.5),
-          modDepthM: Math.max(0, Number(raw.modDepthM) || 0.7),
+          modDepthM: raw.modDepthM == null ? 0.7 : Number(raw.modDepthM),
+          modulation: raw.modulation,
+          tDeadNs: raw.tDeadNs == null ? undefined : Number(raw.tDeadNs),
+          mechanicalSpeedRpm: raw.mechanicalSpeedRpm == null ? undefined : Number(raw.mechanicalSpeedRpm),
+          dynoMosReference: raw.dynoMosReference == null ? undefined : {
+            rdsOnMohm: Number(raw.dynoMosReference.rdsOnMohm),
+            referenceTempC: Number(raw.dynoMosReference.referenceTempC),
+            vsdV: Number(raw.dynoMosReference.vsdV),
+          },
           pfAngleDeg: Number.isFinite(Number(raw.pfAngleDeg)) ? Number(raw.pfAngleDeg) : 0,
           fswHz: Number.isFinite(Number(raw.fswHz)) ? Number(raw.fswHz) : undefined,
           tAmbC: Number.isFinite(Number(raw.tAmbC)) ? Number(raw.tAmbC) : undefined,
@@ -1772,7 +1828,7 @@ export class ThermalWorkbenchController {
     const manualEswIds = new Set(['focEswInput', 'focQrrInput', 'focVrefInput', 'focIrefInput', 'focQrrIrefInput', 'focQrrReferenceVdsInput', 'focQrrReferenceDiDtInput', 'focQrrReferenceTjInput', 'focQrrReferenceVgsInput']);
     const handleFocPanelMutation = (ev: Event) => {
       const target = ev.target as HTMLElement | null;
-      if (!target || !target.id) return;
+      if (!target || !target.id || target === benchFile) return;
       if (manualEswIds.has(target.id) && this.useDptMatrixInFoc) {
         this.useDptMatrixInFoc = false;
         this.activeFocHandoffNote = '已手动修改单点 Esw/Qrr 参数，当前切换回单点标量 V/I 缩放模式。';
@@ -2129,26 +2185,30 @@ export class ThermalWorkbenchController {
       }
     }
 
-    // RC Stage Table
+    // Render the effective order after reduction, independently of the requested order.
+    const orderText = audit.requestedOrder === res.reducedCauer.length
+      ? `${res.reducedCauer.length} 阶`
+      : `请求 ${audit.requestedOrder} 阶 → 实际 ${res.reducedCauer.length} 阶`;
+    const rthText = `Σ Cauer R = ${res.totalRthCauer.toFixed(4)} °C/W`;
+    setText('thermRcTableSummary', isFailed ? `${orderText} · 拟合未通过 · ${rthText}` : `${orderText} · ${rthText}`);
     const tbody = document.getElementById('thermRcTableBody');
     if (tbody) {
-      tbody.innerHTML = '';
-      for (let i = 0; i < res.reducedCauer.length; i++) {
+      tbody.replaceChildren();
+      res.reducedCauer.forEach((c, i) => {
         const f = res.reducedFoster[i];
-        const c = res.reducedCauer[i];
         const tr = document.createElement('tr');
-        tr.className = `border-t border-[#222933] hover:bg-[#1a222d]/60 ${isFailed ? 'opacity-65' : ''}`;
+        tr.className = `border-t border-line hover:bg-hover ${isFailed ? 'opacity-65' : ''}`;
         tr.innerHTML = `
-          <td class="px-2 py-1 text-cyan-300 font-semibold">RC${i + 1}</td>
-          <td class="px-2 py-1">${f ? f.r.toFixed(4) : '--'}</td>
-          <td class="px-2 py-1">${f ? f.c.toExponential(2) : '--'}</td>
-          <td class="px-2 py-1">${f ? formatEng(f.tau, 's', 2) : '--'}</td>
-          <td class="px-2 py-1 text-emerald-300">${c.r.toFixed(4)}</td>
-          <td class="px-2 py-1 text-emerald-300">${c.c.toExponential(2)}</td>
-          <td class="px-2 py-1 text-slate-300 font-sans">${escapeHtml(c.layerLabel)}</td>
+          <th scope="row" class="px-2 py-1 text-accent font-semibold">RC${i + 1}</th>
+          <td class="px-2 py-1">${f ? f.r.toFixed(4) : '—'}</td>
+          <td class="px-2 py-1">${f ? f.c.toExponential(2) : '—'}</td>
+          <td class="px-2 py-1">${f ? f.tau.toExponential(3) : '—'}</td>
+          <td class="px-2 py-1 font-semibold text-accent">${c.r.toFixed(4)}</td>
+          <td class="px-2 py-1">${c.c.toExponential(2)}</td>
+          <td class="px-2 py-1 text-fg-secondary font-sans">${escapeHtml(c.layerLabel)}</td>
         `;
         tbody.appendChild(tr);
-      }
+      });
     }
 
     // SPICE Box + Validation
@@ -4032,6 +4092,8 @@ export class ThermalWorkbenchController {
   private renderFocSteadyResult(result: FocSteadyStateResult): void {
     const box = document.getElementById('focSteadyResultBox');
     if (!box) return;
+    const benchComparison = document.getElementById('focBenchComparison');
+    if (benchComparison) benchComparison.textContent = '';
     const qualified = result.resultQualification === 'DEVICE_PARAMETERIZED' && result.steadyConverged && !result.thermalRunaway && result.powerBalanceStatus !== 'EXCEEDS_BUDGET';
     const qualificationEl = document.getElementById('focSteadyQualification');
     const powerEl = document.getElementById('focSteadyPower');
@@ -4975,9 +5037,12 @@ export class ThermalWorkbenchController {
             <option value="locked_rotor" ${isLock ? 'selected' : ''}>堵转</option>
           </select>
         </td>
-        <td class="px-1.5 py-1"><input data-field="durationSec" type="number" step="0.5" min="0.05" value="${stage.durationSec}" class="w-14 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-white" /></td>
-        <td class="px-1.5 py-1"><input data-field="iqPeakA" type="number" step="1" min="0" value="${stage.iqPeakA}" class="w-14 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-amber-200" /></td>
-        <td class="px-1.5 py-1"><input data-field="freqOrAngle" type="number" step="5" value="${isLock ? (stage.electricalAngleDeg ?? 90) : stage.electricalFrequencyHz}" class="w-16 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-slate-200" title="${isLock ? '转子电角度 θe (°)' : '电频率 fe (Hz)'}" /></td>
+        <td class="px-1.5 py-1"><input data-field="durationSec" type="number" step="any" min="0.001" value="${stage.durationSec}" class="w-14 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-white" /></td>
+        <td class="px-1.5 py-1"><input data-field="iqPeakA" type="number" step="1" value="${stage.iqPeakA}" class="w-14 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-amber-200" /></td>
+        <td class="px-1.5 py-1">
+          ${isLock ? '' : `<input data-field="electricalFrequencyHz" type="number" step="any" min="0" value="${stage.electricalFrequencyHz}" class="w-16 bg-input border border-line px-1 py-0.5" aria-label="电频率 (Hz)" />`}
+          <input data-field="electricalAngleDeg" type="number" step="any" min="0" max="360" value="${stage.electricalAngleDeg ?? ''}" placeholder="沿用角度" class="w-16 bg-input border border-line px-1 py-0.5" aria-label="起始电角度 (°)" />
+        </td>
         <td class="px-1.5 py-1"><input data-field="vBusV" type="number" step="0.5" min="1" value="${stage.vBusV}" class="w-14 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-cyan-200" /></td>
         <td class="px-1.5 py-1"><input data-field="modDepthM" type="number" step="0.05" min="0" max="1.1547" value="${stage.modDepthM}" class="w-14 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-slate-200" /></td>
         <td class="px-1.5 py-1"><input data-field="tAmbC" type="number" step="5" value="${stage.tAmbC ?? 25}" class="w-12 bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-emerald-200" /></td>
@@ -4992,15 +5057,16 @@ export class ThermalWorkbenchController {
           if (field === 'label') cur.label = t.value.trim() || `阶段 ${idx + 1}`;
           else if (field === 'mode') {
             cur.mode = t.value === 'locked_rotor' ? 'locked_rotor' : 'rotating';
-            if (cur.mode === 'locked_rotor' && cur.electricalAngleDeg === undefined) cur.electricalAngleDeg = 90;
+            if (cur.mode === 'locked_rotor') {
+              cur.electricalFrequencyHz = 0;
+            }
             this.renderMissionStageTable();
             return;
-          } else if (field === 'durationSec') cur.durationSec = Math.max(0.05, Number(t.value) || 1);
-          else if (field === 'iqPeakA') cur.iqPeakA = Math.max(0, Number(t.value) || 0);
-          else if (field === 'freqOrAngle') {
-            if (cur.mode === 'locked_rotor') cur.electricalAngleDeg = Number(t.value) || 0;
-            else cur.electricalFrequencyHz = Math.max(0, Number(t.value) || 0);
-          } else if (field === 'vBusV') cur.vBusV = Math.max(1, Number(t.value) || 13.5);
+          } else if (field === 'durationSec') cur.durationSec = Math.max(0.001, Number(t.value) || 1);
+          else if (field === 'iqPeakA') cur.iqPeakA = Number(t.value) || 0;
+          else if (field === 'electricalFrequencyHz') cur.electricalFrequencyHz = Number(t.value);
+          else if (field === 'electricalAngleDeg') cur.electricalAngleDeg = t.value === '' ? undefined : Number(t.value);
+          else if (field === 'vBusV') cur.vBusV = Math.max(1, Number(t.value) || 13.5);
           else if (field === 'modDepthM') cur.modDepthM = Math.max(0, Number(t.value) || 0);
           else if (field === 'tAmbC') cur.tAmbC = Number.isFinite(Number(t.value)) ? Number(t.value) : 25;
           const badgeEl = document.getElementById('focMissionStageCountBadge');
@@ -5047,14 +5113,16 @@ export class ThermalWorkbenchController {
       });
       this.lastMissionResult = res;
       this.renderMissionProfileResult(res);
-      this.renderFocWarnings(res.warnings);
+      this.renderFocWarnings([...res.qualificationReasons, ...res.warnings]);
       this.focCanvasMode = 'mission';
       this.syncFocViewButtons();
       this.drawFocCanvas();
 
+      const qualified = res.resultQualification === 'DEVICE_PARAMETERIZED';
+      const status = res.exceededLimit ? '越限' : qualified ? '在限值内' : '估算值';
       this.app.showToast(
-        `任务剖面完成（${repeatCycles} 循环, ${res.totalDurationSec.toFixed(1)}s）：峰值 ${res.hottestKeyGlobal}=${res.tjPeakGlobalC.toFixed(1)}°C${res.exceededLimit ? ` · 超限 (${res.firstExceedTimeSec?.toFixed(2)}s)` : ' · 热安全'}`,
-        res.exceededLimit ? 'warn' : 'info'
+        `任务剖面完成（${repeatCycles} 循环, ${res.totalDurationSec.toFixed(3)} s）：峰值 ${res.hottestKeyGlobal}=${res.tjPeakGlobalC.toFixed(1)}°C · ${status}`,
+        res.exceededLimit || !qualified ? 'warn' : 'info'
       );
     } catch (err: any) {
       this.app.showToast(`任务剖面计算失败：${err?.message || err}`, 'error');
@@ -5079,8 +5147,9 @@ export class ThermalWorkbenchController {
     if (statusEl) {
       statusEl.textContent = res.exceededLimit
         ? `越限 @ ${res.firstExceedTimeSec?.toFixed(2)}s (> ${res.tjLimitC}°C)`
-        : `通过 (余量 ${(res.tjLimitC - res.tjPeakGlobalC).toFixed(1)}°C)`;
-      statusEl.className = `font-semibold mt-0.5 ${res.exceededLimit ? 'text-rose-300' : 'text-emerald-300'}`;
+        : `${res.resultQualification === 'DEVICE_PARAMETERIZED' ? '在限值内' : '估算'} (余量 ${(res.tjLimitC - res.tjPeakGlobalC).toFixed(1)}°C)`;
+      statusEl.className = `font-semibold mt-0.5 ${res.exceededLimit ? 'text-rose-300' :
+        res.resultQualification === 'DEVICE_PARAMETERIZED' ? 'text-emerald-300' : 'text-amber-300'}`;
     }
 
     const tbody = document.getElementById('focMissionSummaryTableBody');
@@ -5091,8 +5160,8 @@ export class ThermalWorkbenchController {
       tr.className = `border-t border-[#1b222c] ${s.exceededLimit ? 'bg-rose-950/30' : ''}`;
       const tjStart = idx === 0 ? s.tAmbC : res.stageSummaries[idx - 1].tjEndC;
       tr.innerHTML = `
-        <td class="px-2 py-1 text-slate-200">C${s.cycleIndex + 1} · ${escapeHtml(s.label)}</td>
-        <td class="px-2 py-1 text-slate-400">${s.tStartSec.toFixed(1)}~${s.tEndSec.toFixed(1)}</td>
+        <td class="px-2 py-1 text-slate-200">C${s.cycleIndex} · ${escapeHtml(s.label)}</td>
+        <td class="px-2 py-1 text-slate-400">${s.tStartSec.toFixed(3)}~${s.tEndSec.toFixed(3)}</td>
         <td class="px-2 py-1 text-amber-300">${s.pInvAvgW.toFixed(2)}</td>
         <td class="px-2 py-1 text-slate-300">${tjStart.toFixed(1)}</td>
         <td class="px-2 py-1 ${s.exceededLimit ? 'text-rose-300 font-semibold' : 'text-pink-300'}">${s.tjPeakC.toFixed(1)}</td>
@@ -5355,19 +5424,14 @@ export class ThermalWorkbenchController {
     setVal('focPfAngleInput', payload.pfAngleDeg);
     setVal('focFswKhzInput', payload.fswKhz);
     setVal('focTdeadNsInput', payload.tDeadNs);
-    setVal('focRdsInput', payload.rdsOnMOhm);
-    setVal('focVsdInput', payload.vsdV);
-    // External handoff values may be useful starting points, but do not inherit a
-    // previous panel's manual confirmation for a different device.
-    const rdsConfirmed = document.getElementById('focRdsConfirmedChk') as HTMLInputElement | null;
-    if (rdsConfirmed) rdsConfirmed.checked = false;
+    // Keep the thermal panel's device-specific Rds, Vgs, Vsd and DPT calibration together.
     if (typeof payload.rsPhaseOhm === 'number' && Number.isFinite(payload.rsPhaseOhm) && payload.rsPhaseOhm > 0) {
       setVal('focStallRsInput', payload.rsPhaseOhm.toFixed(4));
     }
 
     this.activeFocHandoffNote =
       payload.handoffNote ||
-      '已从外部导入固定 FOC 工况；开关/热系数 α、Esw、Eoss、Qrr、Vref、Iref 仍采用当前 MOS Thermal 面板数值。';
+      '已从外部导入固定 FOC 工况，MOS 器件参数沿用热仿真当前设定。';
     this.activeFocSteadyPoint = payload.steadyOperatingPoint;
     this.switchFocAnalysisMode('steady');
     this.renderFocHandoffBanner(true, this.activeFocHandoffNote);
@@ -5387,9 +5451,6 @@ export class ThermalWorkbenchController {
       'focPfAngleInput',
       'focFswKhzInput',
       'focTdeadNsInput',
-      'focRdsInput',
-      'focVsdInput',
-      'focRdsConfirmedChk',
     ]);
     this.updateFocDataFlowBar();
     this.renderFocSteadyOperatingPoint();

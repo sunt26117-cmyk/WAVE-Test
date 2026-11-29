@@ -501,9 +501,9 @@ test('phase leg: Qrr and Eoss accounting flags prevent duplicate energy addition
         },
       );
       const expectedEnergyUj = eonPlusEoffUj + (qrrIncluded ? 0 : qrrEnergyUj) + (eossIncluded ? 0 : eossUj);
-      assert.ok(Math.abs(leg.pHighSw - fsw * expectedEnergyUj * 1e-6) < 1e-12,
+      assert.ok(Math.abs(leg.pHighSw + leg.pLowSw - fsw * expectedEnergyUj * 1e-6) < 1e-12,
         `Qrr included=${qrrIncluded}, Eoss included=${eossIncluded}, actual=${leg.pHighSw}`);
-      assert.equal(leg.pLowSw, 0);
+      assert.ok(Math.abs(leg.pLowSw - (eossIncluded ? 0 : fsw * eossUj * 0.5e-6)) < 1e-12);
     }
   }
 });

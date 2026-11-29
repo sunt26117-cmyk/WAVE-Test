@@ -67,8 +67,11 @@ def synthesize_6mos_csv(
     duration_s: float,
     params: MotorParams,
     include_duty: bool = True,
+    confirmed_iq_a: float | None = None,
 ) -> tuple[pd.DataFrame, dict]:
-    res = solve_single_point(v_meas, i_bus, n_rpm, params)
+    res = solve_single_point(v_meas, i_bus, n_rpm, params, confirmed_iq_a)
+    if res["alert_iq_sign_ambiguous"] and not res["iq_branch_confirmed"]:
+        raise ValueError("存在多个可行 Iq，请根据实测电流或控制器指令选择分支后导出。")
 
     is_over_mod = (
         res["alert_cmd_sat"]

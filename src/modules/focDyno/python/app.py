@@ -584,8 +584,21 @@ with tab3:
         st.warning(f"请求点数超过 {MAX_EXPORT_SAMPLES:,} 上限，实际导出时长已由 {dur_s:.3f} s 缩短为 {act_dur:.3f} s（将影响热预热与稳态收敛估算）。")
 
     try:
+        export_params = st.session_state["params"]
+        operating_point = solve_single_point(exp_v, exp_i, exp_n, export_params)
+        candidates = operating_point["iq_candidates"]
+        selected_iq = None
+        if operating_point["alert_iq_sign_ambiguous"]:
+            selected_iq = st.selectbox(
+                "根据实测或控制指令确认 Iq",
+                candidates,
+                index=None,
+                format_func=lambda iq: f"{iq:.4f} A",
+                key=f"export_iq_{exp_v}_{exp_i}_{exp_n}_{candidates}",
+            )
         df_wave, summary = synthesize_6mos_csv(
-            exp_v, exp_i, exp_n, t_amb, exp_mod, fs_hz, dur_s, st.session_state["params"], include_duty=inc_duty
+            exp_v, exp_i, exp_n, t_amb, exp_mod, fs_hz, dur_s, export_params,
+            include_duty=inc_duty, confirmed_iq_a=selected_iq,
         )
         fe_val = summary["f_e (Hz)"] or 0.0
         n_preview = min(len(df_wave), 400 if fe_val < 1.0 else max(60, int(round(min(dur_s, max(0.015, 3.0 / fe_val)) * fs_hz))))

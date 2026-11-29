@@ -530,7 +530,7 @@ function sampleScenarioAt(tSec: number, params: DynamicPmsmParams, scenario: Dyn
   }
   return {
     tLoadNm: Number.isFinite(chosen.tLoadNm) ? chosen.tLoadNm : 0,
-    vBusV: chosen.vBusV !== undefined && Number.isFinite(chosen.vBusV) && chosen.vBusV > 0.5 ? chosen.vBusV : params.vBusV,
+    vBusV: chosen.vBusV !== undefined && Number.isFinite(chosen.vBusV) ? chosen.vBusV : params.vBusV,
     speedRefRpm: chosen.speedRefRpm,
     iqRefA: chosen.iqRefA,
     vdRefV: Number.isFinite(chosen.vdRefV) ? (chosen.vdRefV as number) : 0,
@@ -624,6 +624,7 @@ export function simulateDynamicPmsm(
   const bVisc = requireNonNegative('粘性阻尼 B', rawParams.bNmSPerRad);
   const tCoul = requireNonNegative('库仑摩擦 T_coulomb', rawParams.tCoulombNm);
   const vBusDefault = requirePositive('母线电压 Vbus', rawParams.vBusV);
+  if (vBusDefault <= 0.5) throw new Error('母线电压 Vbus 必须大于 0.5 V。深度掉电需要独立的驱动关断模型。');
   const iMax = requirePositive('电流上限 Imax', rawParams.iMaxA);
   if (!['mtpa_current_loop', 'id_zero', 'open_loop_vdq'].includes(rawParams.controlMode)) throw new Error('未知 PMSM 控制模式。');
 
@@ -669,7 +670,7 @@ export function simulateDynamicPmsm(
     for (const [name, value] of Object.entries({ speedRefRpm: step.speedRefRpm, iqRefA: step.iqRefA, vdRefV: step.vdRefV, vqRefV: step.vqRefV, vBusV: step.vBusV })) {
       if (value !== undefined && !finite(value)) throw new Error(`工况段 #${i + 1} 的 ${name} 不是有限数值。`);
     }
-    if (step.vBusV !== undefined && step.vBusV <= 0) throw new Error(`工况段 #${i + 1} 的 Vbus 必须大于零。`);
+    if (step.vBusV !== undefined && step.vBusV <= 0.5) throw new Error(`工况段 #${i + 1} 的 Vbus 必须大于 0.5 V。深度掉电需要独立的驱动关断模型。`);
     previousEnd = step.tEndSec;
   }
   const initialId = rawConfig.initialIdA ?? 0;

@@ -472,6 +472,14 @@ html.dark .modal-overlay.modal-backdrop-dim {
   border-radius: 4px;
 }
 
+#bldcModal:not(.tool-dockable):not(.is-canvas-maximized) > div {
+  height: min(720px, 88dvh, calc(100dvh - 2rem));
+}
+
+#bldcModalBody {
+  scrollbar-gutter: stable;
+}
+
 /* Maximize wide workbench cleanly over canvas area while keeping top header visible */
 .modal-overlay.is-canvas-maximized {
   top: 40px !important;
@@ -1187,7 +1195,7 @@ html:not(.dark) footer {
 
 .dyno-tab-active {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--info);
 }
 
 .dyno-highlight-row {
@@ -1231,6 +1239,28 @@ html.dark .dyno-alert-ok {
 
 html:not(.dark) .dyno-alert-ok {
   color: #047857;
+}
+
+.pwm-protection {
+  container-type: inline-size;
+}
+
+html[data-theme="daylight"] .pwm-protection .dyno-btn-primary {
+  background-color: var(--accent-hover);
+}
+
+html[data-theme="daylight"] .pwm-protection .dyno-btn-primary:hover {
+  filter: brightness(0.9);
+}
+
+@container (min-width: 48rem) {
+  .pwm-timing-layout {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  }
+
+  .pwm-soa-fields {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 /* ==================== MOS Thermal Workbench Layout, Tabs & Handoff UX ==================== */

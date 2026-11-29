@@ -1,3 +1,4 @@
+import type { FocDynoMosReference, FocMissionStage } from "../focThermal/types";
 /**
  * FOC DynoLab <-> Waveform Viewer Pro Bidirectional Data & Unit Bridge
  * Handles lossless in-memory TabState generation, explicit unit-safe channel import
@@ -20,6 +21,7 @@ export interface FocThermalHandoffPayload {
   tab: TabState;
   /** Fixed FOC dq operating point used by the direct steady-state loss/thermal solver. */
   steadyOperatingPoint: {
+    dynoMosReference?: FocDynoMosReference;
     iqPeakA: number;
     idPeakA: number;
     electricalFrequencyHz: number;
@@ -340,6 +342,34 @@ export function buildOscilloscopeTabFromBatchLog(
   };
 }
 
+export function buildDynoMissionStage(
+  synth: SynthesizedWaveform,
+  params: MotorParams,
+  durationSec: number,
+  rdsRefTempC = 25,
+): FocMissionStage | null {
+  const { pointResult, summary } = synth;
+  if (synth.error || (pointResult.alerts.iqSignAmbiguous && !pointResult.iqBranchConfirmed) ||
+      !Number.isFinite(durationSec) || durationSec <= 0) return null;
+  const locked = summary.isStall;
+  return {
+    label: locked ? `堵转 ${summary.iqPeakA.toFixed(1)} A` : `${pointResult.nRpm} rpm / ${summary.iqPeakA.toFixed(1)} A`,
+    mode: locked ? 'locked_rotor' : 'rotating',
+    durationSec,
+    dynoMosReference: { rdsOnMohm: params.rdsOnMOhm, referenceTempC: rdsRefTempC, vsdV: params.vSdV },
+    iqPeakA: summary.iqPeakA,
+    electricalFrequencyHz: locked ? 0 : summary.feHz,
+    mechanicalSpeedRpm: pointResult.nRpm,
+    vBusV: summary.vBusCapV,
+    modDepthM: summary.mCmd,
+    pfAngleDeg: summary.phiCmdDeg,
+    modulation: summary.modulationMode,
+    fswHz: params.fSwKhz * 1e3,
+    tDeadNs: params.tDeadNs,
+    tAmbC: summary.tAmbC,
+  };
+}
+
 export function buildThermalHandoffFromSixMos(
   synth: SynthesizedWaveform,
   params: MotorParams,
@@ -347,6 +377,7 @@ export function buildThermalHandoffFromSixMos(
   tAmbC: number,
   options?: { rdsRefTempC?: number; alphaPerC?: number }
 ): FocThermalHandoffPayload | null {
+  if (synth.pointResult.alerts.iqSignAmbiguous && !synth.pointResult.iqBranchConfirmed) return null;
   const tab = buildOscilloscopeTabFromSixMos(synth, nRpm);
   if (!tab) return null;
 
@@ -366,17 +397,12 @@ export function buildThermalHandoffFromSixMos(
   const clampMsg = synth.clampedByLimit
     ? `【时长已截断】请求导出 ${synth.requestedDurationS.toFixed(3)} s (${synth.requestedSamples.toLocaleString()} 点)，受 ${synth.exportedSamples.toLocaleString()} 点上限约束实际仅导出 ${synth.actualDurationS.toFixed(3)} s，将直接减少热仿真积温时长。`
     : '';
-  const rdsConvNote =
-    rdsRefC !== 25
-      ? `（已将 ${rdsRefC.toFixed(0)}°C 热态 Rds=${params.rdsOnMOhm.toFixed(2)}mΩ 折算为 Rds25=${rds25MOhm.toFixed(2)}mΩ 以避免闭环温升重复放大）`
-      : '';
-  const provenanceNote = '【模型合成数据】理想正弦相电流与周期平均 Duty；无 PWM 载波、开关纹波、死区畸变、ADC 采样窗口及实测控制环动态，禁止作为实测开关损耗输入。';
-  const baseNote =
-    `${provenanceNote} DynoLab 标定电机参数 (Ke', P0, β) 并结合人工设定 I_idle/η_inv 同步 Vbus_cap, m_cmd, φ_cmd, f_sw, t_dead, Rds25${rdsConvNote}, V_SD, R_s(堵转)；开关损耗/热系数 (α, Esw, Eoss, Qrr, Vref, Iref) 仍沿用 MOS Thermal 面板设定。`;
+  const baseNote = '【模型合成数据】理想相电流及周期平均 Duty，供固定工况热估算。已同步 Vbus_cap、m_cmd、φ_cmd、fsw、死区及绕组相阻，MOS 器件参数沿用热仿真面板。';
 
   return {
     tab,
     steadyOperatingPoint: {
+      dynoMosReference: { rdsOnMohm: params.rdsOnMOhm, referenceTempC: rdsRefC, vsdV: params.vSdV },
       iqPeakA: synth.summary.iqPeakA,
       idPeakA: 0,
       electricalFrequencyHz: Math.max(0, synth.summary.feHz),
@@ -721,7 +747,7 @@ export function extractRuntimeLogFromScopeChannels(options: {
  * that feed the 6-MOS Thermal handoff payload, so Tab 3 can show live sync/stale status.
  */
 export function computeDynoHandoffFingerprint(input: {
-  exportPoint: { vMeasV: number; iBusA: number; nRpm: number };
+  exportPoint: { vMeasV: number; iBusA: number; nRpm: number; confirmedIqA?: number };
   tAmbC: number;
   modulation: ExporterModulationMode;
   includeDuty: boolean;
@@ -734,6 +760,7 @@ export function computeDynoHandoffFingerprint(input: {
     r(exportPoint.vMeasV, 4),
     r(exportPoint.iBusA, 5),
     r(exportPoint.nRpm, 2),
+    exportPoint.confirmedIqA === undefined ? 'auto' : r(exportPoint.confirmedIqA, 9),
     r(tAmbC, 2),
     modulation,
     includeDuty ? '1' : '0',

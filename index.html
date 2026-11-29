@@ -1577,7 +1577,7 @@
             </div>
             <div class="md:col-span-8">
               <div class="flex items-center justify-between mb-1">
-                <label class="text-[11px] text-slate-400">添加参考波形（可多选文件或其他通道）</label>
+                <label class="text-[11px] text-slate-400">参考波形（已打开的 Scope 通道）</label>
                 <span id="cmpQueueCountBadge" class="text-[11px] font-mono text-emerald-300">0 waveform(s) in group</span>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
@@ -1674,7 +1674,7 @@
     <!-- BLDC Motor & Inverter Diagnostics Suite Modal (Centered Wide Workbench) -->
     <div id="bldcModal" class="modal-overlay tool-wide-modal modal-backdrop-dim fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl w-[88vw] max-w-[1040px] p-5 flex flex-col max-h-[88vh]">
-        <div class="flex justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
+        <div class="flex shrink-0 justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
           <div>
             <h2 class="text-sm font-semibold text-orange-300 tracking-wide">BLDC 电机与逆变器波形诊断</h2>
             <div class="text-[11px] font-mono text-slate-400 mt-0.5">三相平衡 · 霍尔六步换相 · PWM 死区与振铃 · 6× 齿槽转矩纹波</div>
@@ -1690,14 +1690,14 @@
         </div>
 
         <!-- 4 BLDC Diagnostic Tabs -->
-        <div class="grid grid-cols-4 bg-[#0c0f13] border border-[#222933] rounded-sm p-0.5 mb-3 text-xs font-medium">
+        <div class="grid shrink-0 grid-cols-4 bg-[#0c0f13] border border-[#222933] rounded-sm p-0.5 mb-3 text-xs font-medium">
           <button id="bldcTabBalanceBtn" type="button" class="bldc-tab-btn py-1.5 rounded-sm bg-orange-600 text-slate-950 font-semibold cursor-pointer">3-Ph Balance</button>
           <button id="bldcTabHallBtn" type="button" class="bldc-tab-btn py-1.5 rounded-sm text-slate-300 hover:text-white cursor-pointer">Hall / 6-Step</button>
           <button id="bldcTabPwmBtn" type="button" class="bldc-tab-btn py-1.5 rounded-sm text-slate-300 hover:text-white cursor-pointer">PWM / Dead-Time</button>
           <button id="bldcTabRippleBtn" type="button" class="bldc-tab-btn py-1.5 rounded-sm text-slate-300 hover:text-white cursor-pointer">Torque / 6× Ripple</button>
         </div>
 
-        <div class="overflow-y-auto pr-1 flex-1 min-h-0 space-y-3 text-xs">
+        <div id="bldcModalBody" class="overflow-y-auto pr-1 flex-1 min-h-0 space-y-3 text-xs">
           <!-- Panel 1: Three-Phase Balance & Derived BLDC Waveforms -->
           <div id="bldcPanelBalance" class="space-y-3">
             <div class="grid grid-cols-3 gap-2">
@@ -1860,7 +1860,7 @@
           </div>
         </div>
 
-        <div class="flex justify-end gap-2 mt-4 pt-3 border-t border-[#222933]">
+        <div class="flex shrink-0 justify-end gap-2 mt-4 pt-3 border-t border-[#222933]">
           <button id="bldcCloseBtn" type="button" class="px-4 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm text-xs cursor-pointer">Close</button>
         </div>
       </div>
@@ -2123,6 +2123,32 @@
 
                 <div id="thermWarningsBox" class="hidden bg-amber-950/50 border border-amber-500/60 text-amber-200 px-2.5 py-1.5 rounded-sm font-mono text-[11px]"></div>
 
+                <!-- Thermal resistance results -->
+                <section class="rounded-sm border border-line bg-panel" aria-labelledby="thermRcTableTitle">
+                  <div class="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-b border-line px-2.5 py-2">
+                    <h3 id="thermRcTableTitle" class="text-xs font-semibold text-fg">各阶热阻与热容</h3>
+                    <span id="thermRcTableSummary" class="font-mono text-[11px] text-fg-secondary tabular-nums" aria-live="polite"></span>
+                  </div>
+                  <div class="overflow-x-auto">
+                  <table class="w-full text-left font-mono text-[11px] tabular-nums">
+                    <thead class="bg-elevated text-fg-secondary text-[10px]">
+                      <tr>
+                        <th scope="col" class="px-2 py-1">阶</th>
+                        <th scope="col" class="px-2 py-1">Foster R (°C/W)</th>
+                        <th scope="col" class="px-2 py-1">Foster C (J/°C)</th>
+                        <th scope="col" class="px-2 py-1">Foster τ (s)</th>
+                        <th scope="col" class="px-2 py-1 text-accent">Cauer R (°C/W)</th>
+                        <th scope="col" class="px-2 py-1">Cauer C (J/°C)</th>
+                        <th scope="col" class="px-2 py-1 font-sans">物理层</th>
+                      </tr>
+                    </thead>
+                    <tbody id="thermRcTableBody">
+                      <tr><td colspan="7" class="px-2 py-3 text-center text-fg-muted font-sans">尚未提取 RC 热网络；请先运行热阻反演。</td></tr>
+                    </tbody>
+                  </table>
+                  </div>
+                </section>
+
                 <!-- Card 3: Main Plot -->
                 <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2">
                   <div class="flex items-center justify-between mb-1.5">
@@ -2146,26 +2172,6 @@
                     </div>
                   </div>
                   <canvas id="thermSubCanvas" class="w-full h-[175px] block rounded-xs"></canvas>
-                </div>
-
-                <!-- Card 5: Foster vs Cauer RC Table -->
-                <div class="bg-[#0c0f13] border border-[#222933] rounded-sm overflow-x-auto">
-                  <table class="w-full text-left font-mono text-[11px] tabular-nums">
-                    <thead class="bg-[#161b22] text-slate-400 text-[10px] uppercase">
-                      <tr>
-                        <th class="px-2 py-1">Stage</th>
-                        <th class="px-2 py-1">Foster R (°C/W)</th>
-                        <th class="px-2 py-1">Foster C (J/°C)</th>
-                        <th class="px-2 py-1">τ = R·C</th>
-                        <th class="px-2 py-1 text-emerald-300">Cauer R</th>
-                        <th class="px-2 py-1 text-emerald-300">Cauer C</th>
-                        <th class="px-2 py-1 font-sans">物理层</th>
-                      </tr>
-                    </thead>
-                    <tbody id="thermRcTableBody">
-                      <tr><td colspan="7" class="px-2 py-3 text-center text-slate-500 font-sans">尚未提取 RC 热网络；请先运行热阻反演。</td></tr>
-                    </tbody>
-                  </table>
                 </div>
 
                 <!-- Card 6: LTspice .subckt MOS_THERM Export & Validator -->
@@ -2441,7 +2447,7 @@
                   <div class="flex items-center gap-2 text-[11px] font-semibold text-cyan-200">
                     <span>⇄ 来自 FOC 测功台的恒定工况交接</span>
                   </div>
-                  <div id="focHandoffDetail" class="text-[10px] font-mono text-slate-300 mt-0.5 truncate">已写入工况/波形与 Rds25；α / Esw / Eoss / Qrr / Vref / Iref 沿用热仿真当前设定。</div>
+                  <div id="focHandoffDetail" class="text-[10px] font-mono text-slate-300 mt-0.5 truncate">已写入工况与波形，MOS 器件参数沿用热仿真当前设定。</div>
                 </div>
                 <button id="focReturnToDynoBtn" type="button" class="px-2.5 py-1 bg-[#162229] hover:bg-[#1e303a] border border-cyan-500/60 text-cyan-200 font-mono text-[10px] rounded-xs cursor-pointer whitespace-nowrap shrink-0">← 返回 FOC 测功台</button>
               </div>
@@ -2940,6 +2946,12 @@
                       </table>
                     </div>
                     <pre id="focSteadyDetail" class="whitespace-pre-wrap text-[10px] text-slate-400 font-mono leading-relaxed"></pre>
+                    <details class="rounded border border-line p-2 text-xs">
+                      <summary class="cursor-pointer font-medium">台架实测对账</summary>
+                      <p class="my-2 text-fg-secondary">导入已同步并截取同一工况的 CSV。必需列 Time_s,Vdc_V,Idc_A,Speed_rpm,Torque_Nm，可选列 Pmotor_W,Tboard_C,Ia_A,Ib_A,Ic_A,Duty_A,Duty_B,Duty_C。Vdc/Idc 在逆变器输入端测量，电流流入逆变器为正。板温传感器请对应模型节点。工况匹配按全窗口范围检验，容差为模型值的 3%，下限分别为 0.2 V、10 rpm 和 0.03 N·m。</p>
+                      <label class="block">台架 CSV <input id="focBenchCsvInput" type="file" accept=".csv,text/csv" /></label>
+                      <pre id="focBenchComparison" class="mt-2 whitespace-pre-wrap text-fg-secondary" aria-live="polite"></pre>
+                    </details>
                   </div>
 
                   <!-- Voltage Envelope Result Box -->

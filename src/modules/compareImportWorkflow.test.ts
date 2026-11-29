@@ -6,7 +6,6 @@ import {
   applyCaptureSamplingOptions,
   buildCompareEntryFingerprint,
   buildCompareEntryLabel,
-  buildExternalRefDropdownLabel,
   isSupportedCompareFileName,
 } from './compareImportHelpers';
 
@@ -139,13 +138,6 @@ test('disambiguates labels when re-importing the same file with different settin
   );
   assert.equal(sheetLabel, 'book[Run_B]');
 
-  const refDropdown = buildExternalRefDropdownLabel('Excel', 'book.xlsx', 'Vds', 'V', {
-    sheetName: 'Run_B',
-    sampleRateOverrideHz: 50000,
-    resample: true,
-  });
-  assert.ok(refDropdown.includes('[Excel: book.xlsx / Run_B] Vds (V)'));
-  assert.ok(refDropdown.includes('重采样'));
 });
 
 test('sanitizes non-monotonic timestamps and supports native, decimated, and uniformly resampled capture modes', () => {

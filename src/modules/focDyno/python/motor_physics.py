@@ -151,7 +151,84 @@ def calc_phi_deg(vq: float, vd: float, iq: float) -> float:
     return math.degrees(diff)
 
 
-def solve_single_point(v_meas: float, i_bus: float, n_rpm: float, params: MotorParams) -> dict:
+def _polynomial_roots(coefficients, lo, hi):
+    if len(coefficients) == 2:
+        root = -coefficients[0] / coefficients[1]
+        return [root] if lo <= root <= hi else []
+
+    def evaluate(x, absolute=False):
+        value = 0.0
+        for coefficient in reversed(coefficients):
+            value = value * (abs(x) if absolute else x) + (abs(coefficient) if absolute else coefficient)
+        return value
+
+    def is_root(x, value):
+        return abs(value) <= 2e-14 * evaluate(x, absolute=True)
+
+    derivative = [c * i for i, c in enumerate(coefficients) if i]
+    stations = [lo] + _polynomial_roots(derivative, lo, hi) + [hi]
+    roots = []
+
+    def add(root):
+        if not any(abs(root - old) <= 1e-10 * max(abs(root), abs(old)) for old in roots):
+            roots.append(root)
+
+    for i, left in enumerate(stations):
+        f_left = evaluate(left)
+        if is_root(left, f_left):
+            add(left)
+        if i + 1 == len(stations):
+            continue
+        right = stations[i + 1]
+        f_right = evaluate(right)
+        if is_root(left, f_left) or is_root(right, f_right) or (f_left > 0) == (f_right > 0):
+            continue
+        for _ in range(128):
+            mid = (left + right) / 2
+            if mid == left or mid == right:
+                break
+            f_mid = evaluate(mid)
+            if f_mid == 0:
+                left = right = mid
+                break
+            if (f_mid > 0) == (f_left > 0):
+                left, f_left = mid, f_mid
+            else:
+                right = mid
+        add((left + right) / 2)
+    return roots
+
+
+def _current_candidates(eq0, rs, beta, target_w):
+    power = (2 / 3) * target_w
+    if abs(eq0) < 1e-12:
+        if power < 0:
+            return []
+        magnitude = math.sqrt(power / rs)
+        return [magnitude, -magnitude] if power > 0 else [0.0]
+    sign_eq = math.copysign(1.0, eq0)
+    if beta == 0:
+        delta = eq0 * eq0 + 4 * rs * power
+        if delta < 0:
+            return []
+        near = sign_eq * 2 * power / (math.sqrt(delta) + abs(eq0))
+        return [near, -eq0 / rs - near] if delta > 0 else [near]
+    scale = (abs(eq0) + math.hypot(eq0, 2 * math.sqrt(rs * abs(power)))) / (2 * rs)
+    b = beta * scale * scale
+    r = rs * scale * scale
+    coefficients = [-power, abs(eq0) * scale, r - power * b, 0, r * b]
+    lo, hi = (-1, 0) if power < 0 else (-1, 1)
+    roots = [0.0, *_polynomial_roots(coefficients[1:], -1, 0)] if power == 0 else _polynomial_roots(coefficients, lo, hi)
+    currents = [root * scale * sign_eq for root in roots]
+    return sorted(
+        [iq for iq in currents if abs(eq0 * calc_ksat(iq, beta) * iq + rs * iq * iq - power) <= 1e-7 * (1 + abs(power))],
+        key=abs,
+    )
+
+
+def solve_single_point(
+    v_meas: float, i_bus: float, n_rpm: float, params: MotorParams, confirmed_iq_a: float | None = None,
+) -> dict:
     validate_motor_params(params)
     if not math.isfinite(v_meas) or not math.isfinite(n_rpm) or math.isinf(i_bus):
         raise ValueError("v_meas and n_rpm must be finite; i_bus may be NaN only for invalid samples")
@@ -191,6 +268,9 @@ def solve_single_point(v_meas: float, i_bus: float, n_rpm: float, params: MotorP
     delta = float("nan") if invalid_bus else (eq0 * eq0 + (8.0 / 3.0) * rs * p_elec)
 
     iq = float("nan")
+    iq_candidates = []
+    iq_branch_confirmed = False
+    needs_iq_confirmation = False
     iph_rms = float("nan")
     k_sat = 1.0
     kt = 1.5 * params.ke_prime
@@ -208,9 +288,29 @@ def solve_single_point(v_meas: float, i_bus: float, n_rpm: float, params: MotorP
     phi_deg = float("nan")
     phi_cmd_deg = float("nan")
 
+    if mode != "invalid_bus":
+        power_roots = _current_candidates(eq0, rs, params.beta_sat, p_elec)
+        phase_limit_v = v_bus_cap / math.sqrt(3.0)
+        feasible = []
+        for candidate in power_roots:
+            vd_c = -omega_e * lq * candidate
+            vq_c = eq0 * calc_ksat(candidate, params.beta_sat) + rs * candidate
+            vq_cmd_c = calc_vq_cmd(vq_c, candidate, v_bus_cap, params)
+            if max(math.hypot(vd_c, vq_c), math.hypot(vd_c, vq_cmd_c)) <= phase_limit_v:
+                feasible.append(candidate)
+        iq_candidates = feasible or power_roots
+        if iq_candidates:
+            preview = power_roots[0]
+            needs_iq_confirmation = len(iq_candidates) > 1 or (bool(feasible) and preview not in feasible)
+            iq = next((candidate for candidate in iq_candidates if confirmed_iq_a is not None
+                       and abs(candidate - confirmed_iq_a) <= 1e-8 * (1 + abs(candidate))), None)
+            iq_branch_confirmed = iq is not None
+            if iq is None:
+                iq = preview
+
     if mode == "invalid_bus":
         pass
-    elif mode == "zero_drift":
+    elif mode == "zero_drift" and iq == 0:
         iq = 0.0
         iph_rms = 0.0
         p_cu = 0.0
@@ -231,59 +331,12 @@ def solve_single_point(v_meas: float, i_bus: float, n_rpm: float, params: MotorP
         m_norm_cmd = m_norm_motor
         phi_deg = 0.0
         phi_cmd_deg = 0.0
-    elif delta < 0:
-        mode = "regen_limit"
     else:
-        if abs(eq0) < 1e-12:
-            iq = math.sqrt((2.0 * p_elec) / (3.0 * rs)) if p_elec >= 0 else -math.sqrt((-2.0 * p_elec) / (3.0 * rs))
-            eq = 0.0
+        if not iq_candidates:
+            mode = "regen_limit"
         else:
-            sign_eq = 1.0 if eq0 >= 0.0 else -1.0
-            beta = max(0.0, params.beta_sat)
-            # Rationalized root avoids catastrophic cancellation near zero load.
-            iq = sign_eq * (4.0 / 3.0) * p_elec / (math.sqrt(delta) + abs(eq0))
-            if beta > 0.0 and math.isfinite(iq):
-                hit_regen_limit = False
-                for _ in range(30):
-                    iq_sq = iq * iq
-                    denom = 1.0 + beta * iq_sq
-                    ks = 1.0 / denom
-                    eq_cur = eq0 * ks
-                    residual = 1.5 * (eq_cur * iq + rs * iq_sq) - p_elec
-                    if abs(residual) <= 1e-11 * (1.0 + abs(p_elec)):
-                        eq = eq_cur
-                        delta = max(0.0, eq_cur * eq_cur + (8.0 / 3.0) * rs * p_elec)
-                        break
-                    d_eq_term = eq0 * ((1.0 - beta * iq_sq) / (denom * denom))
-                    df = 1.5 * (d_eq_term + 2.0 * rs * iq)
-                    d_iter = eq_cur * eq_cur + (8.0 / 3.0) * rs * p_elec
-                    next_iq = float("nan")
-                    if abs(df) > 1e-9 and math.isfinite(df):
-                        cand = iq - residual / df
-                        cand_sq = cand * cand
-                        cand_res = 1.5 * ((eq0 / (1.0 + beta * cand_sq)) * cand + rs * cand_sq) - p_elec
-                        if math.isfinite(cand_res) and abs(cand_res) < abs(residual):
-                            next_iq = cand
-                    if not math.isfinite(next_iq):
-                        if d_iter < 0.0:
-                            delta = d_iter
-                            hit_regen_limit = True
-                            break
-                        stable_denom = math.sqrt(d_iter) + abs(eq_cur)
-                        fp = sign_eq * (4.0 / 3.0) * p_elec / stable_denom if stable_denom > 0.0 else 0.0
-                        next_iq = 0.5 * iq + 0.5 * fp
-                    iq = next_iq
-                ks_final = calc_ksat(iq, beta)
-                eq = eq0 * ks_final
-                d_final = eq * eq + (8.0 / 3.0) * rs * p_elec
-                final_res = 1.5 * (eq * iq + rs * iq * iq) - p_elec
-                if hit_regen_limit or d_final < -1e-9 or (not math.isfinite(iq)) or abs(final_res) > 1e-3 * (1.0 + abs(p_elec)):
-                    mode = "regen_limit"
-                    iq = float("nan")
-                    if d_final < delta:
-                        delta = d_final
-                else:
-                    delta = max(0.0, d_final)
+            eq = eq0 * calc_ksat(iq, params.beta_sat)
+            delta = max(0.0, eq * eq + (8.0 / 3.0) * rs * p_elec)
 
         if mode != "regen_limit" and math.isfinite(iq):
             iph_rms = abs(iq) / math.sqrt(2.0)
@@ -318,11 +371,7 @@ def solve_single_point(v_meas: float, i_bus: float, n_rpm: float, params: MotorP
             phi_deg = calc_phi_deg(vq_motor, vd, iq)
             phi_cmd_deg = calc_phi_deg(vq_cmd, vd, iq)
 
-    iq_sign_ambiguous = (
-        mode not in ("invalid_bus", "regen_limit", "zero_drift")
-        and math.isfinite(iq)
-        and ((mode == "regen" and p_elec < -1e-12 and delta > 1e-12) or (abs(eq0) < 1e-12 and abs(iq) > 1e-9))
-    )
+    iq_sign_ambiguous = needs_iq_confirmation
 
     return {
         "v_meas": v_meas,
@@ -341,6 +390,8 @@ def solve_single_point(v_meas: float, i_bus: float, n_rpm: float, params: MotorP
         "eta_est": eta_est,
         "delta": delta,
         "iq": iq,
+        "iq_candidates": iq_candidates,
+        "iq_branch_confirmed": iq_branch_confirmed,
         "iph_rms": iph_rms,
         "t_est": t_est,
         "vq_motor": vq_motor,

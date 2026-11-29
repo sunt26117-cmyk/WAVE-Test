@@ -410,7 +410,14 @@ export interface ResolvedSpatialNetwork {
  * treated as constant while electrical angle is integrated over one full cycle.
  * For a locked-rotor point, currents are evaluated at one fixed electrical angle.
  */
+export interface FocDynoMosReference {
+  rdsOnMohm: number;
+  referenceTempC: number;
+  vsdV: number;
+}
+
 export interface FocSteadyOperatingPoint {
+  dynoMosReference?: FocDynoMosReference;
   iqPeakA: number;
   idPeakA?: number;
   electricalFrequencyHz: number;
@@ -519,6 +526,7 @@ export interface FocVoltageEnvelopeOptions extends FocSteadyStateOptions {
 }
 
 export interface FocMissionStage {
+  dynoMosReference?: FocDynoMosReference;
   id?: string;
   label: string;
   mode: 'rotating' | 'locked_rotor';
@@ -532,6 +540,9 @@ export interface FocMissionStage {
   pfAngleDeg?: number;
   fswHz?: number;
   tAmbC?: number;
+  mechanicalSpeedRpm?: number;
+  modulation?: FocModulationMode;
+  tDeadNs?: number;
 }
 
 export interface FocMissionProfileOptions {

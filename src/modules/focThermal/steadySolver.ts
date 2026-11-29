@@ -24,6 +24,8 @@ import {
   computePhaseMosLosses,
   getFocMosRdsFactorAtTj,
   qossCoveredByQr,
+  explainDynoMosMismatch,
+  standaloneEossAllocationNote,
   resolveInitialThermalProbeTjC,
   validateMosEnergyAccounting,
   validateRdsOnTempCurveForMos,
@@ -52,7 +54,8 @@ export function averageFocSteadyLosses(
   electricalAngleDeg: number,
   mos: FocMosParams,
   ctrl: FocControlParams,
-  tjBySwitch: number[]
+  tjBySwitch: number[],
+  angleSweepDeg?: number
 ): FocSteadyLossAverage {
   const sums = {
     cond25: new Float64Array(6),
@@ -71,7 +74,11 @@ export function averageFocSteadyLosses(
 
   for (let k = 0; k < n; k++) {
     // Midpoint integration avoids double-counting the 0/2π boundary.
-    const theta = modelMode === 'locked_rotor' ? angle0 : (2 * Math.PI * (k + 0.5)) / n;
+    const theta = modelMode === 'locked_rotor'
+      ? angle0
+      : angleSweepDeg === undefined
+        ? (2 * Math.PI * (k + 0.5)) / n
+        : angle0 + ((angleSweepDeg * Math.PI) / 180) * ((k + 0.5) / n);
     // Inverse amplitude-invariant Park/Clarke convention. At Id=0 and
     // theta=90°, this reproduces the existing DynoLab stall vector:
     // Ia=Iq, Ib=Ic=-Iq/2.
@@ -415,6 +422,10 @@ export function simulateFoc6MosSteadyState(options: FocSteadyStateOptions): FocS
 
   const missingLossInputs: string[] = [];
   const assumptionReasons: string[] = [];
+  const dynoMismatch = explainDynoMosMismatch(operatingPoint.dynoMosReference, mos);
+  const eossAllocation = standaloneEossAllocationNote(mos);
+  if (dynoMismatch) assumptionReasons.push(dynoMismatch);
+  if (eossAllocation) assumptionReasons.push(eossAllocation);
   if (!mos.dptLut?.length && mos.eonPlusEoffUj <= 0) missingLossInputs.push('Eon+Eoff/DPT');
   if (!mos.dptLut?.length && !mos.eonIncludesQrr && mos.qrrNc <= 0) missingLossInputs.push('Qrr');
   if (!mos.eossAlreadyIncludedInEsw && !mos.eossCurve && (mos.eossUj ?? 0) <= 0 && !qossCoveredByQr(mos)) missingLossInputs.push('Eoss');

@@ -992,16 +992,16 @@ test('Audit items #4, #5, #8, #9, #11, #13, #15, #16: strict units, single-shunt
   // #13: active-FET Eoss scales as (Vbus/Vref)^2 once per cycle and is suppressed during clamping
   const mosEoss = { ...mosBase, eonPlusEoffUj: 0, qrrNc: 0, eossUj: 10 };
   const lZero48 = computePhaseMosLosses(0.0, 0.5, 48, 25, 25, 'SVPWM', 20000, 0, mosEoss);
-  assert.ok(Math.abs(lZero48.pHighSw - 20000 * 10e-6) < 1e-9);
-  assert.equal(lZero48.pLowSw, 0);
+  assert.ok(Math.abs(lZero48.pHighSw - 10000 * 10e-6) < 1e-9);
+  assert.equal(lZero48.pHighSw, lZero48.pLowSw);
 
   const lPos96 = computePhaseMosLosses(1e-4, 0.5, 96, 25, 25, 'SVPWM', 20000, 0, mosEoss);
   assert.ok(Math.abs(lPos96.pHighSw - 4 * lZero48.pHighSw) < 1e-9);
-  assert.equal(lPos96.pLowSw, 0);
+  assert.equal(lPos96.pLowSw, lPos96.pHighSw);
 
   const lNeg48 = computePhaseMosLosses(-1e-4, 0.5, 48, 25, 25, 'SVPWM', 20000, 0, mosEoss);
-  assert.equal(lNeg48.pHighSw, 0);
-  assert.ok(Math.abs(lNeg48.pLowSw - 20000 * 10e-6) < 1e-9);
+  assert.equal(lNeg48.pHighSw, lZero48.pHighSw);
+  assert.equal(lNeg48.pLowSw, lZero48.pLowSw);
 
   const lClamped = computePhaseMosLosses(10, 1.0, 48, 25, 25, 'DPWM1', 20000, 0, mosEoss);
   assert.equal(lClamped.pHighSw, 0);

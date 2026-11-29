@@ -64,7 +64,6 @@ import { captureImportModal, type CaptureImportInputItem } from './modules/captu
 import {
   buildCompareEntryFingerprint,
   buildCompareEntryLabel,
-  buildExternalRefDropdownLabel,
   getFileExtensionLower,
   isSupportedCompareFileName,
   type CompareImportConfigMeta,
@@ -98,8 +97,8 @@ interface CompareQueueEntry {
   };
 }
 
-let externalCompareRefs: Array<{ id: string; label: string; channel: WaveformChannel; fingerprint?: string }> = [];
 let compareQueue: CompareQueueEntry[] = [];
+let compareQueueTabId: string | null = null;
 const appliedCompareGroupQueues = new Map<string, CompareQueueEntry[]>();
 let selectedCompareThemeId: string = 'emerald';
 let compareGroupCounter: number = 1;
@@ -359,8 +358,11 @@ window.addEventListener('DOMContentLoaded', () => {
     const id = (ev as CustomEvent<{ id?: string }>).detail?.id;
     if (id === 'measureModal') {
       syncMeasureModalIfOpen(app.getActiveTab(), true);
+    } else if (id === 'compareModal') {
+      syncOpenComparePanel();
     }
   });
+  window.addEventListener('wvp-scope-tabs-change', syncOpenComparePanel);
 
   syncLtspiceWatchUI();
 });
@@ -1339,14 +1341,10 @@ function bindModals() {
     if (!tab || !shiftSlider) return;
     const ids = getCheckedShiftIds(tab);
     if (ids.length === 0) return;
-    const curPct = parseFloat(shiftSlider.value) || 0;
-    const nextPct = Math.max(-100, Math.min(100, Math.round((curPct + deltaPct) * 10) / 10));
-    shiftSlider.value = nextPct.toFixed(1);
-    const primaryCh = tab.channels[tab.activeChannelId || tab.drawOrder[0]];
-    const tView = primaryCh ? getTimeBoundsForView(tab, primaryCh).tSpan : 0;
-    const shiftSec = (nextPct / 100) * tView;
-    app.setChannelsTimeShift(ids, shiftSec, true);
-    syncEditTimeShiftUI(tab, false);
+    const tView = getTimeBoundsForView(tab).tSpan;
+    const deltaSec = (deltaPct / 100) * tView;
+    app.setChannelsTimeShift(ids, (ch) => (ch.timeShiftSec || 0) + deltaSec, true);
+    syncEditTimeShiftUI(tab, true);
   };
   document.getElementById('editTimeShiftDecBtn')?.addEventListener('click', (ev) => {
     nudgeEditTimeShift((ev as MouseEvent).shiftKey ? -1.0 : -0.1);
@@ -1441,10 +1439,6 @@ function bindModals() {
   document.getElementById('phaseRecomputeBtn')?.addEventListener('click', refreshPhase);
 
   // Cross-File / Cross-Channel Multi-Waveform Compare Group Modal
-  const closeCompareModal = () => {
-    editingCompareGroupId = null;
-    document.getElementById('compareModal')!.style.display = 'none';
-  };
   document.getElementById('compareCloseTopBtn')?.addEventListener('click', closeCompareModal);
   document.getElementById('cmpCloseBtn')?.addEventListener('click', closeCompareModal);
 
@@ -1479,7 +1473,6 @@ function bindModals() {
   };
 
   interface EnqueueCompareSourceItem {
-    sourceTag: 'File' | 'Excel' | 'Capture';
     fileName: string;
     fileFingerprint: string;
     channels: WaveformChannel[];
@@ -1491,7 +1484,6 @@ function bindModals() {
     const tgt = activeTab ? getCompareTargetChannel(activeTab) : fallbackTarget;
     let addedCount = 0;
     let skippedExactDup = 0;
-    let firstAddedKey = '';
 
     for (const item of items) {
       const totalCh = item.channels.length;
@@ -1513,20 +1505,6 @@ function bindModals() {
           item.meta,
           compareQueue.map((q) => q.label)
         );
-        const dropdownLabel = buildExternalRefDropdownLabel(
-          item.sourceTag,
-          item.fileName,
-          ch.name,
-          ch.unit || 'V',
-          item.meta
-        );
-
-        externalCompareRefs.unshift({
-          id: refId,
-          label: dropdownLabel,
-          channel: ch,
-          fingerprint: entryFp,
-        });
         const entry: CompareQueueEntry = {
           id: refId,
           sourceKey: refKey,
@@ -1540,13 +1518,12 @@ function bindModals() {
           suppressAutoTimeScale: Boolean(item.meta.explicitTimeConfig),
         });
         compareQueue.push(entry);
-        if (!firstAddedKey) firstAddedKey = refKey;
         addedCount++;
       });
     }
 
     if (activeTab && addedCount > 0) {
-      populateCompareDropdowns(activeTab, firstAddedKey || undefined);
+      populateCompareDropdowns(activeTab);
       recomputeComparePanel(activeTab);
       const queueWrap = document.getElementById('cmpQueueTableWrap');
       if (queueWrap) queueWrap.scrollTop = queueWrap.scrollHeight;
@@ -1618,7 +1595,6 @@ function bindModals() {
           colors: app.getRawColors(),
           onConfirm: (res) => {
             const batch: EnqueueCompareSourceItem[] = res.items.map((item) => ({
-              sourceTag: 'Excel',
               fileName: item.fileName,
               fileFingerprint: item.fingerprint,
               channels: item.drawOrder.map((cid) => item.channels[cid]).filter(Boolean),
@@ -1645,7 +1621,6 @@ function bindModals() {
         app.openCsvImportModalForCompare(csvQueueItems, {
           onConfirm: (res) => {
             const batch: EnqueueCompareSourceItem[] = res.items.map((item) => ({
-              sourceTag: 'File',
               fileName: item.fileName,
               fileFingerprint: item.fingerprint,
               channels: item.channels,
@@ -1672,7 +1647,6 @@ function bindModals() {
           colors: app.getRawColors(),
           onConfirm: (res) => {
             const batch: EnqueueCompareSourceItem[] = res.items.map((item) => ({
-              sourceTag: 'Capture',
               fileName: item.fileName,
               fileFingerprint: item.fingerprint,
               channels: item.channels,
@@ -1750,7 +1724,6 @@ function bindModals() {
       channel: resolved.channel,
       timeShiftSec: 0,
       timeScale: 1,
-      fingerprint: resolved.fingerprint,
     };
     applyAutoAlignToEntry(targetCh, entry, false);
     compareQueue.push(entry);
@@ -1764,6 +1737,9 @@ function bindModals() {
   document.getElementById('cmpTargetSelect')?.addEventListener('change', () => {
     const tab = app.getActiveTab();
     if (!tab) return;
+    populateCompareDropdowns(tab);
+    const selectedTarget = (document.getElementById('cmpTargetSelect') as HTMLSelectElement)?.value;
+    compareQueue = compareQueue.filter((entry) => entry.sourceKey !== `tab:${tab.id}::${selectedTarget}`);
     const autoChk = (document.getElementById('cmpAutoFitOnAddChk') as HTMLInputElement)?.checked ?? true;
     const newTarget = getCompareTargetChannel(tab);
     if (autoChk && newTarget) {
@@ -1804,8 +1780,7 @@ function bindModals() {
         channel: resolved.channel,
         timeShiftSec: 0,
         timeScale: 1,
-        fingerprint: resolved.fingerprint,
-      };
+        };
       applyAutoAlignToEntry(targetCh, entry, false);
       compareQueue.push(entry);
       return true;
@@ -1936,6 +1911,7 @@ function bindModals() {
       diffV: entry.computed!.diffV,
       fullRefT: entry.computed!.fullRefT,
       fullRefV: entry.computed!.fullRefV,
+      sourceMetadata: entry.channel.metadata,
     }));
 
     const hasPartialDisjoint = opts.overlayRefs && validEntries.some((e) => !e.computed?.valid);
@@ -2923,25 +2899,20 @@ function syncEditTimeShiftUI(tab: TabState, updateSliderValue: boolean = true) {
   const primaryCh = tab.channels[tab.activeChannelId || tab.drawOrder[0]];
   const tView = primaryCh ? getTimeBoundsForView(tab, primaryCh).tSpan : 0;
 
-  let refShiftSec = 0;
   const checkedFirst = document.querySelector('#editShiftChannelsList .edit-shift-ch-chk:checked') as HTMLInputElement | null;
-  if (checkedFirst && tab.channels[checkedFirst.value]) {
-    refShiftSec = tab.channels[checkedFirst.value].timeShiftSec || 0;
-  }
+  const editChannel = document.getElementById('editModalChannelSelect') as HTMLSelectElement | null;
+  const shiftId = checkedFirst?.value || editChannel?.value || tab.activeChannelId || tab.drawOrder[0];
+  const refShiftSec = tab.channels[shiftId]?.timeShiftSec || 0;
 
   const slider = document.getElementById('editTimeShiftSlider') as HTMLInputElement | null;
-  let pct = tView > 1e-18 ? (refShiftSec / tView) * 100 : 0;
-  pct = Math.max(-100, Math.min(100, pct));
+  const pct = tView > 1e-18 ? (refShiftSec / tView) * 100 : 0;
   if (updateSliderValue && slider) {
-    slider.value = pct.toFixed(1);
-  } else if (slider) {
-    pct = parseFloat(slider.value) || 0;
+    slider.value = Math.max(-100, Math.min(100, pct)).toFixed(1);
   }
 
   const readout = document.getElementById('editTimeShiftReadout');
   if (readout) {
-    const effectiveShift = updateSliderValue ? refShiftSec : (pct / 100) * tView;
-    readout.innerText = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% · ${formatEng(effectiveShift, 's', 2)} (T_view = ${formatEng(tView, 's', 2)})`;
+    readout.innerText = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% · ${formatEng(refShiftSec, 's', 2)} (T_view = ${formatEng(tView, 's', 2)})`;
   }
 }
 
@@ -3321,26 +3292,14 @@ function openShortcutsModal() {
   if (modal) modal.style.display = 'flex';
 }
 
-function resolveRefSourceByKey(refVal: string): { label: string; channel: WaveformChannel; fingerprint?: string } | null {
-  if (refVal.startsWith('ext:')) {
-    const extId = refVal.slice(4);
-    const hit = externalCompareRefs.find((r) => r.id === extId);
-    if (hit) return { label: hit.channel.name, channel: hit.channel, fingerprint: hit.fingerprint };
-  } else if (refVal.startsWith('tab:')) {
-    const rest = refVal.slice(4);
-    const sep = rest.indexOf('::');
-    if (sep > 0) {
-      const tId = rest.slice(0, sep);
-      const cId = rest.slice(sep + 2);
-      const all = app.getAllTabChannelOptions();
-      const hit = all.find((o) => o.tabId === tId && o.channelId === cId);
-      if (hit) {
-        const lbl = hit.isCurrentTab ? hit.channelName : `${hit.tabName.replace(/\.[^.]+$/, '')}:${hit.channelName}`;
-        return { label: lbl, channel: hit.channel };
-      }
-    }
-  }
-  return null;
+function resolveRefSourceByKey(refVal: string): { label: string; channel: WaveformChannel } | null {
+  if (!refVal.startsWith('tab:')) return null;
+  const source = app.getAllTabChannelOptions().find((option) => `tab:${option.tabId}::${option.channelId}` === refVal);
+  if (!source) return null;
+  const label = source.isCurrentTab
+    ? source.channelName
+    : `${source.tabName.replace(/\.[^.]+$/, '')}:${source.channelName}`;
+  return { label, channel: source.channel };
 }
 
 function renderCompareGroupSwatches() {
@@ -3369,60 +3328,40 @@ function renderCompareGroupSwatches() {
   });
 }
 
-function populateCompareDropdowns(tab: TabState, preferredRefKey?: string): string {
+function populateCompareDropdowns(tab: TabState): void {
   const tgtSel = document.getElementById('cmpTargetSelect') as HTMLSelectElement | null;
   const refSel = document.getElementById('cmpRefSelect') as HTMLSelectElement | null;
-  if (!tgtSel || !refSel) return '';
+  if (!tgtSel || !refSel) return;
 
   const prevTgt = tgtSel.value;
-  tgtSel.innerHTML = '';
-  tab.drawOrder.forEach((id) => {
+  const targetIds = tab.drawOrder.filter((id) => {
     const ch = tab.channels[id];
-    if (!ch || ch.compareRole === 'ref') return;
-    const opt = document.createElement('option');
-    opt.value = id;
-    opt.text = `${ch.name} (${ch.unit || 'V'})`;
-    tgtSel.appendChild(opt);
+    return ch && (!editingCompareGroupId || ch.compareGroupId !== editingCompareGroupId || ch.compareRole === 'target');
   });
-  tgtSel.value =
-    prevTgt && tab.channels[prevTgt] && tab.channels[prevTgt].compareRole !== 'ref'
-      ? prevTgt
-      : tab.activeChannelId && tab.channels[tab.activeChannelId]?.compareRole !== 'ref'
-      ? tab.activeChannelId
-      : tab.drawOrder.find((id) => tab.channels[id]?.compareRole !== 'ref') || '';
-
-  const prevRef = preferredRefKey || refSel.value;
-  refSel.innerHTML = '';
-
-  externalCompareRefs.forEach((ext) => {
-    const opt = document.createElement('option');
-    opt.value = `ext:${ext.id}`;
-    opt.text = ext.label;
-    refSel.appendChild(opt);
-  });
-
-  const allOpts = app.getAllTabChannelOptions();
-  let defaultOtherKey = '';
-  allOpts.forEach((o) => {
-    if (o.channel.compareRole === 'ref') return;
-    const key = `tab:${o.tabId}::${o.channelId}`;
-    const opt = document.createElement('option');
-    opt.value = key;
-    opt.text = o.isCurrentTab
-      ? `[Current] ${o.channelName} (${o.unit})`
-      : `[${o.tabName}] ${o.channelName} (${o.unit})`;
-    refSel.appendChild(opt);
-    if (!defaultOtherKey && (o.tabId !== tab.id || o.channelId !== tgtSel.value)) {
-      defaultOtherKey = key;
-    }
-  });
-
-  if (prevRef && Array.from(refSel.options).some((o) => o.value === prevRef)) {
-    refSel.value = prevRef;
-  } else if (defaultOtherKey) {
-    refSel.value = defaultOtherKey;
+  tgtSel.replaceChildren();
+  for (const id of targetIds) {
+    const ch = tab.channels[id];
+    tgtSel.add(new Option(`${ch.name} (${ch.unit || 'V'})`, id));
   }
-  return refSel.value || '';
+  tgtSel.value = targetIds.includes(prevTgt)
+    ? prevTgt
+    : tab.activeChannelId && targetIds.includes(tab.activeChannelId)
+      ? tab.activeChannelId
+      : targetIds[0] ?? '';
+
+  const prevRef = refSel.value;
+  refSel.replaceChildren();
+  for (const option of app.getAllTabChannelOptions()) {
+    if (option.tabId === tab.id && option.channelId === tgtSel.value) continue;
+    if (editingCompareGroupId && option.tabId === tab.id && option.channel.compareGroupId === editingCompareGroupId) continue;
+    const opt = document.createElement('option');
+    opt.value = `tab:${option.tabId}::${option.channelId}`;
+    opt.text = `[${option.isCurrentTab ? '当前' : option.tabName}] ${option.channelName} (${option.unit})`;
+    refSel.appendChild(opt);
+  }
+  if (!refSel.options.length) refSel.add(new Option('暂无其他已打开通道', ''));
+  else if (Array.from(refSel.options).some((option) => option.value === prevRef)) refSel.value = prevRef;
+
 }
 
 function renderComparePreviewCanvas(
@@ -3899,11 +3838,47 @@ function recomputeComparePanel(tab: TabState) {
   renderComparePreviewCanvas(targetCh, paletteMode, theme.id, colorOffset);
 }
 
+function closeCompareModal(): void {
+  if (editingCompareGroupId) compareQueue = [];
+  editingCompareGroupId = null;
+  document.getElementById('compareModal')!.style.display = 'none';
+}
+
+function pruneCompareQueue(): void {
+  if (editingCompareGroupId) return;
+  compareQueue = compareQueue.filter((entry) =>
+    !entry.sourceKey.startsWith('tab:') || resolveRefSourceByKey(entry.sourceKey),
+  );
+}
+
+function syncOpenComparePanel(): void {
+  const tab = app.getActiveTab();
+  if (!tab) {
+    compareQueue = [];
+    compareQueueTabId = null;
+    if (isToolPanelVisible('compareModal')) closeCompareModal();
+    return;
+  }
+  if (!isToolPanelVisible('compareModal')) return;
+  if (compareQueueTabId !== tab.id) {
+    openCompareModal(tab);
+    return;
+  }
+  populateCompareDropdowns(tab);
+  pruneCompareQueue();
+  recomputeComparePanel(tab);
+}
+
 function openCompareModal(tab: TabState, editGroupId?: string) {
   const modal = document.getElementById('compareModal');
   if (!modal) return;
 
+  if (compareQueueTabId !== tab.id || editingCompareGroupId !== (editGroupId || null)) {
+    compareQueue = [];
+  }
+  compareQueueTabId = tab.id;
   editingCompareGroupId = editGroupId || null;
+  pruneCompareQueue();
 
   const grpInp = document.getElementById('cmpGroupNameInput') as HTMLInputElement | null;
   if (editGroupId) {
@@ -3954,7 +3929,7 @@ function openCompareModal(tab: TabState, editGroupId?: string) {
   }
 
   renderCompareGroupSwatches();
-  const defKey = populateCompareDropdowns(tab);
+  populateCompareDropdowns(tab);
   if (editGroupId) {
     const targetId = (document.getElementById('cmpTargetSelect') as HTMLSelectElement | null)?.value;
     const existingBand = tab.goldenBand;
@@ -3969,31 +3944,7 @@ function openCompareModal(tab: TabState, editGroupId?: string) {
       if (enableGoldenEl) enableGoldenEl.checked = true;
     }
   }
-  if (compareQueue.length === 0 && defKey && !editGroupId) {
-    const resolved = resolveRefSourceByKey(defKey);
-    if (resolved) {
-      const tgtSel = document.getElementById('cmpTargetSelect') as HTMLSelectElement | null;
-      const targetCh = (tgtSel?.value && tab.channels[tgtSel.value]) || tab.channels[tab.drawOrder[0]] || null;
-      const entry: CompareQueueEntry = {
-        id: `q_init_${Date.now()}`,
-        sourceKey: defKey,
-        label: resolved.label,
-        channel: resolved.channel,
-        timeShiftSec: 0,
-        timeScale: 1,
-        fingerprint: resolved.fingerprint,
-      };
-      if (targetCh) {
-        const rec = detectRecommendedTimeScale(targetCh, entry.channel);
-        if (rec.isLargeMismatch) {
-          entry.timeScale = rec.timeScale;
-          entry.autoScaledFrom = rec.ratio;
-        }
-        entry.timeShiftSec = computeAutoTimeAlignShift(targetCh, entry.channel, 'start', entry.timeScale);
-      }
-      compareQueue.push(entry);
-    }
-  }
+  modal.classList.remove('hidden');
   modal.style.display = 'flex';
   requestAnimationFrame(() => recomputeComparePanel(tab));
 }
@@ -4018,6 +3969,7 @@ function setBldcTab(tabKey: 'balance' | 'hall' | 'pwm' | 'ripple') {
       panel.classList.toggle('hidden', !active);
     }
   });
+  document.getElementById('bldcModalBody')?.scrollTo(0, 0);
 }
 
 function getBldcGateBounds(tab: TabState, baseCh: WaveformChannel): { tStart?: number; tEnd?: number } {

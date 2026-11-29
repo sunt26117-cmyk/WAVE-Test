@@ -99,22 +99,6 @@ export function buildCompareEntryLabel(
   return `${candidate} #${suffix}`;
 }
 
-export function buildExternalRefDropdownLabel(
-  sourceTag: 'File' | 'Excel' | 'Capture',
-  fileName: string,
-  channelName: string,
-  unit: string,
-  meta: CompareImportConfigMeta = {}
-): string {
-  const sheetPart = meta.sheetName ? ` / ${meta.sheetName}` : '';
-  const ratePart =
-    typeof meta.sampleRateOverrideHz === 'number' && isFinite(meta.sampleRateOverrideHz) && meta.sampleRateOverrideHz > 0
-      ? ` @${formatEng(meta.sampleRateOverrideHz, 'Sa/s', 2)}`
-      : '';
-  const resamplePart = meta.resample ? ' · 重采样' : '';
-  return `[${sourceTag}: ${fileName}${sheetPart}] ${channelName} (${unit || 'V'})${ratePart}${resamplePart}`;
-}
-
 /**
  * Applies optional sample-rate override (non-interpolating timestamp decimation when resample=false,
  * or uniform linear resampling when resample=true) on top of a monotonic-sanitized capture channel.

@@ -629,8 +629,9 @@ test('6-MOS synthesis rejects over-modulation & preserves valid handoff + time-a
   assert.ok(overSynth.error !== null && overSynth.error.includes('超调'));
   assert.equal(overSynth.samples.length, 0);
 
+  const referenceIq = solveSinglePoint(13.5, 1.06, 1000, DEMO_MOTOR_PARAMS).iqA;
   const synth = synthesizeSixMosWaveform(
-    { vMeasV: 13.5, iBusA: 1.06, nRpm: 1000, tAmbC: 25, fsHz: 20000, durationS: 0.1 },
+    { vMeasV: 13.5, iBusA: 1.06, nRpm: 1000, tAmbC: 25, fsHz: 20000, durationS: 0.1, confirmedIqA: referenceIq },
     DEMO_MOTOR_PARAMS
   );
   assert.equal(synth.error, null);
@@ -640,7 +641,7 @@ test('6-MOS synthesis rejects over-modulation & preserves valid handoff + time-a
 
   // Optional Duty_A/B/C synthesis & thermal handoff wiring
   const synthWithDuty = synthesizeSixMosWaveform(
-    { vMeasV: 13.5, iBusA: 1.06, nRpm: 1000, tAmbC: 25, fsHz: 20000, durationS: 0.05, modulation: 'DPWM1', includeDuty: true },
+    { vMeasV: 13.5, iBusA: 1.06, nRpm: 1000, tAmbC: 25, fsHz: 20000, durationS: 0.05, modulation: 'DPWM1', includeDuty: true, confirmedIqA: referenceIq },
     DEMO_MOTOR_PARAMS
   );
   assert.equal(synthWithDuty.error, null);
@@ -671,7 +672,11 @@ test('6-MOS synthesis rejects over-modulation & preserves valid handoff + time-a
   );
   assert.equal(stallSynth.summary.isStall, true);
   assert.ok(Math.abs(stallSynth.samples[10].iaA + 2 * stallSynth.samples[10].ibA) < 1e-6);
-  const stallHandoff = buildThermalHandoffFromSixMos(stallSynth, DEMO_MOTOR_PARAMS, 0, 25)!;
+  const confirmedStall = synthesizeSixMosWaveform({
+    vMeasV: 13.5, iBusA: 0.65, nRpm: 0, tAmbC: 25, fsHz: 10000, durationS: 0.05,
+    confirmedIqA: stallSynth.pointResult.iqA,
+  }, DEMO_MOTOR_PARAMS);
+  const stallHandoff = buildThermalHandoffFromSixMos(confirmedStall, DEMO_MOTOR_PARAMS, 0, 25)!;
   assert.equal(stallHandoff.steadyOperatingPoint.mode, 'locked_rotor');
   assert.equal(stallHandoff.steadyOperatingPoint.electricalFrequencyHz, 0);
   assert.equal(stallHandoff.steadyOperatingPoint.electricalAngleDeg, 90);
@@ -795,6 +800,7 @@ test('Round-3: 4-quadrant regen iq < 0 Duty matches sensorless reconstruction & 
       tAmbC: 25,
       fsHz: 100000,
       durationS: 5.0,
+      confirmedIqA: solveSinglePoint(13.5, 1.06, 1000, DEMO_MOTOR_PARAMS).iqA,
       modulation: 'SVPWM',
       includeDuty: true,
     },
@@ -812,9 +818,9 @@ test('Round-3: 4-quadrant regen iq < 0 Duty matches sensorless reconstruction & 
 });
 
 test('Audit items #2, #12, #20, #21: iqSignAmbiguous, trapezoidal filter, Dyno kW/mW power scaling & calibration status gates', () => {
-  // #2: iqSignAmbiguous in regen braking & n=0 symmetric stall vs false in normal motoring
+  // #2: scalar DC power may admit several feasible roots in any direction
   const motClear = solveSinglePoint(13.5, 2.5, 1000, DEMO_MOTOR_PARAMS);
-  assert.equal(motClear.alerts.iqSignAmbiguous, false);
+  assert.equal(motClear.alerts.iqSignAmbiguous, true);
 
   const regenAmb = solveSinglePoint(13.5, -0.8, 1200, DEMO_MOTOR_PARAMS);
   assert.equal(regenAmb.mode, 'regen');
@@ -983,10 +989,14 @@ test('FOC DynoLab audit: out-of-range eta quarantine, holdout CV, openLoopModDep
   assert.ok(audit.warnings.some((w) => w.includes('时间轴不完全一致')));
 
   // 4. buildThermalHandoffFromSixMos converts hot Rds(100°C) back to Rds25 accurately
-  const handoffHot = buildThermalHandoffFromSixMos(synth, DEMO_MOTOR_PARAMS, 1000, 25, { rdsRefTempC: 100 })!;
+  const confirmedSynth = synthesizeSixMosWaveform({
+    vMeasV: synth.pointResult.vMeasV, iBusA: synth.pointResult.iBusA, nRpm: synth.pointResult.nRpm,
+    tAmbC: 25, fsHz: 20_000, durationS: 0.05, confirmedIqA: synth.pointResult.iqA,
+  }, DEMO_MOTOR_PARAMS);
+  const handoffHot = buildThermalHandoffFromSixMos(confirmedSynth, DEMO_MOTOR_PARAMS, 1000, 25, { rdsRefTempC: 100 })!;
   const expectedRds25 = DEMO_MOTOR_PARAMS.rdsOnMOhm / (1 + 0.0045 * (100 - 25));
   assert.ok(Math.abs(handoffHot.rdsOnMOhm - expectedRds25) < 0.02);
-  assert.ok(handoffHot.handoffNote?.includes('折算为 Rds25'));
+  assert.ok(handoffHot.handoffNote?.includes('器件参数沿用热仿真面板'));
 
   // 5. Python bundle parity includes Round-2 dyno calibrator & exporter hardening
   const dynoCalPy = PYTHON_BUNDLE_FILES.find((f) => f.name === 'dyno_calibrator.py')?.content || '';

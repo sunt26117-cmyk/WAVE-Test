@@ -393,7 +393,7 @@ export function evaluateDynamicSoa(
   vdsCh: WaveformChannel,
   idsCh: WaveformChannel,
   curveSet: SoaCurveSet,
-  opts?: { tStart?: number; tEnd?: number; forcedPulseKey?: SoaPulseKey | 'auto' }
+  opts?: { tStart?: number; tEnd?: number; forcedPulseKey?: SoaPulseKey | 'auto'; pulseWidthSec?: number }
 ): DynamicSoaResult {
   const curveError = validateSoaCurveSet(curveSet);
   if (curveError) return buildInvalidSoaResult(`${curveError} SOA 状态：INVALID（禁止放行 PASS）。`);
@@ -441,7 +441,7 @@ export function evaluateDynamicSoa(
   let i0 = 0;
   let i1 = nV - 1;
   while (i0 < nV && vdsCh.t[i0] < overlapStart) i0++;
-  while (i1 > i0 && vdsCh.t[i1] > overlapEnd) i1--;
+  while (i1 >= i0 && vdsCh.t[i1] > overlapEnd) i1--;
 
   const len = Math.max(0, i1 - i0 + 1);
   if (len === 0) {
@@ -515,10 +515,13 @@ export function evaluateDynamicSoa(
   const validCount = validIndices.length;
   const activeThreshI = Math.max(1e-3, maxAbsI * 0.1);
   const pulseWidthForIdx = new Float64Array(validCount);
-  const forcedDur =
+  if (opts?.pulseWidthSec !== undefined && (!Number.isFinite(opts.pulseWidthSec) || opts.pulseWidthSec <= 0)) {
+    return buildInvalidSoaResult('SOA 应力脉宽必须为有限正数。', len, invalidSampleCount);
+  }
+  const forcedDur = opts?.pulseWidthSec ?? (
     opts?.forcedPulseKey && opts.forcedPulseKey !== 'auto'
       ? PULSE_DURATIONS_SEC[opts.forcedPulseKey]
-      : null;
+      : null);
 
   if (forcedDur !== null) {
     pulseWidthForIdx.fill(forcedDur);

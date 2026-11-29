@@ -29,6 +29,8 @@ import {
 import {
   getFocMosRdsFactorAtTj,
   qossCoveredByQr,
+  explainDynoMosMismatch,
+  standaloneEossAllocationNote,
   resolveInitialThermalProbeTjC,
   validateMosEnergyAccounting,
   validateRdsOnTempCurveForMos,
@@ -46,6 +48,8 @@ function assessModelQualification(
 ): { qualification: FocResultQualification; reasons: string[] } {
   const missing: string[] = [];
   const assumptions: string[] = [];
+  const eossAllocation = standaloneEossAllocationNote(mos);
+  if (eossAllocation) assumptions.push(eossAllocation);
   if (!mos.dptLut?.length && mos.eonPlusEoffUj <= 0) missing.push('Eon+Eoff/DPT');
   if (!mos.dptLut?.length && !mos.eonIncludesQrr && mos.qrrNc <= 0) missing.push('Qrr');
   if (!mos.eossAlreadyIncludedInEsw && !mos.eossCurve && (mos.eossUj ?? 0) <= 0 && !qossCoveredByQr(mos)) {
@@ -215,25 +219,28 @@ export function simulateFocMissionProfile(
     throw new Error('任务剖面电周期积分点数必须为 72～2048 的整数。');
   }
   const maxTimelinePoints = Math.max(200, Math.min(5000, Math.round(options.maxTimelinePoints ?? 1600)));
-  const ceiling = getModulationLinearCeiling(baseCtrl.modulation);
 
   interface PreparedStage {
     stage: FocMissionStage;
     ctrl: FocControlParams;
     op: FocSteadyOperatingPoint;
-    angleDeg: number;
+    angleDeg?: number;
     tAmbC: number;
-    baseLoss: ReturnType<typeof averageFocSteadyLosses>;
+    sweepDeg: number;
+    resolveAngle: boolean;
+    baseLoss: ReturnType<typeof averageFocSteadyLosses> | null;
     hasTjAxisLut: boolean;
   }
 
   const extraAssumptions: string[] = [];
   const warnings: string[] = [
-    '任务剖面热循环采用各阶段电周期平均损耗（堵转阶段按固定电角度）耦合 6-MOS 瞬态热网络，不模拟单个 PWM 载波瞬态纹波。',
+    '任务剖面按 PWM 周期平均损耗耦合六管热网络。旋转不足一个电周期的阶段跟踪电角度，较长的旋转阶段使用整电周期平均，堵转使用固定电角度。',
   ];
 
   const prepared: PreparedStage[] = stages.map((st, idx) => {
     const tag = `阶段 ${idx + 1} (${st.label || '未命名'})`;
+    const mismatch = explainDynoMosMismatch(st.dynoMosReference, mos);
+    if (mismatch) extraAssumptions.push(`${tag} ${mismatch}`);
     if (!Number.isFinite(st.durationSec) || st.durationSec <= 0 || st.durationSec > 86400) {
       throw new Error(`${tag} 持续时长必须位于 (0, 86400] 秒。`);
     }
@@ -255,8 +262,17 @@ export function simulateFocMissionProfile(
     if (!Number.isFinite(tAmbC) || tAmbC <= -273.15 || tAmbC > 1000) {
       throw new Error(`${tag} 环境温度超出合法物理范围。`);
     }
+    const modulation = st.modulation ?? baseCtrl.modulation;
+    if (modulation !== 'SVPWM' && modulation !== 'DPWM1' && modulation !== 'SPWM') {
+      throw new Error(`${tag} 不支持调制方式 ${modulation}。`);
+    }
+    const ceiling = getModulationLinearCeiling(modulation);
+    const tDeadNs = st.tDeadNs ?? baseCtrl.tDeadNs;
+    if (!Number.isFinite(tDeadNs) || tDeadNs < 0 || tDeadNs > 1e6) {
+      throw new Error(`${tag} 死区时间必须位于 0～1,000,000 ns。`);
+    }
     if (!Number.isFinite(st.modDepthM) || st.modDepthM < 0 || st.modDepthM > ceiling + 1e-6) {
-      throw new Error(`${tag} 调制度 m=${st.modDepthM} 超出 ${baseCtrl.modulation} 线性上限 ${ceiling.toFixed(4)}；任务剖面拒绝在过调制区继续估算。`);
+      throw new Error(`${tag} 调制度 m=${st.modDepthM} 超出 ${modulation} 线性上限 ${ceiling.toFixed(4)}；任务剖面拒绝在过调制区继续估算。`);
     }
     if (st.mode === 'rotating') {
       if (!Number.isFinite(st.electricalFrequencyHz) || st.electricalFrequencyHz <= 0) {
@@ -273,13 +289,27 @@ export function simulateFocMissionProfile(
         throw new Error(`${tag} 堵转 (locked_rotor) 模式电频率必须为 0 Hz。`);
       }
     }
-    const angleDeg = st.electricalAngleDeg ?? 90;
-    if (!Number.isFinite(angleDeg) || angleDeg < 0 || angleDeg > 360) {
-      throw new Error(`${tag} 堵转电角度必须位于 0°～360°。`);
+    const angleDeg = st.electricalAngleDeg;
+    if (angleDeg !== undefined && (!Number.isFinite(angleDeg) || angleDeg < 0 || angleDeg > 360)) {
+      throw new Error(`${tag} 初始电角度必须位于 0°～360°。`);
+    }
+    const speed = st.mechanicalSpeedRpm;
+    if (speed !== undefined && !Number.isFinite(speed)) throw new Error(`${tag} 转速必须为有限数值。`);
+    const sweepDeg = st.mode === 'rotating'
+      ? 360 * st.electricalFrequencyHz * st.durationSec * (speed !== undefined && speed < 0 ? -1 : 1)
+      : 0;
+    const resolveAngle = st.mode === 'rotating' && Math.abs(sweepDeg) < 360;
+    if (resolveAngle && st.mechanicalSpeedRpm === undefined) {
+      extraAssumptions.push(`${tag} 缺少转向，短阶段按正向旋转估算`);
+    }
+    if (st.durationSec * fswHz < 20) {
+      extraAssumptions.push(`${tag} 少于 20 个 PWM 周期，平均损耗模型仅作估算`);
     }
 
     const ctrl: FocControlParams = {
       ...baseCtrl,
+      modulation,
+      tDeadNs,
       vBusConstV: st.vBusV,
       modDepthM: st.modDepthM,
       pfAngleDeg,
@@ -294,16 +324,16 @@ export function simulateFocMissionProfile(
       electricalAngleDeg: angleDeg,
     };
     const probeTjC = resolveInitialThermalProbeTjC(mos, tAmbC);
-    const baseLoss = averageFocSteadyLosses(
+    const baseLoss = resolveAngle || (st.mode === 'locked_rotor' && angleDeg === undefined) ? null : averageFocSteadyLosses(
       op,
       st.mode,
       integrationSamples,
-      angleDeg,
+      angleDeg ?? 0,
       mos,
       ctrl,
       [probeTjC, probeTjC, probeTjC, probeTjC, probeTjC, probeTjC]
     );
-    if (baseLoss.lutOutOfRangeCount > 0) {
+    if (baseLoss && baseLoss.lutOutOfRangeCount > 0) {
       throw new Error(`${tag} 触发 4D DPT LUT 越界查询（Vbus=${st.vBusV}V, Iq=${st.iqPeakA}A），任务剖面已拒绝外推。`);
     }
     return {
@@ -312,8 +342,10 @@ export function simulateFocMissionProfile(
       op,
       angleDeg,
       tAmbC,
+      sweepDeg,
+      resolveAngle,
       baseLoss,
-      hasTjAxisLut: baseLoss.lutActiveDims.has('Tj'),
+      hasTjAxisLut: baseLoss?.lutActiveDims.has('Tj') ?? false,
     };
   });
 
@@ -352,30 +384,24 @@ export function simulateFocMissionProfile(
     options.initialThermalState
   );
 
-  const evalLossVectorAtTj = (prep: PreparedStage, curTj: number[]): number[] => {
-    if (prep.hasTjAxisLut) {
-      const liveLoss = averageFocSteadyLosses(
-        prep.op,
-        prep.stage.mode,
-        Math.min(180, integrationSamples),
-        prep.angleDeg,
-        mos,
-        prep.ctrl,
-        curTj
-      );
-      if (liveLoss.lutOutOfRangeCount > 0) {
-        throw new Error(`阶段 "${prep.stage.label}" 在瞬时结温 Tj=${Math.max(...curTj).toFixed(1)}°C 处超出 4D DPT LUT 温度覆盖范围，已拒绝外推。`);
-      }
-      return MOS_SWITCH_KEYS.map((_, m) => {
-        const factor = getFocMosRdsFactorAtTj(mos, curTj[m]);
-        return liveLoss.pCond25W[m] * factor + liveLoss.pSwitchingW[m] + liveLoss.pDeadTimeW[m];
-      });
+  const evalLossVectorAtTj = (
+    prep: PreparedStage, curTj: number[], angle: number, stepSweepDeg?: number,
+  ): number[] => {
+    const n = stepSweepDeg === undefined ? Math.min(180, integrationSamples)
+      : Math.max(1, Math.ceil((Math.abs(stepSweepDeg) / 360) * integrationSamples));
+    const losses = !prep.hasTjAxisLut && prep.baseLoss ? prep.baseLoss : averageFocSteadyLosses(
+      prep.op, prep.stage.mode, n, angle, mos, prep.ctrl, curTj, stepSweepDeg,
+    );
+    if (losses.lutOutOfRangeCount > 0) {
+      throw new Error(`阶段 "${prep.stage.label}" 在 Tj=${Math.max(...curTj).toFixed(1)}°C 处超出 DPT LUT 覆盖范围。`);
     }
     return MOS_SWITCH_KEYS.map((_, m) => {
       const factor = getFocMosRdsFactorAtTj(mos, curTj[m]);
-      return prep.baseLoss.pCond25W[m] * factor + prep.baseLoss.pSwitchingW[m] + prep.baseLoss.pDeadTimeW[m];
+      return losses.pCond25W[m] * factor + losses.pSwitchingW[m] + losses.pDeadTimeW[m];
     });
   };
+  let rotorAngle = prepared[0].angleDeg ?? (prepared[0].stage.mode === 'locked_rotor' ? 90 : 0);
+  let angleAnchored = prepared[0].angleDeg !== undefined;
 
   let cursor = 0;
   let elapsed = 0;
@@ -388,7 +414,7 @@ export function simulateFocMissionProfile(
 
   // Record initial state at t=0
   const initTj = solver.getJunctionTemps();
-  const initP = evalLossVectorAtTj(prepared[0], initTj);
+  const initP = evalLossVectorAtTj(prepared[0], initTj, rotorAngle, prepared[0].resolveAngle ? 0 : undefined);
   time[0] = 0;
   stageIdxAtSample[0] = 0;
   tBoard[0] = solver.getBoardTemp();
@@ -405,7 +431,7 @@ export function simulateFocMissionProfile(
   if (tjPeakGlobalC > tjLimitC) firstExceedTimeSec = 0;
 
   for (let cyc = 0; cyc < repeatCycles; cyc++) {
-    let cycPeak = -Infinity;
+    let cycPeak = Math.max(...solver.getJunctionTemps());
 
     for (let sIdx = 0; sIdx < prepared.length; sIdx++) {
       const prep = prepared[sIdx];
@@ -415,13 +441,24 @@ export function simulateFocMissionProfile(
 
       solver.setAmbientTemp(prep.tAmbC);
 
-      let stagePeak = -Infinity;
-      let stageHotKey: MosSwitchKey = 'AH';
+      const startTj = solver.getJunctionTemps();
+      let stagePeak = Math.max(...startTj);
+      let stageHotKey: MosSwitchKey = MOS_SWITCH_KEYS[startTj.indexOf(stagePeak)];
+      if (prep.angleDeg !== undefined) {
+        rotorAngle = prep.angleDeg;
+        angleAnchored = true;
+      }
+      if ((prep.resolveAngle || prep.stage.mode === 'locked_rotor') && !angleAnchored) {
+        extraAssumptions.push(`阶段 "${prep.stage.label}" 的电角度来自未实测的初始相位`);
+      }
+      const stepSweep = prep.sweepDeg / nSteps;
       let stagePEnergy = 0;
 
       for (let step = 0; step < nSteps; step++) {
         const curTj = solver.getJunctionTemps();
-        const pStep = evalLossVectorAtTj(prep, curTj);
+        const pStep = evalLossVectorAtTj(
+          prep, curTj, rotorAngle + stepSweep * step, prep.resolveAngle ? stepSweep : undefined,
+        );
         const pTotal = pStep.reduce((a, b) => a + b, 0);
         if (!Number.isFinite(pTotal) || pStep.some((p) => !Number.isFinite(p) || p < 0)) {
           throw new Error(`阶段 "${prep.stage.label}" 在 t=${elapsed.toFixed(3)}s 处出现非法功率值。`);
@@ -465,6 +502,7 @@ export function simulateFocMissionProfile(
         }
       }
 
+      rotorAngle = ((rotorAngle + prep.sweepDeg) % 360 + 360) % 360;
       const endTj = solver.getJunctionTemps();
       const tjEndC = Math.max(...endTj);
       stageSummaries.push({

@@ -28,6 +28,7 @@ import { Tab1DynoCalib } from './Tab1DynoCalib';
 import { Tab2RuntimeEst } from './Tab2RuntimeEst';
 import { Tab3ThermalExport } from './Tab3ThermalExport';
 import { Tab4DynamicPmsm } from './Tab4DynamicPmsm';
+import { PwmProtectionPanel } from './PwmProtectionPanel';
 
 export interface FocDynoLabAppProps {
   getActiveScopeTab: () => TabState | null;
@@ -44,7 +45,7 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
   onAppendMissionStage,
   onNotify,
 }) => {
-  const [activeTab, setActiveTab] = useState<'tab1' | 'tab2' | 'tab3' | 'tab4'>('tab1');
+  const [activeTab, setActiveTab] = useState<'tab1' | 'tab2' | 'tab3' | 'tab4' | 'protection'>('tab1');
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('wvp_foc_sidebar_open_v1');
@@ -262,6 +263,7 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
                 ['tab2', '02. 运行态推算与告警', isLogDemo || isParamsDemo],
                 ['tab3', '03. 稳态评估与交接', isExportPointDemo || isParamsDemo],
                 ['tab4', '04. 动态 dq 瞬态仿真', false],
+                ['protection', 'PWM 与保护', false],
               ] as const
             ).map(([k, lbl, hasDemo]) => (
               <button
@@ -319,7 +321,7 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
       </div>
 
       {/* Explicit Data Provenance Strip (shown when active tab contains DEMO / mixed / synthetic data) */}
-      {!isAllMeasuredOnActiveTab && (
+      {activeTab !== 'protection' && !isAllMeasuredOnActiveTab && (
         <div className="dyno-panel border-b px-3 py-1 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-2">
             <span className="dyno-text-muted font-medium">数据来源追踪:</span>
@@ -513,6 +515,7 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
               onNotify={showToast}
             />
           )}
+          {activeTab === 'protection' && <PwmProtectionPanel key={activeScopeTab?.id} scopeTab={activeScopeTab} />}
         </div>
       </div>
 

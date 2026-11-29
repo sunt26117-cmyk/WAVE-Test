@@ -318,7 +318,7 @@ def _sample_scenario_at(
             chosen = step
         if step.t_start_sec - 1e-12 <= t_sec <= step.t_end_sec + 1e-12:
             break
-    v_step = chosen.v_bus_v if (chosen.v_bus_v is not None and math.isfinite(chosen.v_bus_v) and chosen.v_bus_v > 0.5) else params.v_bus_v
+    v_step = chosen.v_bus_v if (chosen.v_bus_v is not None and math.isfinite(chosen.v_bus_v)) else params.v_bus_v
     return {
         "t_load_nm": chosen.t_load_nm if math.isfinite(chosen.t_load_nm) else 0.0,
         "v_bus_v": float(v_step),
@@ -388,6 +388,8 @@ def simulate_dynamic_pmsm(raw_params: DynamicPmsmParams, raw_config: DynamicPmsm
     if int(raw_params.pole_pairs) != raw_params.pole_pairs or raw_params.pole_pairs < 1:
         raise ValueError("pole_pairs must be a positive integer")
     p = int(raw_params.pole_pairs)
+    if raw_params.v_bus_v <= 0.5:
+        raise ValueError("v_bus_v must be greater than 0.5 V")
     for name, value in (("rs_ohm",raw_params.rs_ohm),("ld_h",raw_params.ld_h),("lq_h",raw_params.lq_h),("psi_f_vs",raw_params.psi_f_vs),("j_kg_m2",raw_params.j_kg_m2),("v_bus_v",raw_params.v_bus_v),("i_max_a",raw_params.i_max_a)):
         if not math.isfinite(float(value)) or float(value) <= 0:
             raise ValueError(f"{name} must be finite and positive")
@@ -457,8 +459,8 @@ def simulate_dynamic_pmsm(raw_params: DynamicPmsmParams, raw_config: DynamicPmsm
     for idx, step in enumerate(raw_config.scenario):
         if not all(math.isfinite(float(v)) for v in (step.t_start_sec, step.t_end_sec, step.t_load_nm)) or step.t_start_sec < 0 or step.t_end_sec <= step.t_start_sec or step.t_end_sec > duration + 1e-9 or step.t_start_sec < prev_end - 1e-9:
             raise ValueError(f"scenario step #{idx+1} has invalid/overlapping time or load")
-        if step.v_bus_v is not None and (not math.isfinite(step.v_bus_v) or step.v_bus_v <= 0):
-            raise ValueError(f"scenario step #{idx+1} v_bus_v must be positive")
+        if step.v_bus_v is not None and (not math.isfinite(step.v_bus_v) or step.v_bus_v <= 0.5):
+            raise ValueError(f"scenario step #{idx+1} v_bus_v must be greater than 0.5 V")
         prev_end = step.t_end_sec
 
     tau_elec_min = min(ld, lq) / rs

@@ -51,7 +51,7 @@ export interface EngineeringAlerts {
   regenLimit: boolean;             // Delta < 0
   zeroDrift: boolean;              // |I_net| < iDeadbandA
   invalidBus: boolean;             // V_meas - I_bus * R_line <= 0.1 V
-  iqSignAmbiguous: boolean;        // Multiple quadratic roots (regen) or symmetric ±Iq at stall (Eq=0)
+  iqSignAmbiguous: boolean;        // Multiple feasible Iq roots for the measured DC power
 }
 
 export interface SinglePointResult {
@@ -74,6 +74,8 @@ export interface SinglePointResult {
   etaEst: number;
   delta: number;
   iqA: number;
+  iqCandidatesA: number[];
+  iqBranchConfirmed: boolean;
   iphRmsA: number;
   kSat: number;
   ktNmPerA: number;
@@ -296,11 +298,80 @@ export function calcPhiDeg(vqV: number, vdV: number, iqA: number): number {
   return (diff * 180) / Math.PI;
 }
 
+// Partition by the derivative roots so each interval is monotone. This also
+// finds tangent roots that a uniform sign-change scan can miss.
+function polynomialRoots(coefficients: number[], lo: number, hi: number): number[] {
+  const degree = coefficients.length - 1;
+  if (degree === 1) {
+    const root = -coefficients[0] / coefficients[1];
+    return root >= lo && root <= hi ? [root] : [];
+  }
+  const valueAt = (x: number) => coefficients.reduceRight((value, c) => value * x + c, 0);
+  const isRoot = (x: number, value: number) =>
+    Math.abs(value) <= 2e-14 * coefficients.reduceRight((sum, c) => sum * Math.abs(x) + Math.abs(c), 0);
+  const stations = [lo, ...polynomialRoots(coefficients.slice(1).map((c, i) => c * (i + 1)), lo, hi), hi];
+  const roots: number[] = [];
+  const add = (root: number) => {
+    if (!roots.some((existing) => Math.abs(root - existing) <= 1e-10 * Math.max(Math.abs(root), Math.abs(existing)))) roots.push(root);
+  };
+  for (let i = 0; i < stations.length; i++) {
+    let left = stations[i];
+    let right = stations[i + 1];
+    let fLeft = valueAt(left);
+    if (isRoot(left, fLeft)) add(left);
+    if (right === undefined) continue;
+    const fRight = valueAt(right);
+    if (isRoot(left, fLeft) || isRoot(right, fRight) || Math.sign(fLeft) === Math.sign(fRight)) continue;
+    for (let step = 0; step < 128; step++) {
+      const mid = (left + right) / 2;
+      if (mid === left || mid === right) break;
+      const fMid = valueAt(mid);
+      if (fMid === 0) { left = right = mid; break; }
+      if (Math.sign(fMid) === Math.sign(fLeft)) {
+        left = mid;
+        fLeft = fMid;
+      } else right = mid;
+    }
+    add((left + right) / 2);
+  }
+  return roots;
+}
+
+function currentCandidates(eq0: number, rs: number, beta: number, targetW: number): number[] {
+  const power = (2 / 3) * targetW;
+  if (Math.abs(eq0) < 1e-12) {
+    const magnitude = Math.sqrt(power / rs);
+    return power > 0 ? [magnitude, -magnitude] : power === 0 ? [0] : [];
+  }
+  const signEq = Math.sign(eq0);
+  if (beta === 0) {
+    const delta = eq0 * eq0 + 4 * rs * power;
+    if (delta < 0) return [];
+    const near = signEq * 2 * power / (Math.sqrt(delta) + Math.abs(eq0));
+    return delta > 0 ? [near, -eq0 / rs - near] : [near];
+  }
+  // Iq is normalized by an upper bound from |Eq(Iq)| <= |Eq0|.
+  const scale = (Math.abs(eq0) + Math.hypot(eq0, 2 * Math.sqrt(rs * Math.abs(power)))) / (2 * rs);
+  const b = beta * scale * scale;
+  const r = rs * scale * scale;
+  const coeff = [-power, Math.abs(eq0) * scale, r - power * b, 0, r * b];
+  // Positive DC power cannot identify torque direction. Copper losses can
+  // exceed braking power, leaving a feasible opposite-sign current root.
+  const normalizedRoots = power === 0
+    ? [0, ...polynomialRoots(coeff.slice(1), -1, 0)]
+    : polynomialRoots(coeff, -1, power < 0 ? 0 : 1);
+  return normalizedRoots
+    .map((root) => root * scale * signEq)
+    .filter((iq) => Math.abs(eq0 * calcKsat(iq, beta) * iq + rs * iq * iq - power) <= 1e-7 * (1 + Math.abs(power)))
+    .sort((a, b) => Math.abs(a) - Math.abs(b));
+}
+
 export function solveSinglePoint(
   vMeasV: number,
   iBusA: number,
   nRpm: number,
-  params: MotorParams
+  params: MotorParams,
+  confirmedIqA?: number
 ): SinglePointResult {
   validateMotorParams(params);
   validateSolverPointInputs(vMeasV, nRpm, 'FOC 单点求解');
@@ -344,6 +415,9 @@ export function solveSinglePoint(
   let delta = invalidBus ? Number.NaN : eq0 * eq0 + (8 / 3) * rsOhm * pElecW;
 
   let iqA = Number.NaN;
+  let iqCandidatesA: number[] = [];
+  let iqBranchConfirmed = false;
+  let needsIqConfirmation = false;
   let iphRmsA = Number.NaN;
   let kSat = 1;
   let ktNmPerA = 1.5 * params.kePrime;
@@ -363,9 +437,27 @@ export function solveSinglePoint(
   let phiDeg = Number.NaN;
   let phiCmdDeg = Number.NaN;
 
+  if (mode !== 'invalid_bus') {
+    const powerRoots = currentCandidates(eq0, rsOhm, params.betaSat, pElecW);
+    const phaseLimitV = vBusCapV / Math.sqrt(3);
+    const feasible = powerRoots.filter((candidate) => {
+      const vd = -omegaE * lqH * candidate;
+      const vq = eq0 * calcKsat(candidate, params.betaSat) + rsOhm * candidate;
+      const vqCmd = calcVqCmd(vq, candidate, vBusCapV, params);
+      return Math.max(Math.hypot(vd, vq), Math.hypot(vd, vqCmd)) <= phaseLimitV;
+    });
+    iqCandidatesA = feasible.length ? feasible : powerRoots;
+    const selected = iqCandidatesA.find((candidate) =>
+      confirmedIqA !== undefined && Math.abs(candidate - confirmedIqA) <= 1e-8 * (1 + Math.abs(candidate)));
+    iqBranchConfirmed = selected !== undefined;
+    const preview = powerRoots[0];
+    needsIqConfirmation = iqCandidatesA.length > 1 || (feasible.length > 0 && !feasible.includes(preview));
+    iqA = selected ?? preview ?? Number.NaN;
+  }
+
   if (mode === 'invalid_bus') {
     // Keep outputs NaN so collapsed bus is never masked
-  } else if (mode === 'zero_drift') {
+  } else if (mode === 'zero_drift' && iqA === 0) {
     iqA = 0;
     iphRmsA = 0;
     kSat = 1;
@@ -392,72 +484,12 @@ export function solveSinglePoint(
     mNormCmd = mNormMotor;
     phiDeg = 0;
     phiCmdDeg = 0;
-  } else if (delta < 0) {
-    mode = 'regen_limit';
   } else {
-    if (Math.abs(eq0) < 1e-12) {
-      iqA = pElecW >= 0 ? Math.sqrt((2 * pElecW) / (3 * rsOhm)) : -Math.sqrt((-2 * pElecW) / (3 * rsOhm));
-      kSat = calcKsat(iqA, params.betaSat);
-      eqV = 0;
+    if (!Number.isFinite(iqA)) {
+      mode = 'regen_limit';
     } else {
-      const signEq = eq0 >= 0 ? 1 : -1;
-      const beta = Math.max(0, params.betaSat);
-      // Rationalized quadratic root avoids catastrophic cancellation near zero load.
-      // Equivalent to (-eq0 + signEq*sqrt(delta))/(2*Rs), but preserves tiny Iq.
-      iqA = signEq * (4 / 3) * pElecW / (Math.sqrt(delta) + Math.abs(eq0));
-
-      if (beta > 0 && Number.isFinite(iqA)) {
-        let hitRegenLimit = false;
-        for (let iter = 0; iter < 30; iter++) {
-          const iqSq = iqA * iqA;
-          const denom = 1 + beta * iqSq;
-          const ks = 1 / denom;
-          const eqCur = eq0 * ks;
-          const residual = 1.5 * (eqCur * iqA + rsOhm * iqSq) - pElecW;
-          if (Math.abs(residual) <= 1e-11 * (1 + Math.abs(pElecW))) {
-            eqV = eqCur;
-            delta = Math.max(0, eqCur * eqCur + (8 / 3) * rsOhm * pElecW);
-            break;
-          }
-
-          const dEqTerm = (eq0 * (1 - beta * iqSq)) / (denom * denom);
-          const df = 1.5 * (dEqTerm + 2 * rsOhm * iqA);
-          const dIter = eqCur * eqCur + (8 / 3) * rsOhm * pElecW;
-
-          let nextIq = Number.NaN;
-          if (Math.abs(df) > 1e-9 && Number.isFinite(df)) {
-            const cand = iqA - residual / df;
-            const candSq = cand * cand;
-            const candRes = 1.5 * ((eq0 / (1 + beta * candSq)) * cand + rsOhm * candSq) - pElecW;
-            if (Number.isFinite(candRes) && Math.abs(candRes) < Math.abs(residual)) {
-              nextIq = cand;
-            }
-          }
-          if (!Number.isFinite(nextIq)) {
-            if (dIter < 0) {
-              delta = dIter;
-              hitRegenLimit = true;
-              break;
-            }
-            const stableDenom = Math.sqrt(dIter) + Math.abs(eqCur);
-            const fp = stableDenom > 0 ? signEq * (4 / 3) * pElecW / stableDenom : 0;
-            nextIq = 0.5 * iqA + 0.5 * fp;
-          }
-          iqA = nextIq;
-        }
-
-        const ksFinal = calcKsat(iqA, beta);
-        eqV = eq0 * ksFinal;
-        const dFinal = eqV * eqV + (8 / 3) * rsOhm * pElecW;
-        const finalRes = 1.5 * (eqV * iqA + rsOhm * iqA * iqA) - pElecW;
-        if (hitRegenLimit || dFinal < -1e-9 || !Number.isFinite(iqA) || Math.abs(finalRes) > 1e-3 * (1 + Math.abs(pElecW))) {
-          mode = 'regen_limit';
-          iqA = Number.NaN;
-          if (dFinal < delta) delta = dFinal;
-        } else {
-          delta = Math.max(0, dFinal);
-        }
-      }
+      eqV = eq0 * calcKsat(iqA, params.betaSat);
+      delta = Math.max(0, eqV * eqV + (8 / 3) * rsOhm * pElecW);
     }
 
     if (mode !== 'regen_limit' && Number.isFinite(iqA)) {
@@ -500,13 +532,7 @@ export function solveSinglePoint(
     }
   }
 
-  const iqSignAmbiguous =
-    mode !== 'invalid_bus' &&
-    mode !== 'regen_limit' &&
-    mode !== 'zero_drift' &&
-    Number.isFinite(iqA) &&
-    ((mode === 'regen' && pElecW < -1e-12 && delta > 1e-12) ||
-      (Math.abs(eq0) < 1e-12 && Math.abs(iqA) > 1e-9));
+  const iqSignAmbiguous = needsIqConfirmation;
 
   const alerts: EngineeringAlerts = {
     lowSpeed: Math.abs(nRpm) < 0.08 * params.n0Rpm,
@@ -539,6 +565,8 @@ export function solveSinglePoint(
     etaEst,
     delta,
     iqA,
+    iqCandidatesA,
+    iqBranchConfirmed,
     iphRmsA,
     kSat,
     ktNmPerA,

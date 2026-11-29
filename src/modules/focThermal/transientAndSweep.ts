@@ -28,6 +28,7 @@ import {
   computePhaseMosLosses,
   getFocMosRdsFactorAtTj,
   qossCoveredByQr,
+  standaloneEossAllocationNote,
   reconstructSensorlessDutySample,
   resolveInitialThermalProbeTjC,
   validateMosEnergyAccounting,
@@ -964,6 +965,8 @@ export function simulateFoc6Mos(
   const warnings: string[] = [...alignmentWarnings];
   const missingLossInputs: string[] = [];
   const assumptionReasons: string[] = [];
+  const eossAllocation = standaloneEossAllocationNote(mos);
+  if (eossAllocation) assumptionReasons.push(eossAllocation);
   const hasSwitchingEnergyInput = hasDptLut || mos.eonPlusEoffUj > 0;
   if (!hasSwitchingEnergyInput) missingLossInputs.push('Eon+Eoff/DPT');
   if (!hasDptLut && !mos.eonIncludesQrr && mos.qrrNc <= 0) missingLossInputs.push('Qrr');
@@ -1507,6 +1510,8 @@ export function runFocStallSweep(opts: FocStallSweepOptions): FocStallSweepResul
 
   const missingLossInputs: string[] = [];
   const assumptionReasons: string[] = [];
+  const eossAllocation = standaloneEossAllocationNote(opts.mos);
+  if (eossAllocation) assumptionReasons.push(eossAllocation);
   const hasDptLutForStall = Boolean(opts.mos.dptLut && opts.mos.dptLut.length > 0);
   if (!hasDptLutForStall && opts.mos.eonPlusEoffUj <= 0) missingLossInputs.push('Eon+Eoff/DPT');
   if (!hasDptLutForStall && !opts.mos.eonIncludesQrr && opts.mos.qrrNc <= 0) missingLossInputs.push('Qrr');

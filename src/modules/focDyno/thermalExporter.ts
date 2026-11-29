@@ -17,6 +17,7 @@ export interface ThermalExportPoint {
   durationS: number;
   modulation?: ExporterModulationMode;
   includeDuty?: boolean;
+  confirmedIqA?: number;
 }
 
 export interface WaveformSample {
@@ -108,7 +109,7 @@ export function synthesizeSixMosWaveform(
   exportPt: ThermalExportPoint,
   params: MotorParams
 ): SynthesizedWaveform {
-  const res = solveSinglePoint(exportPt.vMeasV, exportPt.iBusA, exportPt.nRpm, params);
+  const res = solveSinglePoint(exportPt.vMeasV, exportPt.iBusA, exportPt.nRpm, params, exportPt.confirmedIqA);
   const modulation: ExporterModulationMode = exportPt.modulation === 'DPWM1' ? 'DPWM1' : 'SVPWM';
   const includeDuty = Boolean(exportPt.includeDuty);
 

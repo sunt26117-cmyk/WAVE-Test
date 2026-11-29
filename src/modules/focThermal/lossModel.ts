@@ -124,6 +124,32 @@ export function validateRdsOnTempCurveForMos(mos: FocMosParams): void {
   }
 }
 
+export function standaloneEossAllocationNote(mos: FocMosParams): string | undefined {
+  if (!mos.eossAlreadyIncludedInEsw && (mos.eossCurve || (mos.eossUj ?? 0) > 0)) {
+    return '独立 Eoss 按同型号上下管各半估算，桥臂总量守恒。单管热点需用含 Eoss 的实测换流损耗核对。';
+  }
+}
+
+export function explainDynoMosMismatch(
+  reference: import('./types').FocDynoMosReference | undefined,
+  mos: FocMosParams,
+): string | undefined {
+  if (!reference) return;
+  const { rdsOnMohm, referenceTempC, vsdV } = reference;
+  if (![rdsOnMohm, referenceTempC, vsdV].every(Number.isFinite)) {
+    return 'Dyno MOS 压降参考条件无效，工况与热损耗条件待核对。';
+  }
+  let thermalRds: number;
+  try {
+    thermalRds = mos.rdsOn25Mohm * getFocMosRdsFactorAtTj(mos, referenceTempC);
+  } catch {
+    return `热模型无法在 Dyno 参考结温 ${referenceTempC}°C 比较 Rds(on)，请确认温度和 Vgs 数据覆盖。`;
+  }
+  if (Math.abs(thermalRds - rdsOnMohm) > Math.max(0.001, 1e-4 * Math.abs(rdsOnMohm)) || Math.abs(mos.vsdV - vsdV) > 0.001) {
+    return `Dyno 压降与热模型器件参数不匹配（${referenceTempC}°C 的 Rds ${rdsOnMohm.toFixed(3)} / ${thermalRds.toFixed(3)} mΩ；Vsd ${vsdV.toFixed(3)} / ${mos.vsdV.toFixed(3)} V），单管结温按条件估算。`;
+  }
+}
+
 export function getFocMosRdsFactorAtTj(mos: FocMosParams, tjC: number): number {
   if (mos.rdsOnTempCurve) {
     validateRdsOnTempCurveForMos(mos);
@@ -366,6 +392,7 @@ export function computePhaseMosLosses(
 
   let pSw = 0;
   let pDead = 0;
+  let pUnallocatedEoss = 0;
   let lutStatus: DptLutStatus | undefined;
   let lutActiveDims: DptAxisName[] | undefined;
   let lutCollapsedDims: DptAxisName[] | undefined;
@@ -440,7 +467,11 @@ export function computePhaseMosLosses(
         eOssJ = Math.max(0, mos.eossUj ?? 0) * 1e-6 * vScale * vScale;
       }
     }
-    pSw = fswHz * (eSwJ + eQrrJ + eOssJ);
+    // An independent Eoss input supplies an energy magnitude only. Share it
+    // across this symmetric device pair. Measured Esw can include the actual
+    // allocation instead, with this independent term disabled.
+    pUnallocatedEoss = fswHz * eOssJ;
+    pSw = fswHz * (eSwJ + eQrrJ);
     pDead = iAbs * Math.max(0, mos.vsdV) * deadDuty;
   }
 
@@ -456,6 +487,9 @@ export function computePhaseMosLosses(
     pLowSw = pSw;
     pHighDead = pDead;
   }
+
+  pHighSw += pUnallocatedEoss / 2;
+  pLowSw += pUnallocatedEoss / 2;
 
   return {
     pHighTotal: pHighCond + pHighSw + pHighDead,

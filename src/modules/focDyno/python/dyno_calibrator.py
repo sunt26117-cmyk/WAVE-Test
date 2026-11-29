@@ -19,6 +19,7 @@ from motor_physics import (
     MotorParams,
     calc_ke_from_kv,
     calc_ke_from_no_load,
+    calc_lq_h,
     calc_omega_m,
     calc_p0_loss,
     calc_rs_anchor,

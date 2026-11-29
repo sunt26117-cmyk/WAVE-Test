@@ -41,7 +41,7 @@ interface Tab2Props {
 }
 
 const MODE_LABELS: Record<SinglePointResult['mode'], string> = {
-  motoring: '电动驱动 (Motoring)',
+  motoring: '母线供电 (DC input)',
   regen: '发电制动 (Regen)',
   zero_drift: '空载零漂死区 (Iq=0)',
   regen_limit: '✖ 超发电极限 (Δ<0)',
@@ -330,7 +330,7 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
 
         {res.alerts.iqSignAmbiguous && (
           <div className="dyno-alert-warn rounded-sm border px-3.5 py-2 text-xs">
-            ▲ 相电流方向/多根歧义：零速堵转 (±Iq 母线功耗对称) 或发电回馈工况存在二次方程双根（默认取铜耗更小解），请结合实际控制指令或转速方向核实。
+            ▲ 该输入存在多个 Iq 解。显示绝对值最小的解，用于预览。请依据实测相电流或控制指令确认分支。
           </div>
         )}
 
@@ -929,7 +929,7 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
 
           {(batchAlertsSummary.regenLimit > 0 || batchAlertsSummary.invalidBus > 0 || batchAlertsSummary.iqSignAmbiguous > 0) && (
             <div className="dyno-alert-warn rounded-sm border px-4 py-2 text-xs">
-              ▲ 日志检测到 {batchAlertsSummary.regenLimit} 个超发电极限点、{batchAlertsSummary.invalidBus} 个母线压降异常点（在波形中断点留白），以及 {batchAlertsSummary.iqSignAmbiguous} 个多根/符号歧义点（发电回馈双根或零速 ±Iq 对称）。
+              ▲ 日志检测到 {batchAlertsSummary.regenLimit} 个超发电极限点、{batchAlertsSummary.invalidBus} 个母线压降异常点（在波形中断点留白），以及 {batchAlertsSummary.iqSignAmbiguous} 个多根/符号歧义点。
             </div>
           )}
 

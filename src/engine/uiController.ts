@@ -808,14 +808,14 @@ export class OscilloscopeApp {
     const tab = this.getActiveTab();
     if (!tab || !tab.channels[chId]) return;
     const ch = tab.channels[chId];
-    const nonRefIds = tab.drawOrder.filter((id) => tab.channels[id] && tab.channels[id].compareRole !== 'ref');
-    if (nonRefIds.length <= 1) {
+    const channelIds = tab.drawOrder.filter((id) => tab.channels[id]);
+    if (channelIds.length <= 1) {
       this.selectActiveChannel(chId);
       return;
     }
     this.pushUndoSnapshot(`独奏通道 ${ch.name}`);
     if (this.soloChannelId === chId && this.soloPrevVisibility) {
-      for (const id of nonRefIds) {
+      for (const id of channelIds) {
         const target = tab.channels[id];
         if (target && this.soloPrevVisibility[id] !== undefined) {
           target.visible = this.soloPrevVisibility[id];
@@ -829,7 +829,7 @@ export class OscilloscopeApp {
       return;
     }
     const prev: Record<string, boolean> = {};
-    for (const id of nonRefIds) {
+    for (const id of channelIds) {
       prev[id] = tab.channels[id].visible;
       tab.channels[id].visible = id === chId;
     }
@@ -1320,7 +1320,7 @@ export class OscilloscopeApp {
 
   public setChannelsTimeShift(
     channelIds: string[],
-    shiftSec: number,
+    shiftSec: number | ((ch: WaveformChannel) => number),
     pushUndo: boolean = false
   ): void {
     const tab = this.getActiveTab();
@@ -1332,11 +1332,10 @@ export class OscilloscopeApp {
     for (const id of channelIds) {
       const ch = tab.channels[id];
       if (!ch) continue;
-      applyChannelTimeShift(ch, shiftSec);
+      applyChannelTimeShift(ch, typeof shiftSec === 'number' ? shiftSec : shiftSec(ch));
       changed = true;
     }
     if (!changed) return;
-    extendTabViewToLongestChannel(tab);
     clampCursorsToViewport(tab);
     this.editVersion++;
     this.cachedSpectrum = null;
@@ -1394,7 +1393,6 @@ export class OscilloscopeApp {
       }
       return;
     }
-    extendTabViewToLongestChannel(tab);
     clampCursorsToViewport(tab);
     this.editVersion++;
     this.cachedSpectrum = null;
@@ -1685,6 +1683,7 @@ export class OscilloscopeApp {
       diffV: Float32Array;
       fullRefT?: Float64Array;
       fullRefV?: Float32Array;
+      sourceMetadata?: WaveformChannel['metadata'];
     }>
   ): void {
     const tab = this.getActiveTab();
@@ -1743,27 +1742,32 @@ export class OscilloscopeApp {
         const existing = tab.channels[refChId];
         const fullT = item.fullRefT && item.fullRefT.length > 0 ? item.fullRefT : targetCh.t;
         const fullV = item.fullRefV && item.fullRefV.length === fullT.length ? item.fullRefV : item.alignedRefV;
+        const t = new Float64Array(fullT);
+        const v = new Float32Array(fullV);
+        let invalidSamples = 0;
+        for (const value of v) {
+          if (!Number.isFinite(value)) invalidSamples++;
+        }
+        const metadata = analyzeSamplingQuality(t, 0, invalidSamples);
+        metadata.dataProvenance = item.sourceMetadata?.dataProvenance;
+        metadata.syntheticClockUsed = item.sourceMetadata?.syntheticClockUsed;
+        metadata.resampledFromNonUniform = item.sourceMetadata?.resampledFromNonUniform;
+        metadata.sourceRowsDecimated = item.sourceMetadata?.sourceRowsDecimated;
         const refTrace: WaveformChannel = {
-          ...targetCh,
           id: refChId,
           name: `[${groupConfig.groupName}] ${item.refLabel}`,
           unit: targetCh.unit || 'V',
           color: item.color,
           visible: true,
-          t: new Float64Array(fullT),
-          v: new Float32Array(fullV),
-          timeShiftSec: 0,
-          timeShiftBaseT: undefined,
-          isMath: true,
-          channelKind: 'computed',
-          derivedKind: 'ref',
-          derivedBadge: 'REF',
-          mathExpression: `Compare [${groupConfig.groupName}]: ${item.refLabel}`,
-          sourceChannelIds: [targetChannelId],
+          t,
+          v,
+          fs: metadata.sampleRate,
+          dt: metadata.isUniformSampling ? metadata.nominalDt : null,
+          metadata,
+          isMath: false,
+          channelKind: 'raw',
+          sourceChannelIds: [],
           coupling: 'DC',
-          inverted: false,
-          hasEdits: false,
-          refV: undefined,
           voltsPerDiv: targetCh.voltsPerDiv,
           vOffset: targetCh.vOffset,
           vMin: targetCh.vMin,
@@ -1839,6 +1843,7 @@ export class OscilloscopeApp {
 
     extendTabViewToLongestChannel(tab);
     clampCursorsToViewport(tab);
+    this.editVersion++;
     this.cachedSpectrum = null;
     this.cachedSpectrumKey = '';
     this.renderSidebar();
@@ -2559,7 +2564,7 @@ export class OscilloscopeApp {
       }
 
       if (e.key === '[' || e.key === ']') {
-        const selectable = tab.drawOrder.filter((id) => tab.channels[id] && tab.channels[id].compareRole !== 'ref');
+        const selectable = tab.drawOrder.filter((id) => tab.channels[id]);
         if (selectable.length > 1) {
           const curIdx = Math.max(0, selectable.indexOf(tab.activeChannelId || selectable[0]));
           const delta = e.key === ']' ? 1 : -1;
@@ -2950,7 +2955,6 @@ export class OscilloscopeApp {
           const dt = (dx / Math.max(1, p.width)) * this.dragState.tSpan;
           const nextShift = this.dragState.initialTimeShiftSec + dt;
           applyChannelTimeShift(ch, nextShift);
-          extendTabViewToLongestChannel(tab);
           clampCursorsToViewport(tab);
           this.editVersion++;
           this.cachedSpectrum = null;
@@ -5311,6 +5315,7 @@ export class OscilloscopeApp {
 
       container.appendChild(tabEl);
     });
+    window.dispatchEvent(new Event('wvp-scope-tabs-change'));
   }
 
   private updateScreenTelemetry(): void {
@@ -5398,8 +5403,6 @@ export class OscilloscopeApp {
     tab.drawOrder.forEach((id) => {
       const ch = tab.channels[id];
       if (!ch) return;
-      // Keep Compare reference overlay traces tucked inside the compact Compare Group Pill + sidebar Compare Groups list
-      if (ch.compareRole === 'ref') return;
 
       const computed = isComputedChannel(ch);
       const tag = computed ? `[${ch.derivedBadge || 'fx'}]` : `CH${++inputIdx}`;
@@ -5850,7 +5853,7 @@ export class OscilloscopeApp {
         <div class="flex justify-between py-0.5"><span class="text-slate-400">Timing</span><span>${qualityBadge}${meta?.resampledFromNonUniform ? ' <span class="text-cyan-300 text-[10px]">(Resampled)</span>' : ''}</span></div>
         <div class="flex justify-between py-0.5 gap-2"><span class="text-slate-400">Primary source</span><span class="font-semibold text-right ${provenanceClass}">${escapeHtml(provenanceLabel)}</span></div>
         ${meta?.sourceModel ? `<div class="flex justify-between py-0.5 gap-2"><span class="text-slate-400">Model</span><span class="font-mono text-slate-300 text-right truncate max-w-[175px]" title="${escapeHtml(meta.sourceModel)}">${escapeHtml(meta.sourceModel)}</span></div>` : ''}
-        ${meta && meta.jitterRms !== null ? `<div class="flex justify-between py-0.5"><span class="text-slate-400">Jitter RMS</span><span class="font-mono text-slate-200">${meta.jitterRms.toFixed(2)}%</span></div>` : ''}
+        ${meta && typeof meta.jitterRms === 'number' && Number.isFinite(meta.jitterRms) ? `<div class="flex justify-between py-0.5"><span class="text-slate-400">Jitter RMS</span><span class="font-mono text-slate-200">${meta.jitterRms.toFixed(2)}%</span></div>` : ''}
         ${meta && ((meta.rawGapCount ?? meta.gapCount) > 0 || meta.gapCount > 0) ? `<div class="flex justify-between py-0.5 text-amber-300"><span>Gaps${meta.resampledFromNonUniform ? ' (raw)' : ''}</span><span class="font-mono font-semibold">${meta.rawGapCount ?? meta.gapCount}</span></div>` : ''}
         ${meta && (meta.signalNanCount || 0) > 0 ? `<div class="flex justify-between py-0.5 text-amber-300"><span>Missing/NaN</span><span class="font-mono font-semibold">${meta.signalNanCount}</span></div>` : ''}
         ${meta && (meta.nonMonotonicCount || 0) > 0 ? `<div class="flex justify-between py-0.5 text-amber-300"><span>Non-Monotonic (sorted)</span><span class="font-mono font-semibold">${meta.nonMonotonicCount}</span></div>` : ''}
@@ -6109,11 +6112,8 @@ export class OscilloscopeApp {
       return existing.value;
     }
     const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-    const hasCustomTime = Boolean(
-      primaryCh &&
-        ch !== primaryCh &&
-        (ch.t !== primaryCh.t || ch.t.length !== primaryCh.t.length || (ch.timeShiftSec || 0) !== 0)
-    );
+    const viewTimebase = primaryCh?.timeShiftBaseT ?? primaryCh?.t;
+    const hasCustomTime = ch.t !== viewTimebase;
     const viewBounds = hasCustomTime && primaryCh ? getTimeBoundsForView(tab, primaryCh) : undefined;
     const computed = computeMeasurements(
       ch,
@@ -6147,11 +6147,8 @@ export class OscilloscopeApp {
       return entry.values[exprKey];
     }
     const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-    const hasCustomTime = Boolean(
-      primaryCh &&
-        ch !== primaryCh &&
-        (ch.t !== primaryCh.t || ch.t.length !== primaryCh.t.length || (ch.timeShiftSec || 0) !== 0)
-    );
+    const viewTimebase = primaryCh?.timeShiftBaseT ?? primaryCh?.t;
+    const hasCustomTime = ch.t !== viewTimebase;
     const viewBounds = hasCustomTime && primaryCh ? getTimeBoundsForView(tab, primaryCh) : undefined;
     const detail = evaluateCustomMeasurementDetailed(
       customDef,
