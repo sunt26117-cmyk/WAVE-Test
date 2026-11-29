@@ -2674,6 +2674,11 @@ function syncMeasureModalIfOpen(tab: TabState | null, force: boolean = false) {
     lastMeasureModalTabId = null;
     lastMeasureModalChannelsKey = '';
     lastMeasureModalRenderKey = 'empty';
+    const gateSummary = document.getElementById('measureGateSummary');
+    if (gateSummary) {
+      gateSummary.textContent = '';
+      gateSummary.title = '';
+    }
     if (chSel) chSel.innerHTML = '';
     if (voltageBox) {
       voltageBox.innerHTML = '<div class="text-xs text-fg-muted py-2">当前无活动波形窗口</div>';
@@ -2747,6 +2752,24 @@ function renderMeasureModalCheckboxes(tab: TabState) {
     chSel.style.color = chTextColor;
   }
   const liveMeas = ch ? app.getChannelMeasurementsSnapshot(tab, ch) : null;
+  const gateSummary = document.getElementById('measureGateSummary');
+  if (gateSummary && liveMeas && ch) {
+    const coverage = liveMeas.coveragePct ?? 0;
+    const coverageText = coverage > 0 && coverage < 0.05 ? '<0.1' : coverage.toFixed(1);
+    const summary = [ch.coupling === 'AC' ? 'AC 耦合（减去全记录均值）' : 'DC 耦合'];
+    if (ch.inverted) summary.push('反相');
+    if (liveMeas.valid) {
+      summary.push(`${formatEng(liveMeas.timeStart, 's', 3)} 至 ${formatEng(liveMeas.timeEnd, 's', 3)}`);
+      summary.push(`有效时间覆盖 ${coverageText}%`);
+      summary.push(coverage > 0 ? '均值与 RMS 按有效时间积分' : '无连续有效区间，均值与 RMS 不可用');
+    } else {
+      const xCursorsUnavailable = tab.measurementGate === 'cursors' &&
+        (!tab.cursors.enabled || tab.cursors.mode === 'off' || tab.cursors.mode === 'y' || tab.cursors.x1 === null || tab.cursors.x2 === null);
+      summary.push(xCursorsUnavailable ? '请启用两个 X 游标' : liveMeas.status === 'NO_OVERLAP' ? '测量范围无有效重叠' : '测量数据不足或无效');
+    }
+    gateSummary.textContent = summary.join(' · ');
+    gateSummary.title = liveMeas.statusMessage || '';
+  }
 
   const selectedSet = new Set((tab.selectedMeasurements || []).map((m) => m.id));
   const buildGroup = (container: HTMLElement, group: 'voltage' | 'timing') => {

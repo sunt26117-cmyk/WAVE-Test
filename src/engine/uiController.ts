@@ -3824,6 +3824,7 @@ export class OscilloscopeApp {
             this.tabs = restored.tabs;
             this.activeTabIndex = restored.activeTabIndex;
             this.tabs.forEach((t) => this.ensureTabDefaults(t));
+            this.editVersion++;
             this.renderTabsBar();
             this.renderSidebar();
             this.draw();
@@ -6106,21 +6107,18 @@ export class OscilloscopeApp {
       tab.measurementGate === 'cursors'
         ? `${tab.cursors.enabled ? 1 : 0}_${tab.cursors.mode}_${tab.cursors.x1}_${tab.cursors.x2}`
         : '';
-    const key = `${tab.id}_${ch.id}_${tab.measurementGate}_${tab.view.startIndex}_${tab.view.endIndex}_${curKey}_${ch.coupling}_${ch.inverted}_${ch.timeShiftSec || 0}_${this.editVersion}`;
+    const viewBounds = tab.measurementGate === 'view' ? getTimeBoundsForView(tab, ch) : undefined;
+    const key = `${tab.id}_${ch.id}_${tab.measurementGate}_${viewBounds?.tStart}_${viewBounds?.tEnd}_${curKey}_${ch.coupling}_${ch.inverted}_${ch.dataVersion || 0}_${this.editVersion}`;
     const existing = this.measCache[ch.id];
     if (existing && existing.key === key) {
       return existing.value;
     }
-    const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-    const viewTimebase = primaryCh?.timeShiftBaseT ?? primaryCh?.t;
-    const hasCustomTime = ch.t !== viewTimebase;
-    const viewBounds = hasCustomTime && primaryCh ? getTimeBoundsForView(tab, primaryCh) : undefined;
     const computed = computeMeasurements(
       ch,
       tab.measurementGate,
       tab.view,
       tab.cursors,
-      viewBounds ? { tStart: viewBounds.tStart, tEnd: viewBounds.tEnd } : undefined
+      viewBounds
     );
     this.measCache[ch.id] = { key, value: computed };
     return computed;
@@ -6136,7 +6134,8 @@ export class OscilloscopeApp {
       tab.measurementGate === 'cursors'
         ? `${tab.cursors.enabled ? 1 : 0}_${tab.cursors.mode}_${tab.cursors.x1}_${tab.cursors.x2}`
         : '';
-    const cacheKey = `${tab.id}_${ch.id}_${tab.measurementGate}_${tab.view.startIndex}_${tab.view.endIndex}_${curKey}_${ch.coupling}_${ch.inverted}_${ch.timeShiftSec || 0}_${this.editVersion}`;
+    const viewBounds = tab.measurementGate === 'view' ? getTimeBoundsForView(tab, ch) : undefined;
+    const cacheKey = `${tab.id}_${ch.id}_${tab.measurementGate}_${viewBounds?.tStart}_${viewBounds?.tEnd}_${curKey}_${ch.coupling}_${ch.inverted}_${ch.dataVersion || 0}_${this.editVersion}`;
     let entry = this.customMeasCache[ch.id];
     if (!entry || entry.key !== cacheKey) {
       entry = { key: cacheKey, values: {} };
@@ -6146,10 +6145,6 @@ export class OscilloscopeApp {
     if (Object.prototype.hasOwnProperty.call(entry.values, exprKey)) {
       return entry.values[exprKey];
     }
-    const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-    const viewTimebase = primaryCh?.timeShiftBaseT ?? primaryCh?.t;
-    const hasCustomTime = ch.t !== viewTimebase;
-    const viewBounds = hasCustomTime && primaryCh ? getTimeBoundsForView(tab, primaryCh) : undefined;
     const detail = evaluateCustomMeasurementDetailed(
       customDef,
       ch,
@@ -6157,7 +6152,7 @@ export class OscilloscopeApp {
       tab.measurementGate,
       tab.view,
       tab.cursors,
-      viewBounds ? { tStart: viewBounds.tStart, tEnd: viewBounds.tEnd } : undefined
+      viewBounds
     );
     entry.values[exprKey] = detail;
     return detail;

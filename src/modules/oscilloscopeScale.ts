@@ -6,6 +6,7 @@
  */
 
 import { WaveformChannel, TabState, ViewState } from '../types/models';
+import { inspectTimebase } from './timeSync';
 
 export interface PlotArea {
   x: number;
@@ -64,51 +65,29 @@ export function stepScale125(current: number, direction: 1 | -1): number {
   return STANDARD_125_VALUES[nextIdx];
 }
 
-/**
- * Computes DC mean of a channel (used when AC coupling is enabled).
- */
-export function computeChannelMean(ch: WaveformChannel): number {
-  const v = ch.v;
-  if (!v || v.length === 0) return 0;
+const channelMeans = new WeakMap<WaveformChannel, { t: Float64Array; v: Float32Array; version: number | undefined; mean: number }>();
 
-  // For a non-uniform acquisition, a sample-count mean overweights regions
-  // where the logger happened to sample densely. AC coupling is a DC-offset
-  // removal operation, so its offset must be estimated in the time domain.
-  // Use trapezoidal time weighting over adjacent valid samples.
-  if (ch.metadata?.isUniformSampling === false && ch.t.length === v.length && v.length >= 2) {
-    let area = 0;
-    let duration = 0;
-    let timebaseValid = true;
+/** Computes the full-record time mean for AC coupling, using the same gap rule as Measure. */
+export function computeChannelMean(ch: WaveformChannel): number {
+  const { t, v, dataVersion: version } = ch;
+  if (!t || !v || t.length !== v.length || !v.length) return 0;
+  const cached = channelMeans.get(ch);
+  if (cached?.t === t && cached.v === v && cached.version === version) return cached.mean;
+
+  const timebase = inspectTimebase(t);
+  let area = 0;
+  let duration = 0;
+  if (timebase.monotonic) {
     for (let i = 1; i < v.length; i++) {
-      const t0 = ch.t[i - 1];
-      const t1 = ch.t[i];
-      if (!isFinite(t0) || !isFinite(t1) || !(t1 > t0)) {
-        timebaseValid = false;
-        break;
-      }
-      const v0 = v[i - 1];
-      const v1 = v[i];
-      if (!isFinite(v0) || !isFinite(v1)) continue;
-      const dt = t1 - t0;
-      area += 0.5 * (v0 + v1) * dt;
+      const dt = t[i] - t[i - 1];
+      if (dt > timebase.gapThresholdSec || !Number.isFinite(v[i - 1]) || !Number.isFinite(v[i])) continue;
+      area += 0.5 * (v[i - 1] + v[i]) * dt;
       duration += dt;
     }
-    if (timebaseValid && duration > 0) return area / duration;
   }
-
-  // Uniform captures retain the bounded O(20k) estimate for rendering speed.
-  // Fall back to the sample mean for legacy channels without valid time metadata.
-  let sum = 0;
-  let count = 0;
-  const step = v.length > 50000 ? Math.floor(v.length / 20000) : 1;
-  for (let i = 0; i < v.length; i += step) {
-    const val = v[i];
-    if (!isNaN(val) && isFinite(val)) {
-      sum += val;
-      count++;
-    }
-  }
-  return count > 0 ? sum / count : 0;
+  const mean = duration > 0 ? area / duration : v.length === 1 && Number.isFinite(v[0]) ? v[0] : 0;
+  channelMeans.set(ch, { t, v, version, mean });
+  return mean;
 }
 
 /**

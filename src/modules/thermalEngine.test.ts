@@ -91,20 +91,23 @@ test('MOS conduction exposes an exact 25C reference independent of instantaneous
   assert.equal(hot.pLowCond25W, cold.pLowCond25W);
 });
 
-test('AC-coupling offset uses time-weighted mean for non-uniform sampling', () => {
+test('AC-coupling offset integrates contiguous time for both uniform and non-uniform data', () => {
   // Dense acquisition around 10 V must not outweigh a long 10 V plateau simply
   // because the logger used fewer samples at the beginning/end of the record.
-  const t = new Float64Array([0, 1, 9, 10]);
+  const t = new Float64Array([0, 1, 3, 4]);
   const v = new Float32Array([0, 10, 10, 0]);
   const ch = makeChannel('ac_irregular', 'Irregular AC', 'V', t, v);
   ch.coupling = 'AC';
   assert.equal(ch.metadata.isUniformSampling, false);
-  // Trapezoidal area = 5 + 80 + 5 = 90 V·s across 10 s.
-  assert.ok(Math.abs(computeChannelMean(ch) - 9) < 1e-6);
+  // Trapezoidal area = 5 + 20 + 5 = 30 V·s across 4 s.
+  assert.ok(Math.abs(computeChannelMean(ch) - 7.5) < 1e-6);
 
   const uniform = makeChannel('ac_uniform', 'Uniform AC', 'V', new Float64Array([0, 1, 2]), new Float32Array([0, 10, 0]));
   uniform.coupling = 'AC';
-  assert.ok(Math.abs(computeChannelMean(uniform) - 10 / 3) < 1e-6);
+  assert.equal(computeChannelMean(uniform), 5);
+
+  const gapped = makeChannel('ac_gap', 'Gapped AC', 'V', new Float64Array([0, 1, 2, 20, 21]), new Float32Array([2, 2, 2, 8, 8]));
+  assert.equal(computeChannelMean(gapped), 4);
 });
 
 test('parseSiUnitScale converts V/A/W SI prefixes accurately', () => {

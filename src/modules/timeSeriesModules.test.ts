@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 
 import { WaveformChannel } from '../types/models';
 import { analyzeSamplingQuality } from './qualityCheck';
-import { evaluateMathExpression } from './mathParser';
+import { evaluateMathExpression, previewMathExpression } from './mathParser';
+import { formatMetricScalarValue } from '../engine/canvasRenderer';
 import {
+  CUSTOM_MEASUREMENT_PRESETS,
+  MEASUREMENT_DEFINITIONS,
   computeMeasurements,
   evaluateCustomMeasurementDetailed,
 } from './measurements';
@@ -112,6 +115,62 @@ test('Math: normalizes mixed SI units (2 V + 500 mV = 2.5 V)', () => {
   assert.ok(Math.abs(res.v[0] - 2.5) < 1e-4, `Expected 2.5 V, got ${res.v[0]}`);
 });
 
+test('Math: every operator and function matches analytical ramp and angle references', () => {
+  const t = Float64Array.of(0, 0.001, 0.002, 0.004, 0.005);
+  const ramp = makeChannel('ramp', t, Float32Array.of(-2, 0, 2, 6, 8), 'V');
+  const degrees = makeChannel('degrees', t, Float32Array.of(-45, 0, 30, 45, 60), 'deg');
+  const current = makeChannel('current', t, new Float32Array(t.length).fill(500), 'mA');
+  const right = makeChannel('right', t, new Float32Array(t.length).fill(4000), 'mV');
+  const channels = { ramp, degrees, current, right };
+  const drawOrder = Object.keys(channels);
+  const check = (expression: string, unit: string, expected: number[]) => {
+    const result = evaluateMathExpression(expression, channels, drawOrder);
+    assert.equal(result.unit, unit, expression);
+    assert.equal(result.v.length, expected.length, expression);
+    expected.forEach((target, i) => {
+      if (Number.isNaN(target)) assert.ok(Number.isNaN(result.v[i]), `${expression}[${i}]`);
+      else assert.ok(Math.abs(result.v[i] - target) <= Math.max(1e-7, Math.abs(target) * 1e-7), `${expression}[${i}]: ${result.v[i]} vs ${target}`);
+    });
+  };
+  const constTrace = (v: number) => new Array<number>(t.length).fill(v);
+  check('+CH1 + CH4', 'V', [2, 4, 6, 10, 12]);
+  check('-CH1 - 1', 'V', [1, -1, -3, -7, -9]);
+  check('CH1 * CH3', 'W', [-1, 0, 1, 3, 4]);
+  check('CH1 / CH3', 'Ω', [-4, 0, 4, 12, 16]);
+  check('CH1^abs(-2)', 'V²', [4, 0, 4, 36, 64]);
+  assert.equal(previewMathExpression('CH1^abs(-2)', channels, drawOrder).inferredUnit, 'V²');
+  check('abs(CH1)', 'V', [2, 0, 2, 6, 8]);
+  check('sqrt(CH1^2)', 'V', [2, 0, 2, 6, 8]);
+  check('sin(CH2)', '', [-Math.SQRT1_2, 0, 0.5, Math.SQRT1_2, Math.sqrt(3) / 2]);
+  check('cos(CH2)', '', [Math.SQRT1_2, 1, Math.sqrt(3) / 2, Math.SQRT1_2, 0.5]);
+  check('tan(CH2)', '', [-1, 0, Math.sqrt(3) / 3, 1, Math.sqrt(3)]);
+  check('mean(CH1)', 'V', constTrace(3));
+  check('rms(CH1)', 'V', constTrace(Math.sqrt(52 / 3)));
+  check('min(CH1)', 'V', constTrace(-2));
+  check('max(CH1)', 'V', constTrace(8));
+  check('diff(CH1)', 'V', [NaN, 2, 2, 4, 2]);
+  check('deriv(CH1)', 'V/s', [NaN, 2000, 2000, 2000, 2000]);
+  check('deriv(mean(CH1))', 'V/s', [NaN, 0, 0, 0, 0]);
+  check('integ(CH1)', 'V·s', [0, -0.001, 0, 0.008, 0.015]);
+  check('movavg(CH1, 0.0015)', 'V', [-2, -1, 0.5, 4.5, 6.5]);
+  check('movrms(CH1, 0.0015)', 'V', [2, Math.sqrt(4 / 3), 1, Math.sqrt(21), Math.sqrt(43)]);
+  check('hypot(CH1, CH4)', 'V', [Math.sqrt(20), 4, Math.sqrt(20), Math.sqrt(52), Math.sqrt(80)]);
+  check('atan2(CH1, CH4)', 'rad', [-Math.atan(0.5), 0, Math.atan(0.5), Math.atan(1.5), Math.atan(2)]);
+  check('1 / CH1', '1/V', [-0.5, NaN, 0.5, 1 / 6, 0.125]);
+});
+
+test('Math: moving windows, derivative and integration handle a recording gap', () => {
+  const t = Float64Array.of(0, 1, 2, 10, 11);
+  const ch = makeChannel('gapped', t, Float32Array.of(2, 2, 2, 8, 8));
+  const calc = (expression: string) => Array.from(evaluateMathExpression(expression, { gapped: ch }, ['gapped']).v);
+  assert.deepEqual(calc('movavg(CH1,1)'), [2, 2, 2, NaN, 8]);
+  assert.deepEqual(calc('movrms(CH1,1)'), [2, 2, 2, NaN, 8]);
+  assert.deepEqual(calc('diff(4)'), [NaN, 0, 0, NaN, 0]);
+  assert.deepEqual(calc('integ(CH1)'), [0, 2, 4, NaN, 12]);
+  const isolated = makeChannel('isolated', t, Float32Array.of(2, 2, NaN, 8, 8));
+  assert.ok(Number.isNaN(evaluateMathExpression('CH1^0', { isolated }, ['isolated']).v[2]));
+});
+
 // 4. Math: cross-dimension V + A rejected
 test('Math: rejects cross-dimension addition V + A', () => {
   const t = new Float64Array([0, 0.01, 0.02, 0.03]);
@@ -180,6 +239,157 @@ test('Measure: out-of-record cursor or timeBounds window fails closed instead of
   assert.equal(outViewBounds.valid, false);
   assert.equal(outViewBounds.sampleCount, 0);
   assert.equal(outViewBounds.rms, null);
+});
+
+test('Measure: all built-in metrics and custom presets match an analytical PWM reference', () => {
+  const t = Float64Array.from({ length: 401 }, (_, i) => i * 1e-6);
+  const fallStarts = [34, 44, 54, 44];
+  const v = Float32Array.from(t, (_, i) => {
+    const phase = i % 100;
+    const fall = fallStarts[Math.floor(i / 100)] ?? fallStarts[0];
+    if (phase <= 10) return 0;
+    if (phase < 12) return 5 * (phase - 10);
+    if (phase === 15) return 12;
+    if (phase <= fall) return 10;
+    if (phase < fall + 4) return 10 - 2.5 * (phase - fall);
+    if (phase === fall + 7) return -1;
+    return 0;
+  });
+  const ch = makeChannel('reference_pwm', t, v);
+  const view = { startIndex: 0, endIndex: t.length };
+  const idle = { enabled: false, x1: null, x2: null, y1: null, y2: null, trackingChannel: null };
+  const m = computeMeasurements(ch, 'entire', view, idle);
+  // Per 100 µs period: the base pulse area is 350 V·µs, with +2 V·µs overdrive and -1 V·µs undershoot.
+  // Integrating v² on each linear segment gives 3200 + 730/3 V²·µs per period on average.
+  const rms = Math.sqrt((3200 + 730 / 3) / 100);
+  const expected = {
+    max: 12, min: -1, vpp: 13, average: 3.51, absAverage: 3.53, rms,
+    vtop: 10, vbase: 0, overshoot: 20, undershoot: 10,
+    frequency: 10000, period: 100e-6, riseTime: 1.6e-6, fallTime: 3.2e-6,
+    slewRateRise: 5e6, slewRateFall: 2.5e6,
+    posWidth: 35e-6, negWidth: 65e-6, dutyCycle: 35, maxDutyCycle: 45, minDutyCycle: 25,
+  };
+  assert.equal(m.cycleCount, 3);
+  for (const { key } of MEASUREMENT_DEFINITIONS) {
+    assert.ok(Object.hasOwn(expected, key), `Missing reference for ${key}`);
+    const target = expected[key as keyof typeof expected];
+    const actual = m[key];
+    const tolerance = Math.max(1e-13, Math.abs(target) * 1e-9);
+    assert.ok(typeof actual === 'number' && Math.abs(actual - target) <= tolerance, `${key}: ${actual} vs ${target}`);
+  }
+
+  const customExpected = { CF: 12 / rms, Vac_rms: Math.sqrt(rms * rms - 3.51 ** 2), FF: rms / 3.53, 'ΔDuty': 20, SlewSym: 2 };
+  for (const preset of CUSTOM_MEASUREMENT_PRESETS) {
+    assert.ok(Object.hasOwn(customExpected, preset.shortLabel), `Missing preset reference for ${preset.shortLabel}`);
+    const target = customExpected[preset.shortLabel as keyof typeof customExpected];
+    const custom = evaluateCustomMeasurementDetailed({ ...preset, id: preset.shortLabel }, ch, m, 'entire', view, idle);
+    assert.ok(custom.valid && custom.value !== null && Math.abs(custom.value - target) <= Math.abs(target) * 1e-6,
+      `${preset.shortLabel}: ${custom.value} vs ${target}`);
+  }
+});
+
+test('Measure: constant traces and single pulses report only the timing they contain', () => {
+  const t = Float64Array.from({ length: 101 }, (_, i) => i * 1e-6);
+  const view = { startIndex: 0, endIndex: t.length };
+  const idle = { enabled: false, x1: null, x2: null, y1: null, y2: null, trackingChannel: null };
+  const dc = makeChannel('dc', t, new Float32Array(t.length).fill(-2));
+  const dcResult = computeMeasurements(dc, 'entire', view, idle);
+  assert.equal(dcResult.average, -2);
+  assert.equal(dcResult.rms, 2);
+  assert.equal(dcResult.absAverage, 2);
+  for (const { key, group } of MEASUREMENT_DEFINITIONS) {
+    if (group === 'timing') assert.equal(dcResult[key], null, key);
+  }
+
+  const pulse = makeChannel('single_pulse', t, Float32Array.from(t, (_, i) => i >= 10 && i < 50 ? 10 : 0));
+  const m = computeMeasurements(pulse, 'entire', view, idle);
+  assert.ok(m.posWidth !== null && Math.abs(m.posWidth - 40e-6) < 1e-12);
+  for (const key of ['frequency', 'period', 'dutyCycle', 'maxDutyCycle', 'minDutyCycle'] as const) {
+    assert.equal(m[key], null, key);
+  }
+});
+
+test('Measure: uniformly sampled pulse uses physical duration in whole, view and cursor gates', () => {
+  const ch = makeChannel('pulse', new Float64Array([0, 1, 2, 3]), new Float32Array([0, 0, 10, 0]));
+  const view = { startIndex: 0, endIndex: 3 };
+  const idle = { enabled: false, x1: null, x2: null, y1: null, y2: null, trackingChannel: null };
+  const entire = computeMeasurements(ch, 'entire', view, idle);
+  assert.equal(entire.average, 10 / 3);
+  assert.ok(Math.abs(entire.rms! - Math.sqrt(200 / 9)) < 1e-9);
+
+  const clipped = computeMeasurements(ch, 'view', view, idle, { tStart: 0, tEnd: 2 });
+  assert.equal(clipped.average, 2.5);
+  assert.ok(Math.abs(clipped.rms! - Math.sqrt(50 / 3)) < 1e-9);
+  const custom = (expression: string) => evaluateCustomMeasurementDetailed(
+    { id: expression, label: expression, shortLabel: expression, expression, unitType: 'signal' },
+    ch, clipped, 'view', view, idle, { tStart: 0, tEnd: 2 }
+  ).value;
+  assert.equal(custom('mean(x)'), clipped.average);
+  assert.ok(Math.abs(custom('rms(x)')! - clipped.rms!) < 1e-6);
+  assert.ok(Math.abs(custom('crest')! - 10 / clipped.rms!) < 1e-6);
+
+  const subSample = computeMeasurements(ch, 'cursors', view, { ...idle, enabled: true, x1: 1.75, x2: 1.25 });
+  assert.equal(subSample.average, 5);
+  assert.equal(subSample.coveragePct, 100);
+  const dcTri = makeChannel('triangle', new Float64Array([0, 1, 2]), new Float32Array([0, 10, 0]));
+  assert.equal(computeMeasurements(dcTri, 'entire', view, idle).average, 5);
+  dcTri.coupling = 'AC';
+  assert.equal(computeMeasurements(dcTri, 'entire', view, idle).average, 0);
+
+  const bipolar = makeChannel('bipolar', new Float64Array([0, 1]), new Float32Array([-5, 5]));
+  const measured = computeMeasurements(bipolar, 'entire', view, idle);
+  assert.equal(measured.average, 0);
+  assert.equal(measured.absAverage, 2.5);
+  assert.equal(formatMetricScalarValue(0.5, 'signal', 'mV'), '500.000 µV');
+});
+
+test('Measure: time coverage accounts for gaps, clipping and isolated points', () => {
+  const ch = makeChannel('gapped', new Float64Array([0, 1, 2, 10, 11]), new Float32Array([2, 2, 2, 8, 8]));
+  const view = { startIndex: 0, endIndex: 5 };
+  const cursors = { enabled: true, x1: -1, x2: 14, y1: null, y2: null, trackingChannel: null };
+  const whole = computeMeasurements(ch, 'cursors', view, cursors);
+  assert.equal(whole.average, 4);
+  assert.equal(whole.gapCount, 1);
+  assert.equal(whole.coveragePct, 20);
+
+  const isolated = computeMeasurements(ch, 'cursors', view, { ...cursors, x1: 2, x2: 10 });
+  assert.equal(isolated.max, 8);
+  assert.equal(isolated.coveragePct, 0);
+  assert.equal(isolated.average, null);
+  assert.equal(isolated.rms, null);
+  const zeroWidth = computeMeasurements(ch, 'cursors', view, { ...cursors, x1: 0.5, x2: 0.5 });
+  assert.equal(zeroWidth.status, 'INSUFFICIENT_DATA');
+  const yOnly = computeMeasurements(ch, 'cursors', view, { ...cursors, mode: 'y' });
+  assert.equal(yOnly.status, 'NO_OVERLAP');
+});
+
+test('Math: mean and RMS match whole-record Measure on uniform and gapped captures', () => {
+  const ch = makeChannel('pulse', new Float64Array([0, 1, 2]), new Float32Array([0, 0, 10]));
+  const gapped = makeChannel('gapped', new Float64Array([0, 1, 2, 10, 11]), new Float32Array([2, 2, 2, 8, 8]));
+  const idle = { enabled: false, x1: null, x2: null, y1: null, y2: null, trackingChannel: null };
+  for (const channel of [ch, gapped]) {
+    const view = { startIndex: 0, endIndex: channel.t.length };
+    const m = computeMeasurements(channel, 'entire', view, idle);
+    const calc = (expression: string) => evaluateMathExpression(expression, { [channel.id]: channel }, [channel.id]).v[0];
+    assert.ok(Math.abs(calc('mean(CH1)') - m.average!) < 1e-6);
+    assert.ok(Math.abs(calc('rms(CH1)') - m.rms!) < 1e-6);
+    assert.equal(calc('rms(-4)'), 4);
+  }
+  const isolated = makeChannel('isolated', new Float64Array([0, 1, 2, 3]), new Float32Array([2, NaN, NaN, 8]));
+  assert.ok(evaluateMathExpression('mean(CH1)', { isolated }, ['isolated']).v.every(Number.isNaN));
+});
+
+test('Measure: per-cycle RMS integrates between the two threshold crossings', () => {
+  const t = Float64Array.from({ length: 11 }, (_, i) => i);
+  const ch = makeChannel('uneven_rise', t, new Float32Array([0, 10, 10, 0, 0, 0, 1, 10, 10, 0, 0]));
+  const view = { startIndex: 0, endIndex: 11 };
+  const idle = { enabled: false, x1: null, x2: null, y1: null, y2: null, trackingChannel: null };
+  const m = computeMeasurements(ch, 'entire', view, idle);
+  const secondCrossing = 6 + 4 / 9;
+  const expectedRms = Math.sqrt((175 / 6 + 100 + 100 / 3 + 1 / 3 + (31 / 3) * (4 / 9)) / (secondCrossing - 0.5));
+  assert.equal(m.cycleCount, 1);
+  assert.ok(Math.abs(m.frequency! - 1 / (secondCrossing - 0.5)) < 1e-9);
+  assert.ok(Math.abs(m.cycleStats?.rms?.mean! - expectedRms) < 1e-9);
 });
 
 // 7. Measure: non-uniform continuous signal produces consistent time-weighted average and rms

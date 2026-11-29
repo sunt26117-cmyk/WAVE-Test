@@ -425,6 +425,7 @@ function safeDiv(a: number, b: number): number {
 }
 
 function safePow(a: number, b: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return NaN;
   const r = Math.pow(a, b);
   return isFinite(r) ? r : NaN;
 }
@@ -595,8 +596,22 @@ export function evaluateRPN(
   sampleCount: number,
   dt: number,
   baseTimeArray?: Float64Array,
-  scalarVariables?: Record<string, number>
+  scalarVariables?: Record<string, number>,
+  gapThresholdOverride?: number
 ): Float32Array {
+  return evaluateRPNResult(rpn, channels, channelAliases, sampleCount, dt, baseTimeArray, scalarVariables, gapThresholdOverride).values;
+}
+
+function evaluateRPNResult(
+  rpn: Token[],
+  channels: Record<string, WaveformChannel>,
+  channelAliases: Record<string, string>,
+  sampleCount: number,
+  dt: number,
+  baseTimeArray?: Float64Array,
+  scalarVariables?: Record<string, number>,
+  gapThresholdOverride?: number
+): { values: Float32Array; unit: string } {
   const baseTb =
     baseTimeArray && baseTimeArray.length > 0
       ? inspectTimebase(baseTimeArray, 0, baseTimeArray.length - 1, DEFAULT_SAMPLING_GAP_FACTOR)
@@ -606,7 +621,7 @@ export function evaluateRPN(
       `基准时间轴在索引 ${baseTb.nonMonotonicIndex ?? '?'} 处存在非单调、重复或 NaN/Inf 时间戳，已阻止 Math 运算。`
     );
   }
-  const baseGapLimit = baseTb ? baseTb.gapThresholdSec : Infinity;
+  const baseGapLimit = gapThresholdOverride ?? baseTb?.gapThresholdSec ?? Infinity;
 
   const stack: OperandValue[] = [];
 
@@ -858,10 +873,8 @@ export function evaluateRPN(
             }
           }
 
-          if (totalDt > 1e-18) {
+          if (totalDt > 0) {
             res[i] = fn === 'movrms' ? Math.sqrt(Math.max(0, totalInt / totalDt)) : totalInt / totalDt;
-          } else {
-            res[i] = fn === 'movrms' ? Math.abs(vi) : vi;
           }
         }
         stack.push({ isScalar: false, val: res, unit: arg1.unit });
@@ -906,73 +919,27 @@ export function evaluateRPN(
       } else if (fn === 'mean' || fn === 'rms' || fn === 'min' || fn === 'max') {
         let scalar = NaN;
         if (arg.isScalar) {
-          scalar = arg.val;
+          scalar = fn === 'rms' ? Math.abs(arg.val) : arg.val;
         } else {
           const src = arg.val;
           if (fn === 'mean' || fn === 'rms') {
-            let sum = 0;
-            let sumSq = 0;
-            let count = 0;
-            let invalidCount = 0;
-            let gapCount = 0;
-            let trapSum = 0;
-            let trapSqSum = 0;
-            let totalDtWeight = 0;
-            let minDtObserved = Infinity;
-            let maxDtObserved = 0;
-            let prevVal: number | null = null;
-            let prevTime: number | null = null;
+            let integral = 0;
+            let duration = 0;
             const hasTime = !!baseTimeArray && baseTimeArray.length === sampleCount;
+            const square = fn === 'rms';
+            for (let i = 1; i < sampleCount; i++) {
+              const prev = src[i - 1];
+              const current = src[i];
+              const stepDt = hasTime ? baseTimeArray[i] - baseTimeArray[i - 1] : dt;
+              if (!(stepDt > 0) || !Number.isFinite(stepDt) || stepDt > baseGapLimit ||
+                  !Number.isFinite(prev) || !Number.isFinite(current)) continue;
 
-            for (let i = 0; i < sampleCount; i++) {
-              const val = src[i];
-              const ti = hasTime ? baseTimeArray[i] : NaN;
-              if (isFinite(val) && (!hasTime || isFinite(ti))) {
-                sum += val;
-                sumSq += val * val;
-                count++;
-                if (hasTime && prevVal !== null && prevTime !== null) {
-                  const stepDt = ti - prevTime;
-                  if (stepDt > 0) {
-                    if (Number.isFinite(baseGapLimit) && stepDt > baseGapLimit) {
-                      gapCount++;
-                    } else {
-                      if (stepDt < minDtObserved) minDtObserved = stepDt;
-                      if (stepDt > maxDtObserved) maxDtObserved = stepDt;
-                      trapSum += 0.5 * (prevVal + val) * stepDt;
-                      trapSqSum += ((prevVal * prevVal + prevVal * val + val * val) / 3) * stepDt;
-                      totalDtWeight += stepDt;
-                    }
-                  }
-                }
-                prevVal = val;
-                prevTime = ti;
-              } else {
-                invalidCount++;
-                prevVal = null;
-                prevTime = null;
-              }
+              integral += (square ? (prev * prev + prev * current + current * current) / 3 : (prev + current) / 2) * stepDt;
+              duration += stepDt;
             }
-
-            const hasVaryingDt =
-              isFinite(minDtObserved) && maxDtObserved > 0 && minDtObserved < maxDtObserved * 0.98;
-            const useTimeWeighted =
-              hasTime &&
-              totalDtWeight > 0 &&
-              (baseTb?.isUniform === false || hasVaryingDt || gapCount > 0 || invalidCount > 0);
-
-            if (fn === 'mean') {
-              scalar = useTimeWeighted
-                ? trapSum / totalDtWeight
-                : count > 0
-                ? sum / count
-                : NaN;
-            } else {
-              scalar = useTimeWeighted
-                ? Math.sqrt(Math.max(0, trapSqSum / totalDtWeight))
-                : count > 0
-                ? Math.sqrt(sumSq / count)
-                : NaN;
+            if (duration > 0) {
+              const moment = integral / duration;
+              scalar = square ? Math.sqrt(Math.max(0, moment)) : moment;
             }
           } else if (fn === 'min') {
             let m = Infinity;
@@ -1021,7 +988,7 @@ export function evaluateRPN(
             prevFiniteIdx = -1;
             continue;
           }
-          if (prevFiniteIdx === i - 1) {
+          if (prevFiniteIdx >= 0) {
             const stepDt = timeAt(i) - timeAt(i - 1);
             if (isFinite(stepDt) && stepDt > 0 && (!Number.isFinite(baseGapLimit) || stepDt <= baseGapLimit)) {
               const prevVal = (arg.isScalar ? arg.val : arg.val[i - 1]) * unitScale;
@@ -1043,34 +1010,15 @@ export function evaluateRPN(
         const outUnit = fn === 'deriv' ? (arg.unit ? `${arg.unit}/s` : '1/s') : arg.unit;
         const res = new Float32Array(sampleCount);
         res.fill(NaN);
-        if (!arg.isScalar) {
-          const src = arg.val;
-          res[0] = NaN;
-          for (let i = 1; i < sampleCount; i++) {
-            const hasTime = !!baseTimeArray && i < baseTimeArray.length;
-            if (fn === 'deriv') {
-              if (!hasTime) {
-                res[i] = NaN;
-                continue;
-              }
-              const rawStepDt = baseTimeArray![i] - baseTimeArray![i - 1];
-              if (!isFinite(rawStepDt) || rawStepDt <= 1e-18) {
-                res[i] = NaN;
-                continue;
-              }
-              if (Number.isFinite(baseGapLimit) && rawStepDt > baseGapLimit) {
-                res[i] = NaN;
-                continue;
-              }
-              res[i] = isFinite(src[i]) && isFinite(src[i - 1]) ? (src[i] - src[i - 1]) / rawStepDt : NaN;
-            } else {
-              if (hasTime && Number.isFinite(baseGapLimit) && baseTimeArray![i] - baseTimeArray![i - 1] > baseGapLimit) {
-                res[i] = NaN;
-                continue;
-              }
-              res[i] = isFinite(src[i]) && isFinite(src[i - 1]) ? src[i] - src[i - 1] : NaN;
-            }
-          }
+        const hasTime = baseTimeArray?.length === sampleCount;
+        for (let i = 1; i < sampleCount; i++) {
+          const stepDt = hasTime ? baseTimeArray[i] - baseTimeArray[i - 1] : dt;
+          if (!Number.isFinite(stepDt) || stepDt <= 0 || stepDt > baseGapLimit) continue;
+          const previous = arg.isScalar ? arg.val : arg.val[i - 1];
+          const current = arg.isScalar ? arg.val : arg.val[i];
+          if (!Number.isFinite(previous) || !Number.isFinite(current)) continue;
+          const delta = current - previous;
+          res[i] = fn === 'deriv' ? delta / stepDt : delta;
         }
         stack.push({ isScalar: false, val: res, unit: outUnit });
       }
@@ -1086,9 +1034,9 @@ export function evaluateRPN(
   if (finalResult.isScalar) {
     const arr = new Float32Array(sampleCount);
     arr.fill(finalResult.val);
-    return arr;
+    return { values: arr, unit: finalResult.unit };
   }
-  return finalResult.val as Float32Array;
+  return { values: finalResult.val, unit: finalResult.unit };
 }
 
 /**
@@ -1163,9 +1111,14 @@ export function inferUnitFromRpn(
       const a = unitStack.pop() ?? { unit: '' };
       if (fn === 'sin' || fn === 'cos' || fn === 'tan') {
         const trig = resolveTrigArgument(a.unit, fn);
-        unitStack.push({ unit: trig.outUnit });
+        const scalarVal = a.scalarVal === undefined ? undefined : Math[fn](a.scalarVal * trig.scale);
+        unitStack.push({ unit: trig.outUnit, scalarVal });
       } else if (fn === 'sqrt') {
-        unitStack.push({ unit: resolveSqrtUnit(a.unit) });
+        const scalarVal = a.scalarVal === undefined ? undefined : safeSqrt(a.scalarVal);
+        unitStack.push({ unit: resolveSqrtUnit(a.unit), scalarVal });
+      } else if (fn === 'abs' || fn === 'rms' || fn === 'mean' || fn === 'min' || fn === 'max') {
+        const scalarVal = a.scalarVal === undefined || (fn !== 'abs' && fn !== 'rms') ? a.scalarVal : Math.abs(a.scalarVal);
+        unitStack.push({ unit: a.unit, scalarVal });
       } else if (fn === 'deriv') {
         unitStack.push({ unit: a.unit ? `${a.unit}/s` : '1/s' });
       } else if (fn === 'integ') {
@@ -1306,8 +1259,7 @@ export function evaluateMathExpression(
   const sampleCount = baseCh.v.length;
   const dt = baseCh.dt || (baseCh.t.length > 1 ? baseCh.t[1] - baseCh.t[0] : 1e-4);
 
-  const v = evaluateRPN(rpn, channels, channelAliases, sampleCount, dt, baseCh.t);
-  const inferredUnit = inferUnitFromRpn(rpn, channels, channelAliases);
+  const { values: v, unit } = evaluateRPNResult(rpn, channels, channelAliases, sampleCount, dt, baseCh.t);
 
   // Compute min/max and count NaNs for scaling & audit
   let min = Infinity;
@@ -1331,7 +1283,7 @@ export function evaluateMathExpression(
   return {
     id: channelId,
     name: channelName,
-    unit: inferredUnit,
+    unit,
     color: '#ff007f', // distinctive magenta/pink for math
     visible: true,
     t: baseCh.t,

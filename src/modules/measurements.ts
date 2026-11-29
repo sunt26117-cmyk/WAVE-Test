@@ -3,7 +3,7 @@
  * Computes 18 built-in engineering parameters plus extensible custom user metrics:
  *   Voltage: Max, Min, Vpp, Mean, |V| Mean (Abs Mean), RMS, Vtop, Vbase, Overshoot (%)
  *   Timing:  Frequency, Period, Rise Time (10-90%), Fall Time (90-10%), +Width, -Width, Duty Cycle, Max Duty, Min Duty (%)
- * Uses time-weighted trapezoidal integrals for non-uniform / variable-step captures.
+ * Integrates the piecewise-linear waveform over the selected time window.
  */
 
 import {
@@ -105,6 +105,7 @@ interface GatedSampleSlice {
   status: MeasurementStatus;
   t: Float64Array;
   v: Float32Array;
+  requestedDuration: number;
   reason?: string;
 }
 
@@ -144,6 +145,7 @@ function extractGatedSamples(
     status,
     t: new Float64Array(0),
     v: new Float32Array(0),
+    requestedDuration: 0,
     reason,
   });
 
@@ -175,10 +177,10 @@ function extractGatedSamples(
         outT[i - s] = t[i];
         outV[i - s] = valAt(i);
       }
-      return { hasOverlap: true, status: 'OK', t: outT, v: outV };
+      return { hasOverlap: true, status: 'OK', t: outT, v: outV, requestedDuration: t[e] - t[s] };
     }
   } else if (gate === 'cursors') {
-    if (!cursors.enabled || cursors.x1 === null || cursors.x2 === null) {
+    if (!cursors.enabled || cursors.mode === 'off' || cursors.mode === 'y' || cursors.x1 === null || cursors.x2 === null) {
       return mkFail('NO_OVERLAP', 'Cursors gate active, but X cursors are disabled or unset.');
     }
     wStart = Math.min(cursors.x1, cursors.x2);
@@ -190,12 +192,13 @@ function extractGatedSamples(
       outT[i] = t[i];
       outV[i] = valAt(i);
     }
-    return { hasOverlap: true, status: 'OK', t: outT, v: outV };
+    return { hasOverlap: true, status: 'OK', t: outT, v: outV, requestedDuration: t[totalN - 1] - t[0] };
   }
 
   if (wStart === null || wEnd === null || !Number.isFinite(wStart) || !Number.isFinite(wEnd) || wEnd < wStart) {
     return mkFail('INVALID', 'Invalid gate window bounds.');
   }
+  if (wStart === wEnd) return mkFail('INSUFFICIENT_DATA', 'Selected gate has zero duration.');
   const tFirst = t[0];
   const tLast = t[totalN - 1];
   if (wEnd < tFirst || wStart > tLast) {
@@ -220,50 +223,37 @@ function extractGatedSamples(
   }
   const lastIn = lo - 1;
 
-  const tList: number[] = [];
-  const vList: number[] = [];
-
-  if (wEnd > wStart && firstIn > lastIn) {
-    // Sub-sample window strictly inside interval [firstIn - 1, firstIn]
-    const kLeft = firstIn - 1;
-    const kRight = firstIn;
-    if (kLeft >= 0 && kRight < totalN) {
-      const vS = interpolateWindowEndpoint(t, valAt, kLeft, kRight, wStart, gapThreshold);
-      const vE = interpolateWindowEndpoint(t, valAt, kLeft, kRight, wEnd, gapThreshold);
-      if (vS !== null && vE !== null) {
-        tList.push(wStart, wEnd);
-        vList.push(vS, vE);
-      }
-    }
-  } else {
-    if (firstIn > 0 && (firstIn >= totalN || wStart < t[firstIn] - 1e-15)) {
-      const vS = interpolateWindowEndpoint(t, valAt, firstIn - 1, firstIn, wStart, gapThreshold);
-      if (vS !== null) {
-        tList.push(wStart);
-        vList.push(vS);
-      }
-    }
-    for (let i = firstIn; i <= lastIn; i++) {
-      tList.push(t[i]);
-      vList.push(valAt(i));
-    }
-    if (lastIn >= 0 && lastIn + 1 < totalN && wEnd > t[lastIn] + 1e-15) {
-      const vE = interpolateWindowEndpoint(t, valAt, lastIn, lastIn + 1, wEnd, gapThreshold);
-      if (vE !== null) {
-        tList.push(wEnd);
-        vList.push(vE);
-      }
-    }
-  }
-
-  if (tList.length === 0) {
+  const startValue = wStart < t[firstIn]
+    ? interpolateWindowEndpoint(t, valAt, firstIn - 1, firstIn, wStart, gapThreshold)
+    : null;
+  const endValue = wEnd > t[lastIn]
+    ? interpolateWindowEndpoint(t, valAt, lastIn, lastIn + 1, wEnd, gapThreshold)
+    : null;
+  const length = lastIn - firstIn + 1 + Number(startValue !== null) + Number(endValue !== null);
+  if (length === 0) {
     return mkFail('NO_OVERLAP', 'No valid contiguous samples overlap the selected gate window.');
+  }
+  const outT = new Float64Array(length);
+  const outV = new Float32Array(length);
+  let index = 0;
+  if (startValue !== null) {
+    outT[index] = wStart;
+    outV[index++] = startValue;
+  }
+  for (let i = firstIn; i <= lastIn; i++) {
+    outT[index] = t[i];
+    outV[index++] = valAt(i);
+  }
+  if (endValue !== null) {
+    outT[index] = wEnd;
+    outV[index] = endValue;
   }
   return {
     hasOverlap: true,
     status: 'OK',
-    t: Float64Array.from(tList),
-    v: Float32Array.from(vList),
+    t: outT,
+    v: outV,
+    requestedDuration: wEnd - wStart,
   };
 }
 
@@ -534,7 +524,6 @@ export function computeMeasurements(
   const timeEnd = t[endIdx];
 
   if (sampleCount < 2) {
-    const singleInvalid = sampleCount === 1 && !isFinite(valAt(0)) ? 1 : 0;
     return {
       ...emptyMeasurements(
         channel,
@@ -546,17 +535,13 @@ export function computeMeasurements(
         sampleCount,
         'INSUFFICIENT_DATA'
       ),
-      coveragePct: singleInvalid === 0 && sampleCount === 1 ? 100 : 0,
-      invalidSampleCount: singleInvalid,
+      invalidSampleCount: Number(!isFinite(valAt(0))),
     };
   }
 
   // Pass 1: Segmented statistics + time-weighted trapezoidal integrals (never integrate across gaps or NaNs)
   let min = Infinity;
   let max = -Infinity;
-  let sum = 0;
-  let sumAbs = 0;
-  let sumSq = 0;
   let validCount = 0;
   let invalidSampleCount = 0;
   let gapCount = 0;
@@ -565,8 +550,6 @@ export function computeMeasurements(
   let trapAbsSum = 0;
   let trapSqSum = 0;
   let totalDtWeight = 0;
-  let minDtObserved = Infinity;
-  let maxDtObserved = 0;
   let prevValidVal: number | null = null;
   let prevValidTime: number | null = null;
 
@@ -576,9 +559,6 @@ export function computeMeasurements(
     if (isFinite(val) && isFinite(ti)) {
       if (val < min) min = val;
       if (val > max) max = val;
-      sum += val;
-      sumAbs += Math.abs(val);
-      sumSq += val * val;
       validCount++;
 
       if (prevValidVal !== null && prevValidTime !== null) {
@@ -588,8 +568,6 @@ export function computeMeasurements(
             // Sampling gap: break segment continuity, do not integrate across missing region
             gapCount++;
           } else {
-            if (dt < minDtObserved) minDtObserved = dt;
-            if (dt > maxDtObserved) maxDtObserved = dt;
             trapSum += 0.5 * (prevValidVal + val) * dt;
             // Exact integral of |linear(t)| across segment
             if ((prevValidVal >= 0 && val >= 0) || (prevValidVal <= 0 && val <= 0)) {
@@ -597,9 +575,7 @@ export function computeMeasurements(
             } else {
               const abs0 = Math.abs(prevValidVal);
               const abs1 = Math.abs(val);
-              const denom = abs0 + abs1;
-              const tZeroFrac = denom > 1e-18 ? abs0 / denom : 0.5;
-              trapAbsSum += 0.5 * abs0 * (dt * tZeroFrac) + 0.5 * abs1 * (dt * (1 - tZeroFrac));
+              trapAbsSum += 0.5 * (abs0 * abs0 + abs1 * abs1) / (abs0 + abs1) * dt;
             }
             // Exact integral of linear^2(t) over [a, b]: (a^2 + a*b + b^2) / 3 * dt
             trapSqSum += ((prevValidVal * prevValidVal + prevValidVal * val + val * val) / 3) * dt;
@@ -633,16 +609,10 @@ export function computeMeasurements(
     };
   }
 
-  const coveragePct = sampleCount > 0 ? (validCount / sampleCount) * 100 : 0;
-  const hasVaryingDt =
-    isFinite(minDtObserved) && maxDtObserved > 0 && minDtObserved < maxDtObserved * 0.98;
-  const useTimeWeighted =
-    totalDtWeight > 0 &&
-    (channel.metadata?.isUniformSampling === false || hasVaryingDt || gapCount > 0 || invalidSampleCount > 0);
-
-  const average = useTimeWeighted ? trapSum / totalDtWeight : sum / validCount;
-  const absAverage = useTimeWeighted ? trapAbsSum / totalDtWeight : sumAbs / validCount;
-  const rms = useTimeWeighted ? Math.sqrt(Math.max(0, trapSqSum / totalDtWeight)) : Math.sqrt(sumSq / validCount);
+  const coveragePct = gated.requestedDuration > 0 ? Math.min(100, (totalDtWeight / gated.requestedDuration) * 100) : 0;
+  const average = totalDtWeight > 0 ? trapSum / totalDtWeight : null;
+  const absAverage = totalDtWeight > 0 ? trapAbsSum / totalDtWeight : null;
+  const rms = totalDtWeight > 0 ? Math.sqrt(Math.max(0, trapSqSum / totalDtWeight)) : null;
   const vpp = max - min;
   const peak = Math.max(Math.abs(max), Math.abs(min));
   const { vtop, vbase } = estimateHistogramTopBase(valAt, startIdx, endIdx, min, max);
@@ -670,6 +640,8 @@ export function computeMeasurements(
   let cycleCount = 0;
   const cycleStats: Partial<Record<MeasurementMetricKey, CycleStatSummary>> = {};
   const statusNotes: string[] = [];
+
+  if (totalDtWeight === 0) statusNotes.push('No continuous time interval for Mean, Abs Mean or RMS.');
 
   if (gapCount > 0) {
     statusNotes.push(`Detected ${gapCount} sampling gap(s); segmented integration & edge detection applied.`);
@@ -1008,33 +980,27 @@ export function computeMeasurements(
         const idxA = Math.max(startIdx, r0.sampleIdx);
         const idxB = Math.min(endIdx, r1.sampleIdx);
         if (idxB > idxA) {
-          let cMin = Infinity;
-          let cMax = -Infinity;
+          let cMin = midLevel;
+          let cMax = midLevel;
           let cSqInt = 0;
-          let cDtTot = 0;
-          let cSumSq = 0;
-          let cCnt = 0;
+          let prevTime = r0.time;
+          let prevValue = midLevel;
           for (let idx = idxA; idx <= idxB; idx++) {
-            const vCur = valAt(idx);
-            if (!isFinite(vCur)) continue;
+            // The crossing ends the cycle inside the last sample interval.
+            const vCur = idx === idxB ? midLevel : valAt(idx);
+            const currentTime = idx === idxB ? r1.time : t[idx];
+            const dt = currentTime - prevTime;
+            cSqInt += ((prevValue * prevValue + prevValue * vCur + vCur * vCur) / 3) * dt;
             if (vCur < cMin) cMin = vCur;
             if (vCur > cMax) cMax = vCur;
-            cSumSq += vCur * vCur;
-            cCnt++;
-            if (idx > idxA) {
-              const vPrv = valAt(idx - 1);
-              const dtC = t[idx] - t[idx - 1];
-              if (isFinite(vPrv) && dtC > 0 && (!Number.isFinite(gapThreshold) || dtC <= gapThreshold)) {
-                cSqInt += ((vPrv * vPrv + vPrv * vCur + vCur * vCur) / 3) * dtC;
-                cDtTot += dtC;
-              }
-            }
+            prevTime = currentTime;
+            prevValue = vCur;
           }
-          if (cCnt >= 2 && isFinite(cMin) && isFinite(cMax)) {
+          if (isFinite(cSqInt)) {
             cycMaxArr.push(cMax);
             cycMinArr.push(cMin);
             cycVppArr.push(cMax - cMin);
-            cycRmsArr.push(cDtTot > 0 ? Math.sqrt(Math.max(0, cSqInt / cDtTot)) : Math.sqrt(cSumSq / cCnt));
+            cycRmsArr.push(Math.sqrt(Math.max(0, cSqInt / pSec)));
             if (baseAmp > 1e-12) {
               cycOvshArr.push(Math.max(0, ((cMax - vtop) / baseAmp) * 100));
               cycUnshArr.push(Math.max(0, ((vbase - cMin) / baseAmp) * 100));
@@ -1121,12 +1087,12 @@ export function computeMeasurements(
       }
     }
 
-    if (cycleDuties.length > 0) {
-      maxDutyCycle = Math.max(...cycleDuties);
-      minDutyCycle = Math.min(...cycleDuties);
-      dutyCycle = cycleDuties.reduce((a, b) => a + b, 0) / cycleDuties.length;
-      const dStat = summarizeCycleDistribution(cycleDuties);
-      if (dStat) cycleStats.dutyCycle = dStat;
+    const dStat = summarizeCycleDistribution(cycleDuties);
+    if (dStat) {
+      maxDutyCycle = dStat.max;
+      minDutyCycle = dStat.min;
+      dutyCycle = dStat.mean;
+      cycleStats.dutyCycle = dStat;
     } else if (posWidth !== null && period !== null && period > 0) {
       dutyCycle = Math.max(0, Math.min(100, (posWidth / period) * 100));
     }
@@ -1251,53 +1217,17 @@ export function computeMeasurements(
 function aggregateTimeWeightedMean(
   t: Float64Array,
   v: Float32Array,
-  gapThreshold: number,
-  isUniformMetadata?: boolean
+  gapThreshold: number
 ): number | null {
-  const n = Math.min(t.length, v.length);
-  let sum = 0;
-  let cnt = 0;
-  let invalidCount = 0;
-  let gapCount = 0;
   let trapSum = 0;
   let totalDt = 0;
-  let minDt = Infinity;
-  let maxDt = 0;
-  let prevVal: number | null = null;
-  let prevTime: number | null = null;
-
-  for (let i = 0; i < n; i++) {
-    const val = v[i];
-    const ti = t[i];
-    if (isFinite(val) && isFinite(ti)) {
-      sum += val;
-      cnt++;
-      if (prevVal !== null && prevTime !== null) {
-        const dt = ti - prevTime;
-        if (dt > 0) {
-          if (Number.isFinite(gapThreshold) && dt > gapThreshold) {
-            gapCount++;
-          } else {
-            if (dt < minDt) minDt = dt;
-            if (dt > maxDt) maxDt = dt;
-            trapSum += 0.5 * (prevVal + val) * dt;
-            totalDt += dt;
-          }
-        }
-      }
-      prevVal = val;
-      prevTime = ti;
-    } else {
-      invalidCount++;
-      prevVal = null;
-      prevTime = null;
-    }
+  for (let i = 1; i < Math.min(t.length, v.length); i++) {
+    const dt = t[i] - t[i - 1];
+    if (!(dt > 0) || dt > gapThreshold || !Number.isFinite(v[i - 1]) || !Number.isFinite(v[i])) continue;
+    trapSum += 0.5 * (v[i - 1] + v[i]) * dt;
+    totalDt += dt;
   }
-  if (cnt === 0) return null;
-  const hasVaryingDt = isFinite(minDt) && maxDt > 0 && minDt < maxDt * 0.98;
-  const useTimeWeighted =
-    totalDt > 0 && (isUniformMetadata === false || hasVaryingDt || gapCount > 0 || invalidCount > 0);
-  return useTimeWeighted ? trapSum / totalDt : sum / cnt;
+  return totalDt > 0 ? trapSum / totalDt : null;
 }
 
 /**
@@ -1387,6 +1317,7 @@ export function evaluateCustomMeasurementDetailed(
       maxduty: meas.maxDutyCycle ?? NaN,
       minduty: meas.minDutyCycle ?? NaN,
       peak: meas.peak ?? NaN,
+      crest: meas.rms && meas.rms > 0 ? (meas.peak ?? NaN) / meas.rms : NaN,
     };
 
     const channelsMap: Record<string, WaveformChannel> = {
@@ -1396,20 +1327,14 @@ export function evaluateCustomMeasurementDetailed(
     const tokens = tokenizeMath(def.expression, aliases, channelsMap);
     const rpn = toRPN(tokens);
     const dt = channel.dt || (sliceLen > 1 ? (sliceT[sliceLen - 1] - sliceT[0]) / (sliceLen - 1) : 1e-4);
-    const outArr = evaluateRPN(rpn, channelsMap, aliases, sliceLen, dt, sliceT, scalarVars);
-
-    const meanVal = aggregateTimeWeightedMean(
-      sliceT,
-      outArr,
-      gapThreshold,
-      channel.metadata?.isUniformSampling
-    );
+    const outArr = evaluateRPN(rpn, channelsMap, aliases, sliceLen, dt, sliceT, scalarVars, gapThreshold);
+    const meanVal = aggregateTimeWeightedMean(sliceT, outArr, gapThreshold);
     if (meanVal === null || !Number.isFinite(meanVal)) {
       return {
         value: null,
         valid: false,
         status: 'INSUFFICIENT_DATA',
-        reason: 'Custom expression produced no finite output samples (NaN/Inf or division by zero).',
+        reason: 'Custom expression produced no continuous finite output interval.',
       };
     }
     return { value: meanVal, valid: true, status: 'OK' };

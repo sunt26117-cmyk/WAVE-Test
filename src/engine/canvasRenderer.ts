@@ -26,6 +26,7 @@ import {
   HORIZONTAL_DIVISIONS,
   VERTICAL_DIVISIONS,
 } from '../modules/oscilloscopeScale';
+import { parsePhysicalUnit } from '../modules/timeSync';
 import {
   getCachedDecimatedSegments,
   interpolateSmoothSegments,
@@ -2346,6 +2347,13 @@ export function formatSlewRate(raw: number, signalUnit: string): string {
   return `${raw.toPrecision(3)} ${baseUnit}/s`;
 }
 
+function formatMeasurementSignalValue(raw: number, unit: string): string {
+  const physicalUnit = parsePhysicalUnit(unit);
+  return physicalUnit
+    ? formatEng(raw * physicalUnit.scale, physicalUnit.baseUnit, 3)
+    : formatEng(raw, unit, 3);
+}
+
 export function formatMetricScalarValue(
   raw: number | null | undefined,
   unitType: MeasurementDefinition['unitType'],
@@ -2356,7 +2364,7 @@ export function formatMetricScalarValue(
   if (unitType === 'freq') return formatEng(raw, 'Hz', 3);
   if (unitType === 'time') return formatEng(raw, 's', 3);
   if (unitType === 'slew') return formatSlewRate(raw, signalUnit);
-  return formatEng(raw, signalUnit, 3);
+  return formatMeasurementSignalValue(raw, signalUnit);
 }
 
 /**
@@ -2382,7 +2390,7 @@ export function formatCustomMeasurementValue(
   if (def.unitType === 'time') return formatEng(raw, 's', 3);
   if (def.unitType === 'ratio') return raw.toPrecision(4);
   if (def.unitType === 'custom') return formatEng(raw, def.customUnit || '', 3);
-  return formatEng(raw, signalUnit, 3);
+  return formatMeasurementSignalValue(raw, signalUnit);
 }
 
 /**

@@ -917,6 +917,7 @@
             <input id="mathExprInput" type="text" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-3 py-2 text-white font-mono text-sm tracking-wide" placeholder="例如 CH1 - CH2, movrms(CH1, 0.01), integ(CH1*CH2)" />
             <div id="mathLivePreview" class="mt-1 px-2 py-1 rounded-xs bg-[#0c0f13] border border-[#222933] font-mono text-[11px] text-slate-400">输入公式实时校验语法、参数个数与推演量纲…</div>
             <div class="text-[11px] text-slate-500 mt-1">支持函数: +, -, *, /, ^, abs, sqrt, sin, cos, tan, mean, rms, min, max, diff, deriv, integ, movrms(x,win), movavg(x,win), hypot(a,b), atan2(y,x)</div>
+            <div class="text-[11px] text-fg-secondary mt-1">mean / rms 对公式波形的全记录按有效时间积分，跳过采样缺口和无效值。</div>
           </div>
 
           <div>
@@ -1152,6 +1153,7 @@
               <option value="entire">全记录</option>
             </select>
           </div>
+          <p id="measureGateSummary" class="col-span-2 text-[11px] text-fg-secondary"></p>
         </div>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-4 overflow-y-auto pr-1 text-xs">
