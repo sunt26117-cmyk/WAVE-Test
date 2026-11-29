@@ -35,6 +35,9 @@ export interface ExcelImportedSheetPayload {
   skippedEmptyColumns: string[];
   timeOriginSec: number | null;
   timeOriginKind: 'absolute-date' | 'clock-of-day' | 'numeric' | 'synthetic';
+  timeUnit: 's' | 'ms' | 'us' | 'ns' | 'ps';
+  sampleRateOverrideHz: number | null;
+  explicitTimeConfig: boolean;
 }
 
 export interface ExcelModalConfirmResult {
@@ -65,9 +68,11 @@ class ExcelImportModalController {
   private onCancelCb: (() => void) | null = null;
   private onNotifyCb: ((msg: string, type: 'info' | 'warn' | 'error') => void) | null = null;
   private listenersBound: boolean = false;
+  private explicitTimeConfigSheets: WeakSet<ExcelSheetPreview> = new WeakSet();
 
   public async open(opts: OpenExcelModalOptions): Promise<void> {
     this.releaseAllSessions();
+    this.explicitTimeConfigSheets = new WeakSet();
 
     this.mode = opts.mode;
     this.tabDisposition = opts.files.length > 1 ? 'merge' : 'separate';
@@ -140,6 +145,11 @@ class ExcelImportModalController {
     if (this.listenersBound) return;
     this.listenersBound = true;
 
+    const modalEl = document.getElementById('excelImportModal');
+    modalEl?.addEventListener('click', (e) => {
+      if (e.target === modalEl) this.closeAndRelease(true);
+    });
+
     document.getElementById('xlsCloseTopBtn')?.addEventListener('click', () => this.closeAndRelease(true));
     document.getElementById('xlsCancelBtn')?.addEventListener('click', () => this.closeAndRelease(true));
 
@@ -181,6 +191,37 @@ class ExcelImportModalController {
       });
       this.render();
       this.onNotifyCb?.(`已将当前 Sheet 与表头规则应用到其余 ${updated} 个 Excel 文件。`, 'info');
+    });
+
+    const setAllNonTimeColsRole = (role: 'channel' | 'ignore') => {
+      const s = this.getActiveSession();
+      const sh = this.getActiveSheet();
+      if (!s || !sh) return;
+      sh.columnMappings.forEach((col, cIdx) => {
+        if (cIdx === sh.timeColIndex || col.role === 'time') return;
+        if (role === 'channel' && col.isTextColumn) {
+          col.role = 'ignore';
+          col.selected = false;
+          return;
+        }
+        col.role = role;
+        col.selected = role === 'channel';
+      });
+      const autoSync = (document.getElementById('xlsSyncColsAllSheetsChk') as HTMLInputElement | null)?.checked;
+      if (autoSync) {
+        syncExcelColumnRuleAcrossSheets(this.sessions, this.activeSessionIndex, sh.sheetIndex, {
+          checkedOnly: true,
+        });
+      }
+      this.render();
+    };
+
+    document.getElementById('xlsColsAllChannelBtn')?.addEventListener('click', () => {
+      setAllNonTimeColsRole('channel');
+    });
+
+    document.getElementById('xlsColsIgnoreAllBtn')?.addEventListener('click', () => {
+      setAllNonTimeColsRole('ignore');
     });
 
     document.getElementById('xlsSyncAllColsNowBtn')?.addEventListener('click', () => {
@@ -263,6 +304,7 @@ class ExcelImportModalController {
       const sh = this.getActiveSheet();
       if (!s || !sh) return;
       const unit = (e.target.value as 's' | 'ms' | 'us' | 'ns' | 'ps') || 's';
+      this.explicitTimeConfigSheets.add(sh);
       recomputeExcelSheetPreview(s, sh.sheetIndex, {
         timeColIndex: sh.timeColIndex,
         timeUnit: unit,
@@ -286,9 +328,11 @@ class ExcelImportModalController {
         const cur = parseFloat(customInp?.value || '10000');
         overrideFs = isFinite(cur) && cur > 0 ? cur : 10000;
         if (customInp) customInp.value = String(overrideFs);
+        this.explicitTimeConfigSheets.add(sh);
       } else {
         overrideFs = Number(val);
         customInp?.classList.add('hidden');
+        this.explicitTimeConfigSheets.add(sh);
       }
       recomputeExcelSheetPreview(s, sh.sheetIndex, {
         timeColIndex: sh.timeColIndex,
@@ -305,6 +349,7 @@ class ExcelImportModalController {
       if (!s || !sh) return;
       const val = parseFloat(e.target.value);
       const overrideFs = isFinite(val) && val > 0 ? val : null;
+      if (overrideFs !== null) this.explicitTimeConfigSheets.add(sh);
       recomputeExcelSheetPreview(s, sh.sheetIndex, {
         timeColIndex: sh.timeColIndex,
         timeUnit: sh.timeUnit,
@@ -318,7 +363,7 @@ class ExcelImportModalController {
       void this.confirmImport(false);
     });
     document.getElementById('xlsPrimaryConfirmBtn')?.addEventListener('click', () => {
-      void this.confirmImport(this.mode === 'main');
+      void this.confirmImport(this.mode === 'main' || this.mode === 'compare');
     });
   }
 
@@ -350,6 +395,10 @@ class ExcelImportModalController {
             skippedEmptyColumns: parsed.skippedEmptyColumns,
             timeOriginSec: parsed.timeOriginSec,
             timeOriginKind: parsed.timeOriginKind,
+            timeUnit: sh.timeUnit,
+            sampleRateOverrideHz: sh.sampleRateOverrideHz ?? null,
+            explicitTimeConfig:
+              this.explicitTimeConfigSheets.has(sh) || Boolean(sh.sampleRateOverrideHz) || resample,
           });
         } catch (err: any) {
           errors.push(`${session.fileName} [${sh.sheetName}]: ${err?.message || err}`);
@@ -735,6 +784,7 @@ class ExcelImportModalController {
     if (this.mode === 'main') {
       toggleWrap?.classList.remove('hidden');
       origBtn?.classList.remove('hidden');
+      if (origBtn) origBtn.innerText = '按原始加载';
       if (primaryBtn) primaryBtn.innerText = '加载并重采样';
       timeModeWrap?.classList.toggle('hidden', this.tabDisposition !== 'merge');
       if (timeModeSelect) timeModeSelect.value = this.timeAlignment;
@@ -755,9 +805,10 @@ class ExcelImportModalController {
     } else if (this.mode === 'compare') {
       timeModeWrap?.classList.add('hidden');
       toggleWrap?.classList.add('hidden');
-      origBtn?.classList.add('hidden');
-      if (primaryBtn) primaryBtn.innerText = '加入对比队列';
-      if (hintEl) hintEl.innerText = '所选工作表通道将直接加入当前对比组队列';
+      origBtn?.classList.remove('hidden');
+      if (origBtn) origBtn.innerText = '按原始加入对比';
+      if (primaryBtn) primaryBtn.innerText = '重采样并加入对比';
+      if (hintEl) hintEl.innerText = '所选工作表通道将直接加入当前对比组队列，不新建主标签页';
     } else {
       timeModeWrap?.classList.add('hidden');
       toggleWrap?.classList.add('hidden');

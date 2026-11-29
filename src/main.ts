@@ -33,10 +33,9 @@ import {
   computeAutoTimeAlignDetailed,
   computeWaveformCompareMetrics,
   exportCompareSummaryCsv,
-  parseReferenceFileToChannels,
-  computeFileFingerprint,
   detectRecommendedTimeScale,
   canApplyCompareOverlay,
+  sanitizeMonotonicChannel,
   AutoAlignMode,
   CompareStatus,
   WaveformCompareMetrics,
@@ -59,7 +58,17 @@ import { reconstructSingleShuntPhaseCurrents } from './modules/singleShuntRecon'
 import type { ThermalWorkbenchController } from './modules/thermalWorkbench';
 import { FilterWorkbenchController } from './modules/filterWorkbench';
 import { isExcelFileName } from './parsers/excelParser';
+import { isLtspiceExportText, isLtspiceSteppedExportText } from './parsers/ltspiceParser';
 import { excelImportModal } from './modules/excelImportModal';
+import { captureImportModal, type CaptureImportInputItem } from './modules/captureImportModal';
+import {
+  buildCompareEntryFingerprint,
+  buildCompareEntryLabel,
+  buildExternalRefDropdownLabel,
+  getFileExtensionLower,
+  isSupportedCompareFileName,
+  type CompareImportConfigMeta,
+} from './modules/compareImportHelpers';
 
 let batchQueuedFiles: File[] = [];
 let lastBatchRows: BatchFileRow[] = [];
@@ -873,13 +882,25 @@ function bindModals() {
   document.getElementById('csvApplyRulesAllBtn')?.addEventListener('click', () => {
     app.applyCsvRulesToAllQueued();
   });
+  document.getElementById('csvColsAllChannelBtn')?.addEventListener('click', () => {
+    app.setAllCsvColumnsRole('channel');
+  });
+  document.getElementById('csvColsIgnoreAllBtn')?.addEventListener('click', () => {
+    app.setAllCsvColumnsRole('ignore');
+  });
   const closeCsvImportModal = () => {
-    app.clearPendingCsvImport();
     const m = document.getElementById('csvQualityModal');
     if (m) m.style.display = 'none';
+    app.clearPendingCsvImport(true);
   };
   document.getElementById('csvCancelBtn')?.addEventListener('click', closeCsvImportModal);
   document.getElementById('csvCancelBottomBtn')?.addEventListener('click', closeCsvImportModal);
+  const csvModalEl = document.getElementById('csvQualityModal');
+  csvModalEl?.addEventListener('click', (e) => {
+    if (e.target === csvModalEl) {
+      closeCsvImportModal();
+    }
+  });
 
   // Math Modal
   document.getElementById('mathApplyBtn')?.addEventListener('click', () => {
@@ -1435,217 +1456,281 @@ function bindModals() {
   const applyAutoAlignToEntry = (
     targetCh: WaveformChannel | null,
     entry: CompareQueueEntry,
-    forceSpanFit: boolean = false
+    forceSpanFit: boolean = false,
+    opts?: { suppressAutoTimeScale?: boolean }
   ) => {
     const autoChk = (document.getElementById('cmpAutoFitOnAddChk') as HTMLInputElement)?.checked ?? true;
     if (!targetCh || (!autoChk && !forceSpanFit)) return;
-    const rec = detectRecommendedTimeScale(targetCh, entry.channel);
-    if (rec.isLargeMismatch) {
-      entry.timeScale = rec.timeScale;
-      entry.autoScaledFrom = rec.ratio;
-    } else if (forceSpanFit && targetCh.t.length >= 2 && entry.channel.t.length >= 2) {
-      const durT = Math.abs(targetCh.t[targetCh.t.length - 1] - targetCh.t[0]);
-      const durR = Math.abs(entry.channel.t[entry.channel.t.length - 1] - entry.channel.t[0]);
-      if (durT > 1e-18 && durR > 1e-18) {
-        entry.timeScale = durT / durR;
+    if (!opts?.suppressAutoTimeScale || forceSpanFit) {
+      const rec = detectRecommendedTimeScale(targetCh, entry.channel);
+      if (rec.isLargeMismatch) {
+        entry.timeScale = rec.timeScale;
         entry.autoScaledFrom = rec.ratio;
+      } else if (forceSpanFit && targetCh.t.length >= 2 && entry.channel.t.length >= 2) {
+        const durT = Math.abs(targetCh.t[targetCh.t.length - 1] - targetCh.t[0]);
+        const durR = Math.abs(entry.channel.t[entry.channel.t.length - 1] - entry.channel.t[0]);
+        if (durT > 1e-18 && durR > 1e-18) {
+          entry.timeScale = durT / durR;
+          entry.autoScaledFrom = rec.ratio;
+        }
       }
     }
     entry.timeShiftSec = computeAutoTimeAlignShift(targetCh, entry.channel, 'start', entry.timeScale || 1);
+  };
+
+  interface EnqueueCompareSourceItem {
+    sourceTag: 'File' | 'Excel' | 'Capture';
+    fileName: string;
+    fileFingerprint: string;
+    channels: WaveformChannel[];
+    meta: CompareImportConfigMeta;
+  }
+
+  const enqueueCompareImportedSources = (items: EnqueueCompareSourceItem[], fallbackTarget: WaveformChannel | null) => {
+    const activeTab = app.getActiveTab();
+    const tgt = activeTab ? getCompareTargetChannel(activeTab) : fallbackTarget;
+    let addedCount = 0;
+    let skippedExactDup = 0;
+    let firstAddedKey = '';
+
+    for (const item of items) {
+      const totalCh = item.channels.length;
+      item.channels.forEach((rawCh, idx) => {
+        const ch = sanitizeMonotonicChannel(rawCh);
+        if (!ch || ch.t.length < 2) return;
+        const channelKey = `${ch.name}::${ch.id || idx}`;
+        const entryFp = buildCompareEntryFingerprint(item.fileFingerprint, channelKey, item.meta);
+        if (compareQueue.some((q) => q.fingerprint === entryFp)) {
+          skippedExactDup++;
+          return;
+        }
+        const refId = `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}_${idx}`;
+        const refKey = `ext:${refId}`;
+        const label = buildCompareEntryLabel(
+          item.fileName,
+          ch.name,
+          totalCh,
+          item.meta,
+          compareQueue.map((q) => q.label)
+        );
+        const dropdownLabel = buildExternalRefDropdownLabel(
+          item.sourceTag,
+          item.fileName,
+          ch.name,
+          ch.unit || 'V',
+          item.meta
+        );
+
+        externalCompareRefs.unshift({
+          id: refId,
+          label: dropdownLabel,
+          channel: ch,
+          fingerprint: entryFp,
+        });
+        const entry: CompareQueueEntry = {
+          id: refId,
+          sourceKey: refKey,
+          label,
+          channel: ch,
+          timeShiftSec: 0,
+          timeScale: 1,
+          fingerprint: entryFp,
+        };
+        applyAutoAlignToEntry(tgt, entry, false, {
+          suppressAutoTimeScale: Boolean(item.meta.explicitTimeConfig),
+        });
+        compareQueue.push(entry);
+        if (!firstAddedKey) firstAddedKey = refKey;
+        addedCount++;
+      });
+    }
+
+    if (activeTab && addedCount > 0) {
+      populateCompareDropdowns(activeTab, firstAddedKey || undefined);
+      recomputeComparePanel(activeTab);
+      const queueWrap = document.getElementById('cmpQueueTableWrap');
+      if (queueWrap) queueWrap.scrollTop = queueWrap.scrollHeight;
+      const parts = [`已加入 ${addedCount} 条波形到对比队列`];
+      if (skippedExactDup > 0) parts.push(`跳过相同配置重复 ${skippedExactDup} 条`);
+      app.showToast(parts.join(' · '), 'info');
+    } else if (skippedExactDup > 0) {
+      app.showToast(`所选 ${skippedExactDup} 条波形已以完全相同的配置存在于对比队列中；可调整工作表、通道或采样率后重新导入。`, 'warn');
+    }
+  };
+
+  const runCompareFileImportFlow = async (files: File[]) => {
+    if (!files || files.length === 0) return;
+
+    const supportedFiles: File[] = [];
+    const unsupportedNames: string[] = [];
+    for (const f of files) {
+      if (isSupportedCompareFileName(f.name)) {
+        supportedFiles.push(f);
+      } else {
+        unsupportedNames.push(f.name);
+      }
+    }
+    if (unsupportedNames.length > 0) {
+      app.showToast(
+        `多波对比暂不支持以下文件格式（已跳过）：${unsupportedNames.slice(0, 3).join(', ')}${unsupportedNames.length > 3 ? ' 等' : ''}`,
+        'warn'
+      );
+    }
+    if (supportedFiles.length === 0) return;
+
+    const tab = app.getActiveTab();
+    const targetCh = tab ? getCompareTargetChannel(tab) : null;
+
+    const excelFiles: File[] = [];
+    const csvQueueItems: Array<{ text: string; fileName: string }> = [];
+    const captureInputs: CaptureImportInputItem[] = [];
+
+    for (const file of supportedFiles) {
+      if (isExcelFileName(file.name)) {
+        excelFiles.push(file);
+        continue;
+      }
+      const ext = getFileExtensionLower(file.name);
+      if (ext === 'wfm') {
+        captureInputs.push({ file, kind: 'wfm' });
+      } else if (ext === 'raw') {
+        captureInputs.push({ file, kind: 'raw' });
+      } else {
+        try {
+          const text = await file.text();
+          if (ext === 'txt' && isLtspiceSteppedExportText(text) && isLtspiceExportText(text)) {
+            captureInputs.push({ file, kind: 'ltspice-stepped-txt', text });
+          } else {
+            csvQueueItems.push({ fileName: file.name, text });
+          }
+        } catch (err: any) {
+          app.showToast(`读取 ${file.name} 失败：${err?.message || err}`, 'error');
+        }
+      }
+    }
+
+    // Stage 1: Excel workbooks -> Multi-Sheet Excel Import Setup (compare mode)
+    if (excelFiles.length > 0) {
+      await new Promise<void>((resolve) => {
+        void excelImportModal.open({
+          mode: 'compare',
+          files: excelFiles,
+          colors: app.getRawColors(),
+          onConfirm: (res) => {
+            const batch: EnqueueCompareSourceItem[] = res.items.map((item) => ({
+              sourceTag: 'Excel',
+              fileName: item.fileName,
+              fileFingerprint: item.fingerprint,
+              channels: item.drawOrder.map((cid) => item.channels[cid]).filter(Boolean),
+              meta: {
+                sheetName: item.sheetName,
+                timeUnit: item.timeUnit,
+                sampleRateOverrideHz: item.sampleRateOverrideHz,
+                resample: res.resample,
+                explicitTimeConfig: item.explicitTimeConfig,
+              },
+            }));
+            enqueueCompareImportedSources(batch, targetCh);
+            resolve();
+          },
+          onCancel: () => resolve(),
+          onNotify: (msg, level) => app.showToast(msg, level),
+        });
+      });
+    }
+
+    // Stage 2: CSV / single-run TXT -> Table Quality & Column Mapping Setup (compare mode)
+    if (csvQueueItems.length > 0) {
+      await new Promise<void>((resolve) => {
+        app.openCsvImportModalForCompare(csvQueueItems, {
+          onConfirm: (res) => {
+            const batch: EnqueueCompareSourceItem[] = res.items.map((item) => ({
+              sourceTag: 'File',
+              fileName: item.fileName,
+              fileFingerprint: item.fingerprint,
+              channels: item.channels,
+              meta: {
+                timeUnit: item.timeUnit,
+                sampleRateOverrideHz: item.sampleRateOverrideHz,
+                resample: res.resample,
+                explicitTimeConfig: item.explicitTimeConfig,
+              },
+            }));
+            enqueueCompareImportedSources(batch, targetCh);
+            resolve();
+          },
+          onCancel: () => resolve(),
+        });
+      });
+    }
+
+    // Stage 3: WFM / LTspice RAW / multi-step LTspice TXT -> Capture Channel & Sampling Setup
+    if (captureInputs.length > 0) {
+      await new Promise<void>((resolve) => {
+        void captureImportModal.open({
+          inputs: captureInputs,
+          colors: app.getRawColors(),
+          onConfirm: (res) => {
+            const batch: EnqueueCompareSourceItem[] = res.items.map((item) => ({
+              sourceTag: 'Capture',
+              fileName: item.fileName,
+              fileFingerprint: item.fingerprint,
+              channels: item.channels,
+              meta: {
+                sampleRateOverrideHz: item.sampleRateOverrideHz,
+                resample: res.resample,
+                explicitTimeConfig: item.explicitTimeConfig,
+              },
+            }));
+            enqueueCompareImportedSources(batch, targetCh);
+            resolve();
+          },
+          onCancel: () => resolve(),
+          onNotify: (msg, level) => app.showToast(msg, level),
+        });
+      });
+    }
   };
 
   const cmpFileInp = document.getElementById('cmpRefFileInput') as HTMLInputElement | null;
   document.getElementById('cmpLoadFileBtn')?.addEventListener('click', () => cmpFileInp?.click());
   cmpFileInp?.addEventListener('change', async (e: any) => {
     const files = e.target?.files ? (Array.from(e.target.files) as File[]) : [];
-    if (files.length === 0) return;
-
-    const tab = app.getActiveTab();
-    const targetCh = tab ? getCompareTargetChannel(tab) : null;
-
-    const excelFiles = files.filter((f) => isExcelFileName(f.name));
-    const standardFiles = files.filter((f) => !isExcelFileName(f.name));
-
-    let addedCount = 0;
-    let skippedDupCount = 0;
-    let reusedTabCount = 0;
-    let firstExtKey = '';
-
-    for (const file of standardFiles) {
-      try {
-        const fp = await computeFileFingerprint(file);
-
-        // 1. Check if identical filename + identical content is already in current Compare queue
-        if (compareQueue.some((q) => q.fingerprint === fp)) {
-          skippedDupCount++;
-          continue;
-        }
-
-        // 2. Check if identical filename + content matches an already-open Tab
-        const openMatch = app.findTabByFingerprint(fp);
-        if (openMatch) {
-          if (tab && openMatch.tab.id === tab.id) {
-            // Identical to currently active baseline file -> skip duplicate load
-            skippedDupCount++;
-            continue;
-          }
-          const shortFile = openMatch.tab.fileName.replace(/\.[^.]+$/, '');
-          const tabChannels = openMatch.tab.drawOrder
-            .map((cid) => openMatch.tab.channels[cid])
-            .filter((c): c is WaveformChannel => !!c && c.compareRole !== 'ref');
-          tabChannels.forEach((ch) => {
-            const key = `tab:${openMatch.tab.id}::${ch.id}`;
-            if (compareQueue.some((q) => q.sourceKey === key || q.fingerprint === fp)) {
-              skippedDupCount++;
-              return;
-            }
-            const label = tabChannels.length > 1 ? `${shortFile}:${ch.name}` : shortFile;
-            const entry: CompareQueueEntry = {
-              id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              sourceKey: key,
-              label,
-              channel: ch,
-              timeShiftSec: 0,
-              timeScale: 1,
-              fingerprint: fp,
-            };
-            applyAutoAlignToEntry(targetCh, entry, false);
-            compareQueue.push(entry);
-            if (!firstExtKey) firstExtKey = key;
-            addedCount++;
-            reusedTabCount++;
-          });
-          continue;
-        }
-
-        // 3. Check if identical file was already parsed into externalCompareRefs cache
-        const cachedExt = externalCompareRefs.filter((ext) => ext.fingerprint === fp);
-        if (cachedExt.length > 0) {
-          cachedExt.forEach((ext) => {
-            const refKey = `ext:${ext.id}`;
-            const shortFile = file.name.replace(/\.[^.]+$/, '');
-            const label = cachedExt.length > 1 ? `${shortFile}:${ext.channel.name}` : shortFile;
-            const entry: CompareQueueEntry = {
-              id: ext.id,
-              sourceKey: refKey,
-              label,
-              channel: ext.channel,
-              timeShiftSec: 0,
-              timeScale: 1,
-              fingerprint: fp,
-            };
-            applyAutoAlignToEntry(targetCh, entry, false);
-            compareQueue.push(entry);
-            if (!firstExtKey) firstExtKey = refKey;
-            addedCount++;
-          });
-          continue;
-        }
-
-        // 4. Parse new unique file
-        const parsed = await parseReferenceFileToChannels(file, app.getRawColors());
-        if (parsed.channels.length === 0) continue;
-        const shortFile = parsed.fileName.replace(/\.[^.]+$/, '');
-        parsed.channels.forEach((ch, idx) => {
-          const refId = `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}_${idx}`;
-          const refKey = `ext:${refId}`;
-          const label = parsed.channels.length > 1 ? `${shortFile}:${ch.name}` : shortFile;
-          externalCompareRefs.unshift({
-            id: refId,
-            label: `[File: ${parsed.fileName}] ${ch.name} (${ch.unit || 'V'})`,
-            channel: ch,
-            fingerprint: parsed.fingerprint,
-          });
-          const entry: CompareQueueEntry = {
-            id: refId,
-            sourceKey: refKey,
-            label,
-            channel: ch,
-            timeShiftSec: 0,
-            timeScale: 1,
-            fingerprint: parsed.fingerprint,
-          };
-          applyAutoAlignToEntry(targetCh, entry, false);
-          compareQueue.push(entry);
-          if (!firstExtKey) firstExtKey = refKey;
-          addedCount++;
-        });
-      } catch (err: any) {
-        app.showToast(`加载 ${file.name} 失败：${err?.message || err}`, 'error');
-      }
-    }
-
     if (cmpFileInp) cmpFileInp.value = '';
-    if (tab && addedCount > 0) {
-      populateCompareDropdowns(tab, firstExtKey || undefined);
-      recomputeComparePanel(tab);
-      const parts: string[] = [`已加入 ${addedCount} 条波形`];
-      if (reusedTabCount > 0) parts.push(`复用已打开标签页 ${reusedTabCount} 条`);
-      if (skippedDupCount > 0) parts.push(`跳过重复文件 ${skippedDupCount} 个`);
-      app.showToast(parts.join(' · '), 'info');
-    } else if (skippedDupCount > 0 && excelFiles.length === 0) {
-      app.showToast(`检测到 ${skippedDupCount} 个完全相同的文件（文件名+内容一致），已自动跳过重复加载。`, 'warn');
-    } else if (addedCount === 0 && excelFiles.length === 0) {
-      app.showToast('所选文件中未检测到有效波形通道。', 'warn');
-    }
-
-    if (excelFiles.length > 0) {
-      void excelImportModal.open({
-        mode: 'compare',
-        files: excelFiles,
-        colors: app.getRawColors(),
-        onConfirm: (res) => {
-          const activeTab = app.getActiveTab();
-          const tgt = activeTab ? getCompareTargetChannel(activeTab) : targetCh;
-          let xlsAdded = 0;
-          let xlsFirstKey = '';
-
-          for (const item of res.items) {
-            const shortFile = item.fileName.replace(/\.[^.]+$/, '');
-            item.drawOrder.forEach((cid, idx) => {
-              const ch = item.channels[cid];
-              if (!ch) return;
-              const entryFp = `${item.fingerprint}::${item.sheetName}::${ch.id}`;
-              if (compareQueue.some((q) => q.fingerprint === entryFp)) return;
-              const refId = `ext_${Date.now()}_${Math.random().toString(36).slice(2, 6)}_${idx}`;
-              const refKey = `ext:${refId}`;
-              const label =
-                item.drawOrder.length > 1
-                  ? `${shortFile}[${item.sheetName}]:${ch.name}`
-                  : `${shortFile}[${item.sheetName}]`;
-
-              externalCompareRefs.unshift({
-                id: refId,
-                label: `[Excel: ${item.fileName} / ${item.sheetName}] ${ch.name} (${ch.unit || 'V'})`,
-                channel: ch,
-                fingerprint: entryFp,
-              });
-              const entry: CompareQueueEntry = {
-                id: refId,
-                sourceKey: refKey,
-                label,
-                channel: ch,
-                timeShiftSec: 0,
-                timeScale: 1,
-                fingerprint: entryFp,
-              };
-              applyAutoAlignToEntry(tgt, entry, false);
-              compareQueue.push(entry);
-              if (!xlsFirstKey) xlsFirstKey = refKey;
-              xlsAdded++;
-            });
-          }
-
-          if (activeTab && xlsAdded > 0) {
-            populateCompareDropdowns(activeTab, xlsFirstKey || undefined);
-            recomputeComparePanel(activeTab);
-            app.showToast(`已从 Excel 加入 ${xlsAdded} 条波形到对比组。`, 'info');
-          }
-        },
-        onNotify: (msg, level) => app.showToast(msg, level),
-      });
-    }
+    if (files.length === 0) return;
+    await runCompareFileImportFlow(files);
   });
+
+  // Allow dropping files directly onto the Multi-Waveform Compare modal to trigger pre-compare setup
+  const compareModalEl = document.getElementById('compareModal');
+  const compareCardEl = compareModalEl?.firstElementChild as HTMLElement | null;
+  if (compareModalEl) {
+    compareModalEl.addEventListener('dragover', (e: DragEvent) => {
+      if (!isToolPanelVisible('compareModal')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dragOverlay = document.getElementById('drag-overlay');
+      if (dragOverlay) dragOverlay.style.display = 'none';
+      compareCardEl?.classList.add('ring-2', 'ring-cyan-400');
+    });
+    compareModalEl.addEventListener('dragleave', (e: DragEvent) => {
+      if (e.target === compareModalEl || !compareModalEl.contains(e.relatedTarget as Node | null)) {
+        compareCardEl?.classList.remove('ring-2', 'ring-cyan-400');
+      }
+    });
+    compareModalEl.addEventListener('drop', (e: DragEvent) => {
+      if (!isToolPanelVisible('compareModal')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      compareCardEl?.classList.remove('ring-2', 'ring-cyan-400');
+      const dragOverlay = document.getElementById('drag-overlay');
+      if (dragOverlay) dragOverlay.style.display = 'none';
+      const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+      if (dropped.length > 0) {
+        void runCompareFileImportFlow(dropped);
+      }
+    });
+  }
 
   document.getElementById('cmpAddRefBtn')?.addEventListener('click', () => {
     const tab = app.getActiveTab();
@@ -2315,8 +2400,14 @@ function bindModals() {
   document.getElementById('shortcutsCloseTopBtn')?.addEventListener('click', closeShortcutsModal);
   document.getElementById('shortcutsCloseBtn')?.addEventListener('click', closeShortcutsModal);
 
-  // Generic close for centered blocking modal backdrops (docked tool drawer panels ignore backdrop clicks)
+  // Generic close for centered blocking modal backdrops (docked panels and import setup modals handle their own cleanup)
+  const MANAGED_IMPORT_BACKDROP_IDS = new Set([
+    'csvQualityModal',
+    'excelImportModal',
+    'captureImportModal',
+  ]);
   document.querySelectorAll('.modal-overlay:not(.tool-dockable)').forEach((overlay) => {
+    if (overlay.id && MANAGED_IMPORT_BACKDROP_IDS.has(overlay.id)) return;
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) {
         (overlay as HTMLElement).style.display = 'none';

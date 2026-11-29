@@ -567,7 +567,7 @@
     <section id="focDynoLabView" class="hidden flex-1 min-h-0 overflow-y-auto"></section>
 
     <!-- Global Non-Blocking Toast Banner (Shared by Scope & FOC DynoLab, supports inline Undo) -->
-    <div id="scopeToast" class="hidden fixed bottom-9 left-1/2 -translate-x-1/2 border px-3 py-1.5 rounded-sm text-xs font-mono shadow-lg z-[90] flex items-center gap-2.5 max-w-[90vw]">
+    <div id="scopeToast" class="hidden fixed bottom-9 left-1/2 -translate-x-1/2 border px-3 py-1.5 rounded-sm text-xs font-mono shadow-lg z-[140] flex items-center gap-2.5 max-w-[90vw]">
       <span id="scopeToastMsg" class="truncate"></span>
       <button id="scopeToastUndoBtn" type="button" class="hidden px-1.5 py-0.5 rounded-xs border border-current text-[11px] font-semibold hover:opacity-80 cursor-pointer shrink-0">撤销</button>
     </div>
@@ -645,7 +645,13 @@
           <div id="csvAuditSummaryRow" class="md:col-span-4 pt-2 border-t border-line flex flex-wrap gap-4 text-[11px] text-fg-secondary"></div>
         </div>
 
-        <div class="text-xs font-semibold text-fg-secondary mb-1.5">列角色映射与数据预览：</div>
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5 shrink-0">
+          <div class="text-xs font-semibold text-fg-secondary">列角色映射与数据预览：</div>
+          <div class="flex items-center gap-1.5 text-[11px]">
+            <button id="csvColsAllChannelBtn" type="button" class="wvp-btn px-2 py-0.5 rounded-xs cursor-pointer whitespace-nowrap shrink-0">全部设为通道</button>
+            <button id="csvColsIgnoreAllBtn" type="button" class="wvp-btn px-2 py-0.5 text-fg-muted rounded-xs cursor-pointer whitespace-nowrap shrink-0" title="仅保留时间列，其余列全部忽略，方便手动勾选需要的通道">全部忽略（保留时间列）</button>
+          </div>
+        </div>
         <div id="csvPreviewContainer" class="flex-1 overflow-auto border border-line rounded-sm bg-well mb-3 min-h-[200px]"></div>
 
         <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-line shrink-0 text-xs">
@@ -666,6 +672,7 @@
                 <option value="align-start">各文件首样本对齐 t=0</option>
               </select>
             </div>
+            <span id="csvFooterContextHint" class="hidden text-[11px] text-fg-muted">所选通道将直接加入当前对比组队列，不新建主标签页</span>
           </div>
           <div class="flex items-center gap-2">
             <button id="csvCancelBottomBtn" type="button" class="wvp-btn px-3 py-1.5 rounded-sm text-xs cursor-pointer">
@@ -768,9 +775,13 @@
                   <input id="xlsSyncColsAllSheetsChk" type="checkbox" class="accent-accent cursor-pointer" checked />
                   <span>自动同步列规则到全部已选工作表</span>
                 </label>
-                <button id="xlsSyncAllColsNowBtn" type="button" class="wvp-btn px-2 py-0.5 text-accent font-mono rounded-xs cursor-pointer" title="立即将当前工作表的全部列角色规则复制到所有已勾选的工作表">
-                  同步本表列规则 → 全部已选工作表
-                </button>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button id="xlsColsAllChannelBtn" type="button" class="wvp-btn px-2 py-0.5 rounded-xs cursor-pointer whitespace-nowrap shrink-0">全部设为通道</button>
+                  <button id="xlsColsIgnoreAllBtn" type="button" class="wvp-btn px-2 py-0.5 text-fg-muted rounded-xs cursor-pointer whitespace-nowrap shrink-0" title="仅保留时间列，其余列全部忽略，方便手动勾选需要的通道">全部忽略（保留时间列）</button>
+                  <button id="xlsSyncAllColsNowBtn" type="button" class="wvp-btn px-2 py-0.5 text-accent font-mono rounded-xs cursor-pointer whitespace-nowrap shrink-0" title="立即将当前工作表的全部列角色规则复制到所有已勾选的工作表">
+                    同步本表列规则 → 全部已选工作表
+                  </button>
+                </div>
               </div>
               <div id="xlsAuditBanner" class="flex flex-wrap items-center gap-4 pt-2 border-t border-line font-mono text-[11px] text-fg-secondary tabular-nums"></div>
             </div>
@@ -801,6 +812,77 @@
             <button id="xlsCancelBtn" type="button" class="wvp-btn px-3 py-1.5 rounded-sm cursor-pointer">取消</button>
             <button id="xlsLoadOriginalBtn" type="button" class="wvp-btn px-3 py-1.5 rounded-sm cursor-pointer">按原始加载</button>
             <button id="xlsPrimaryConfirmBtn" type="button" class="wvp-btn-primary px-4 py-1.5 rounded-sm cursor-pointer">加载并重采样</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Binary & Stepped Capture Channel / Sampling Setup Modal (Compare Pre-Import) -->
+    <div id="captureImportModal" class="modal-overlay modal-backdrop-dim fixed inset-0 z-50 hidden items-center justify-center p-4">
+      <div class="bg-elevated border border-line-strong rounded-sm shadow-2xl max-w-6xl w-full p-5 flex flex-col max-h-[92vh]">
+        <div class="flex items-center justify-between gap-3 pb-2.5 border-b border-line mb-3 shrink-0">
+          <div class="min-w-0">
+            <h2 class="text-sm font-semibold text-fg tracking-wide">波形采集通道与采样率设置 (.wfm / .raw / LTspice)</h2>
+            <div id="capModalSubtitle" class="text-[11px] font-mono text-fg-muted truncate mt-0.5">--</div>
+          </div>
+          <button id="capCloseTopBtn" type="button" class="text-fg-muted hover:text-fg text-base cursor-pointer shrink-0">✕</button>
+        </div>
+
+        <!-- Multi-File Queue Strip -->
+        <div id="capMultiFileBar" class="hidden flex-wrap items-center justify-between gap-2 px-2.5 py-2 mb-3 bg-well border border-line rounded-sm text-xs shrink-0">
+          <div class="flex items-center gap-1.5 overflow-x-auto min-w-0">
+            <span class="text-[11px] font-semibold text-fg-muted shrink-0">队列文件:</span>
+            <div id="capFilePillsWrap" class="flex items-center gap-1.5"></div>
+          </div>
+          <button id="capApplyRateAllBtn" type="button" class="wvp-btn-accent-soft px-2.5 py-1 rounded-xs text-[11px] cursor-pointer whitespace-nowrap shrink-0">
+            将当前采样率应用到全部文件
+          </button>
+        </div>
+
+        <!-- Controls & Telemetry Strip -->
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-3 bg-well border border-line p-3 rounded-sm mb-3 text-xs font-mono tabular-nums shrink-0 items-center">
+          <div class="md:col-span-3">
+            <span class="text-fg-muted">文件格式:</span>
+            <span id="capFormatText" class="text-fg font-semibold ml-1">--</span>
+          </div>
+          <div class="md:col-span-4 flex items-center gap-1.5">
+            <span class="text-fg-muted shrink-0">采样率:</span>
+            <select id="capSampleRateSelect" class="bg-input border border-line rounded-sm px-1.5 py-0.5 text-xs text-accent w-full">
+              <option value="auto">自动 (保持原始采样率)</option>
+              <option value="1e9">1 GSa/s (1 ns)</option>
+              <option value="5e8">500 MSa/s (2 ns)</option>
+              <option value="2.5e8">250 MSa/s (4 ns)</option>
+              <option value="1e8">100 MSa/s (10 ns)</option>
+              <option value="1e7">10 MSa/s (100 ns)</option>
+              <option value="1e6">1 MSa/s (1 µs)</option>
+              <option value="1e5">100 kSa/s (10 µs)</option>
+              <option value="1e4">10 kSa/s (100 µs)</option>
+              <option value="1e3">1 kSa/s (1 ms)</option>
+              <option value="custom">自定义 (Sa/s)...</option>
+            </select>
+            <input id="capCustomRateInput" type="number" step="any" min="0.001" placeholder="Hz" class="hidden w-24 bg-input border border-accent rounded-sm px-1.5 py-0.5 text-xs text-fg" />
+          </div>
+          <div class="md:col-span-5 flex items-center gap-1.5">
+            <input id="capSearchInput" type="text" placeholder="搜索通道名或步进 (如 Step 2 / Vds)..." class="flex-1 min-w-0 bg-input border border-line rounded-sm px-2 py-0.5 text-xs text-fg font-sans" />
+            <button id="capSelectAllBtn" type="button" class="wvp-btn px-2 py-0.5 rounded-xs text-[11px] cursor-pointer whitespace-nowrap shrink-0">全选</button>
+            <button id="capSelectNoneBtn" type="button" class="wvp-btn px-2 py-0.5 rounded-xs text-[11px] text-fg-muted cursor-pointer whitespace-nowrap shrink-0">全不选</button>
+            <button id="capInvertSelBtn" type="button" class="wvp-btn px-2 py-0.5 rounded-xs text-[11px] cursor-pointer whitespace-nowrap shrink-0">反选</button>
+          </div>
+          <div id="capAuditSummaryRow" class="md:col-span-12 pt-2 border-t border-line flex flex-wrap items-center gap-4 text-[11px] text-fg-secondary"></div>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 mb-1.5 shrink-0 text-xs">
+          <span class="font-semibold text-fg-secondary">勾选需要加入对比的通道：</span>
+          <span id="capSelectedCountText" class="font-mono text-[11px] text-accent tabular-nums">已选 0 条通道</span>
+        </div>
+        <div id="capChannelListWrap" class="flex-1 overflow-auto border border-line rounded-sm bg-well mb-3 min-h-[200px]"></div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-line shrink-0 text-xs">
+          <span class="text-[11px] text-fg-muted">勾选通道将直接加入当前对比组队列，不新建主标签页</span>
+          <div class="flex items-center gap-2">
+            <button id="capCancelBtn" type="button" class="wvp-btn px-3 py-1.5 rounded-sm text-xs cursor-pointer whitespace-nowrap shrink-0">取消</button>
+            <button id="capLoadOriginalBtn" type="button" class="wvp-btn px-3 py-1.5 rounded-sm text-xs cursor-pointer whitespace-nowrap shrink-0">按原始加入对比</button>
+            <button id="capLoadResampleBtn" type="button" class="wvp-btn-primary px-4 py-1.5 rounded-sm text-xs cursor-pointer whitespace-nowrap shrink-0">重采样并加入对比</button>
           </div>
         </div>
       </div>
@@ -1456,7 +1538,7 @@
         <div class="flex justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
           <div>
             <h2 class="text-sm font-semibold text-emerald-300 tracking-wide">多波形对比 · 时间对齐、误差评估与叠加</h2>
-            <div class="text-[11px] text-slate-400 mt-0.5">按流程操作：①选择目标波形并添加参考 → ②先处理时间单位/起点，再精调 Δt → ③检查时间覆盖率与误差 → ④应用到示波器。重复文件会自动跳过。</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">按流程操作：①选择目标波形并导入/添加参考 → ②先处理时间单位/起点，再精调 Δt → ③检查时间覆盖率与误差 → ④应用到示波器。每次导入文件均会弹出采样率与通道设置，确认后直接加入对比队列。</div>
           </div>
           <button id="compareCloseTopBtn" class="text-slate-400 hover:text-white text-base cursor-pointer">✕</button>
         </div>

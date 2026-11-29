@@ -25,14 +25,25 @@ const DOCK_TOGGLE_IDS = new Set([
 ]);
 
 const WIDE_MAXIMIZABLE_IDS = new Set(['thermalModal', 'compareModal', 'bldcModal', 'batchModal']);
+const PRIORITY_IMPORT_OVERLAY_IDS = new Set([
+  'csvQualityModal',
+  'excelImportModal',
+  'captureImportModal',
+]);
 
 export function setupDraggableModals(): void {
   const overlays = Array.from(document.querySelectorAll('.modal-overlay')) as HTMLElement[];
   let topZ = 60;
+  let topImportZ = 105;
 
   const bringToFront = (overlay: HTMLElement) => {
     if (overlay.classList.contains('tool-dockable')) return;
-    topZ += 1;
+    if (overlay.id && PRIORITY_IMPORT_OVERLAY_IDS.has(overlay.id)) {
+      topImportZ = topImportZ >= 132 ? 110 : topImportZ + 1;
+      overlay.style.zIndex = String(topImportZ);
+      return;
+    }
+    topZ = topZ >= 98 ? 64 : topZ + 1;
     overlay.style.zIndex = String(topZ);
   };
 

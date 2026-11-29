@@ -145,6 +145,7 @@ import {
   releaseExcelWorkbookSession,
 } from '../parsers/excelParser';
 import { excelImportModal, ExcelImportedSheetPayload } from '../modules/excelImportModal';
+import { captureImportModal } from '../modules/captureImportModal';
 import {
   mergeExcelChannelsByTime,
   resolveExcelMergedViewport,
@@ -152,6 +153,21 @@ import {
   type ExcelMergeSource,
 } from '../modules/excelTimeAlignment';
 import { escapeHtml, escapeCsvCell } from '../utils/html';
+
+export interface CsvCompareImportItem {
+  fileName: string;
+  fingerprint: string;
+  channels: WaveformChannel[];
+  timeUnit: 's' | 'ms' | 'us' | 'ns' | 'ps';
+  sampleRateOverrideHz: number | null;
+  resample: boolean;
+  explicitTimeConfig: boolean;
+}
+
+export interface CsvCompareImportResult {
+  resample: boolean;
+  items: CsvCompareImportItem[];
+}
 
 type DragMode =
   | null
@@ -226,10 +242,18 @@ export class OscilloscopeApp {
   private readonly hudSettleDelayMs: number = 120;
 
   // CSV / TXT multi-file import modal queue state
-  private pendingCsvQueue: Array<{ fileName: string; text: string; preview: CsvPreviewInfo }> = [];
+  private pendingCsvQueue: Array<{
+    fileName: string;
+    text: string;
+    preview: CsvPreviewInfo;
+    explicitTimeConfig?: boolean;
+  }> = [];
   private pendingCsvActiveIndex: number = 0;
   private pendingCsvDisposition: 'separate' | 'merge' | 'append' = 'separate';
   private pendingCsvTimeAlignment: ExcelMergeTimeMode = 'auto-best';
+  private pendingCsvMode: 'main' | 'compare' = 'main';
+  private pendingCsvCompareConfirmCb: ((res: CsvCompareImportResult) => void) | null = null;
+  private pendingCsvCompareCancelCb: (() => void) | null = null;
 
   // Per-tab anti-jitter dynamic Y-axis margin cache
   private tabLeftMarginCache: Map<string, { margin: number; layoutKey: string }> = new Map();
@@ -2470,14 +2494,18 @@ export class OscilloscopeApp {
           this.hideScopeContextMenu();
           return;
         }
+        if (captureImportModal.isOpen()) {
+          captureImportModal.closeAndRelease(true);
+          return;
+        }
         if (excelImportModal.isOpen()) {
           excelImportModal.closeAndRelease(true);
           return;
         }
         const csvModal = document.getElementById('csvQualityModal');
         if (csvModal && csvModal.style.display === 'flex') {
-          this.clearPendingCsvImport();
           csvModal.style.display = 'none';
+          this.clearPendingCsvImport(true);
           return;
         }
         const curTab = this.getActiveTab();
@@ -3935,10 +3963,14 @@ export class OscilloscopeApp {
 
   public showCsvImportModalBatch(items: Array<{ text: string; fileName: string }>): void {
     if (!items || items.length === 0) return;
+    this.pendingCsvMode = 'main';
+    this.pendingCsvCompareConfirmCb = null;
+    this.pendingCsvCompareCancelCb = null;
     this.pendingCsvQueue = items.map((item) => ({
       fileName: item.fileName,
       text: item.text,
       preview: previewCsv(item.text),
+      explicitTimeConfig: false,
     }));
     this.pendingCsvActiveIndex = 0;
     this.pendingCsvDisposition = items.length > 1 ? 'merge' : 'separate';
@@ -3948,6 +3980,51 @@ export class OscilloscopeApp {
     if (!modal) return;
 
     modal.style.display = 'flex';
+    this.renderCsvModalContent();
+  }
+
+  public openCsvImportModalForCompare(
+    items: Array<{ text: string; fileName: string }>,
+    opts: {
+      onConfirm: (res: CsvCompareImportResult) => void;
+      onCancel?: () => void;
+    }
+  ): void {
+    if (!items || items.length === 0) {
+      opts.onCancel?.();
+      return;
+    }
+    this.pendingCsvMode = 'compare';
+    this.pendingCsvCompareConfirmCb = opts.onConfirm;
+    this.pendingCsvCompareCancelCb = opts.onCancel || null;
+    this.pendingCsvQueue = items.map((item) => ({
+      fileName: item.fileName,
+      text: item.text,
+      preview: previewCsv(item.text),
+      explicitTimeConfig: false,
+    }));
+    this.pendingCsvActiveIndex = 0;
+    this.pendingCsvDisposition = 'separate';
+    this.pendingCsvTimeAlignment = 'auto-best';
+
+    const modal = document.getElementById('csvQualityModal');
+    if (!modal) {
+      this.clearPendingCsvImport(true);
+      return;
+    }
+
+    modal.style.display = 'flex';
+    this.renderCsvModalContent();
+  }
+
+  public setAllCsvColumnsRole(role: 'channel' | 'ignore'): void {
+    const activeItem = this.pendingCsvQueue[this.pendingCsvActiveIndex];
+    if (!activeItem) return;
+    const p = activeItem.preview;
+    p.columnMappings.forEach((m, idx) => {
+      if (idx === p.timeColIndex || m.role === 'time') return;
+      m.role = role;
+    });
     this.renderCsvModalContent();
   }
 
@@ -3964,6 +4041,9 @@ export class OscilloscopeApp {
       const tp = tgt.preview;
       tp.timeUnit = srcP.timeUnit;
       tp.sampleRateOverrideHz = srcP.sampleRateOverrideHz ?? null;
+      if (src.explicitTimeConfig) {
+        tgt.explicitTimeConfig = true;
+      }
 
       // Sync matching column roles by index if count matches, or by header name
       if (tp.columnMappings.length === srcP.columnMappings.length) {
@@ -3998,10 +4078,14 @@ export class OscilloscopeApp {
 
     const subEl = document.getElementById('csvModalSubtitle');
     if (subEl) {
-      subEl.innerText =
+      const baseName =
         this.pendingCsvQueue.length > 1
           ? `${activeItem.fileName} · 第 ${this.pendingCsvActiveIndex + 1} / ${this.pendingCsvQueue.length} 个文件`
           : activeItem.fileName;
+      subEl.innerText =
+        this.pendingCsvMode === 'compare'
+          ? `${baseName} · 波形对比导入 · 确认后直接加入对比队列`
+          : baseName;
     }
 
     const multiBar = document.getElementById('csvMultiFileBar');
@@ -4017,8 +4101,8 @@ export class OscilloscopeApp {
           const chCount = item.preview.columnMappings.filter((m) => m.role === 'channel').length;
           btn.className =
             idx === this.pendingCsvActiveIndex
-              ? 'px-2 py-1 bg-cyan-600 text-slate-950 font-semibold rounded-xs text-[11px] font-mono cursor-pointer whitespace-nowrap'
-              : 'px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-300 rounded-xs text-[11px] font-mono cursor-pointer whitespace-nowrap';
+              ? 'wvp-btn-primary px-2 py-1 rounded-xs text-[11px] font-mono cursor-pointer whitespace-nowrap'
+              : 'wvp-btn px-2 py-1 rounded-xs text-[11px] font-mono cursor-pointer whitespace-nowrap';
           btn.innerText = `${item.fileName} (${chCount}ch)`;
           btn.addEventListener('click', () => {
             this.pendingCsvActiveIndex = idx;
@@ -4032,33 +4116,51 @@ export class OscilloscopeApp {
       }
     }
 
+    const dispWrap = document.getElementById('csvDispositionWrap');
     const dispSel = document.getElementById('csvDispositionSelect') as HTMLSelectElement | null;
     const mergeTimeWrap = document.getElementById('csvMergeTimeModeWrap');
     const mergeTimeSel = document.getElementById('csvMergeTimeModeSelect') as HTMLSelectElement | null;
-    if (dispSel) {
-      const appendOpt = dispSel.querySelector('option[value="append"]') as HTMLOptionElement | null;
-      if (appendOpt) appendOpt.disabled = this.tabs.length === 0;
-      if (this.pendingCsvDisposition === 'append' && this.tabs.length === 0) {
-        this.pendingCsvDisposition = this.pendingCsvQueue.length > 1 ? 'merge' : 'separate';
+    const footerHintEl = document.getElementById('csvFooterContextHint');
+    const loadOrigBtn = document.getElementById('csvLoadOriginalBtn');
+    const loadResampleBtn = document.getElementById('csvLoadResampleBtn');
+
+    if (this.pendingCsvMode === 'compare') {
+      dispWrap?.classList.add('hidden');
+      mergeTimeWrap?.classList.add('hidden');
+      mergeTimeWrap?.classList.remove('flex');
+      footerHintEl?.classList.remove('hidden');
+      if (loadOrigBtn) loadOrigBtn.innerText = '按原始加入对比';
+      if (loadResampleBtn) loadResampleBtn.innerText = '重采样并加入对比';
+    } else {
+      dispWrap?.classList.remove('hidden');
+      footerHintEl?.classList.add('hidden');
+      if (loadOrigBtn) loadOrigBtn.innerText = '按原始加载';
+      if (loadResampleBtn) loadResampleBtn.innerText = '加载并重采样';
+      if (dispSel) {
+        const appendOpt = dispSel.querySelector('option[value="append"]') as HTMLOptionElement | null;
+        if (appendOpt) appendOpt.disabled = this.tabs.length === 0;
+        if (this.pendingCsvDisposition === 'append' && this.tabs.length === 0) {
+          this.pendingCsvDisposition = this.pendingCsvQueue.length > 1 ? 'merge' : 'separate';
+        }
+        dispSel.value = this.pendingCsvDisposition;
+        dispSel.onchange = () => {
+          const val = dispSel.value;
+          this.pendingCsvDisposition =
+            val === 'merge' ? 'merge' : val === 'append' ? 'append' : 'separate';
+          this.renderCsvModalContent();
+        };
       }
-      dispSel.value = this.pendingCsvDisposition;
-      dispSel.onchange = () => {
-        const val = dispSel.value;
-        this.pendingCsvDisposition =
-          val === 'merge' ? 'merge' : val === 'append' ? 'append' : 'separate';
-        this.renderCsvModalContent();
-      };
-    }
-    if (mergeTimeWrap && mergeTimeSel) {
-      const showAlign = this.pendingCsvDisposition === 'merge' || this.pendingCsvDisposition === 'append';
-      mergeTimeWrap.classList.toggle('hidden', !showAlign);
-      mergeTimeWrap.classList.toggle('flex', showAlign);
-      mergeTimeSel.value = this.pendingCsvTimeAlignment;
-      mergeTimeSel.onchange = () => {
-        const val = mergeTimeSel.value;
-        this.pendingCsvTimeAlignment =
-          val === 'align-start' ? 'align-start' : val === 'preserve' ? 'preserve' : 'auto-best';
-      };
+      if (mergeTimeWrap && mergeTimeSel) {
+        const showAlign = this.pendingCsvDisposition === 'merge' || this.pendingCsvDisposition === 'append';
+        mergeTimeWrap.classList.toggle('hidden', !showAlign);
+        mergeTimeWrap.classList.toggle('flex', showAlign);
+        mergeTimeSel.value = this.pendingCsvTimeAlignment;
+        mergeTimeSel.onchange = () => {
+          const val = mergeTimeSel.value;
+          this.pendingCsvTimeAlignment =
+            val === 'align-start' ? 'align-start' : val === 'preserve' ? 'preserve' : 'auto-best';
+        };
+      }
     }
 
     const previewContainer = document.getElementById('csvPreviewContainer');
@@ -4123,6 +4225,7 @@ export class OscilloscopeApp {
       timeUnitSel.value = p.timeUnit;
       timeUnitSel.onchange = () => {
         p.timeUnit = (timeUnitSel.value as 's' | 'ms' | 'us' | 'ns' | 'ps') || 's';
+        activeItem.explicitTimeConfig = true;
         p.quality = computeCsvPreviewQuality(activeItem.text, p, p.timeUnit, p.sampleRateOverrideHz);
         this.renderCsvModalContent();
       };
@@ -4166,10 +4269,12 @@ export class OscilloscopeApp {
           const cur = parseFloat(customRateInput.value);
           p.sampleRateOverrideHz = isFinite(cur) && cur > 0 ? cur : 1e9;
           customRateInput.value = String(p.sampleRateOverrideHz);
+          activeItem.explicitTimeConfig = true;
           customRateInput.focus();
         } else {
           p.sampleRateOverrideHz = Number(val);
           customRateInput.classList.add('hidden');
+          activeItem.explicitTimeConfig = true;
         }
         p.quality = computeCsvPreviewQuality(activeItem.text, p, p.timeUnit, p.sampleRateOverrideHz);
         this.renderCsvModalContent();
@@ -4178,6 +4283,7 @@ export class OscilloscopeApp {
       customRateInput.onchange = () => {
         const parsedVal = parseFloat(customRateInput.value);
         p.sampleRateOverrideHz = isFinite(parsedVal) && parsedVal > 0 ? parsedVal : null;
+        if (p.sampleRateOverrideHz !== null) activeItem.explicitTimeConfig = true;
         p.quality = computeCsvPreviewQuality(activeItem.text, p, p.timeUnit, p.sampleRateOverrideHz);
         this.renderCsvModalContent();
       };
@@ -4193,72 +4299,112 @@ export class OscilloscopeApp {
     if (auditEl && p.quality) {
       const q = p.quality;
       const dur = q.originalTimeEnd - q.originalTimeStart;
-      const statusCls =
+      const statusStyle =
         q.qualityStatus === 'uniform'
-          ? 'text-emerald-400'
+          ? 'color:var(--ok)'
           : q.qualityStatus === 'non-uniform'
-          ? 'text-amber-300'
-          : 'text-red-400';
+          ? 'color:var(--warn)'
+          : 'color:var(--danger)';
       const overrideBadge = p.timeColIndex >= 0
         ? p.sampleRateOverrideHz
-          ? `<span class="text-cyan-300 font-semibold">[按原始 Time 抽取；目标间隔 ${formatEng(1 / p.sampleRateOverrideHz, 's', 3)}；不插值]</span>`
-          : `<span class="text-emerald-300 font-semibold">[原始 Time 列；全量保留]</span>`
+          ? `<span class="text-accent font-semibold">[按原始 Time 抽取；目标间隔 ${formatEng(1 / p.sampleRateOverrideHz, 's', 3)}；不插值]</span>`
+          : `<span style="color:var(--ok)" class="font-semibold">[原始 Time 列；全量保留]</span>`
         : p.sampleRateOverrideHz
-        ? `<span class="text-cyan-300 font-semibold">[INDEX-BASED ${formatEng(p.sampleRateOverrideHz, 'Sa/s', 2)}]</span>`
+        ? `<span class="text-accent font-semibold">[INDEX-BASED ${formatEng(p.sampleRateOverrideHz, 'Sa/s', 2)}]</span>`
         : '';
       auditEl.innerHTML = `
-        <span>Sampling: <strong class="${statusCls}">${q.qualityStatus.toUpperCase()}</strong> ${overrideBadge}</span>
-        <span>Samples: <strong class="text-slate-100">${Math.max(0, q.originalSampleCount - (q.decimatedSampleCount || 0)).toLocaleString()}</strong> kept / ${q.originalSampleCount.toLocaleString()} source${q.decimationCountEstimated ? ' (preview estimate)' : ''}</span>
-        <span>Rate: <strong class="text-slate-100">${q.sampleRate ? formatEng(q.sampleRate, 'Sa/s', 2) : 'N/A'}</strong></span>
-        <span>Duration: <strong class="text-slate-100">${formatEng(dur, 's', 3)}</strong></span>
-        <span>Jitter RMS: <strong class="text-slate-100">${q.jitterRms !== null ? q.jitterRms.toFixed(2) + '%' : 'N/A'}</strong></span>
-        <span>Gaps: <strong class="${q.gapCount > 0 ? 'text-amber-300' : 'text-slate-100'}">${q.gapCount}</strong></span>
+        <span>采样: <strong style="${statusStyle}">${q.qualityStatus.toUpperCase()}</strong> ${overrideBadge}</span>
+        <span>样本: <strong class="text-fg">${Math.max(0, q.originalSampleCount - (q.decimatedSampleCount || 0)).toLocaleString()}</strong> / ${q.originalSampleCount.toLocaleString()}${q.decimationCountEstimated ? ' (预览估算)' : ''}</span>
+        <span>速率: <strong class="text-fg">${q.sampleRate ? formatEng(q.sampleRate, 'Sa/s', 2) : 'N/A'}</strong></span>
+        <span>时长: <strong class="text-fg">${formatEng(dur, 's', 3)}</strong></span>
+        <span>抖动 RMS: <strong class="text-fg">${q.jitterRms !== null ? q.jitterRms.toFixed(2) + '%' : 'N/A'}</strong></span>
+        <span>缺口: <strong style="${q.gapCount > 0 ? 'color:var(--warn)' : ''}" class="${q.gapCount > 0 ? '' : 'text-fg'}">${q.gapCount}</strong></span>
       `;
     } else if (auditEl) {
-      auditEl.innerHTML = '<span class="text-slate-400">未选择 Time 列：默认 10 kSa/s；可设置 Rate 按样本序号重建时间轴。选择 Time 列后，Rate 将改为按原始时间戳抽取已有数据行。</span>';
+      auditEl.innerHTML = '<span class="text-fg-muted">未选择 Time 列：默认 10 kSa/s；可设置 Rate 按样本序号重建时间轴。选择 Time 列后，Rate 将改为按原始时间戳抽取已有数据行。</span>';
     }
   }
 
   public confirmCsvImport(resample: boolean): void {
     if (this.pendingCsvQueue.length === 0) return;
 
+    const totalChannelCols = this.pendingCsvQueue.reduce(
+      (acc, item) => acc + item.preview.columnMappings.filter((m) => m.role === 'channel').length,
+      0
+    );
+    if (totalChannelCols === 0) {
+      this.showToast('请至少保留一个角色为「通道」的数值列后再确认导入。', 'warn');
+      return;
+    }
+
     try {
       const colors = this.getRawColors();
-      const parsedEntries = this.pendingCsvQueue.map((item, idx) => {
-        const p = item.preview;
-        const parsed = parseFullCsv(item.text, {
-          delimiter: p.delimiter,
-          hasHeader: p.hasHeader,
-          skipLines: p.skipLines,
-          timeColIndex: p.timeColIndex,
-          timeUnit: p.timeUnit,
-          sampleRateOverrideHz: p.sampleRateOverrideHz ?? null,
-          columnMappings: p.columnMappings,
-          resample,
-          colors,
+      const parsedEntries = this.pendingCsvQueue
+        .filter((item) => item.preview.columnMappings.some((m) => m.role === 'channel'))
+        .map((item, idx) => {
+          const p = item.preview;
+          const parsed = parseFullCsv(item.text, {
+            delimiter: p.delimiter,
+            hasHeader: p.hasHeader,
+            skipLines: p.skipLines,
+            timeColIndex: p.timeColIndex,
+            timeUnit: p.timeUnit,
+            sampleRateOverrideHz: p.sampleRateOverrideHz ?? null,
+            columnMappings: p.columnMappings,
+            resample,
+            colors,
+          });
+          // Re-key channels uniquely per queued file so multi-file merge never collides
+          const remappedChannels: Record<string, WaveformChannel> = {};
+          const remappedDrawOrder: string[] = [];
+          parsed.drawOrder.forEach((cid, cIdx) => {
+            const ch = parsed.channels[cid];
+            if (!ch) return;
+            const uniqueId = `csv_f${idx}_${cIdx}_${cid}`;
+            remappedChannels[uniqueId] = { ...ch, id: uniqueId };
+            remappedDrawOrder.push(uniqueId);
+          });
+          return {
+            item,
+            parsed: {
+              channels: remappedChannels,
+              drawOrder: remappedDrawOrder,
+              quality: parsed.quality,
+              timeOriginSec: parsed.timeOriginSec,
+              timeOriginKind: parsed.timeOriginKind,
+            },
+            isSynthetic: Boolean(parsed.quality?.syntheticClockUsed),
+          };
         });
-        // Re-key channels uniquely per queued file so multi-file merge never collides
-        const remappedChannels: Record<string, WaveformChannel> = {};
-        const remappedDrawOrder: string[] = [];
-        parsed.drawOrder.forEach((cid, cIdx) => {
-          const ch = parsed.channels[cid];
-          if (!ch) return;
-          const uniqueId = `csv_f${idx}_${cIdx}_${cid}`;
-          remappedChannels[uniqueId] = { ...ch, id: uniqueId };
-          remappedDrawOrder.push(uniqueId);
-        });
-        return {
-          item,
-          parsed: {
-            channels: remappedChannels,
-            drawOrder: remappedDrawOrder,
-            quality: parsed.quality,
-            timeOriginSec: parsed.timeOriginSec,
-            timeOriginKind: parsed.timeOriginKind,
-          },
-          isSynthetic: Boolean(parsed.quality?.syntheticClockUsed),
-        };
-      });
+
+      if (this.pendingCsvMode === 'compare') {
+        const compareItems: CsvCompareImportItem[] = parsedEntries
+          .map(({ item, parsed }) => ({
+            fileName: item.fileName,
+            fingerprint: computeTextFingerprint(item.fileName, item.text),
+            channels: parsed.drawOrder.map((id) => parsed.channels[id]).filter(Boolean),
+            timeUnit: item.preview.timeUnit,
+            sampleRateOverrideHz: item.preview.sampleRateOverrideHz ?? null,
+            resample,
+            explicitTimeConfig:
+              Boolean(item.explicitTimeConfig) ||
+              Boolean(item.preview.sampleRateOverrideHz) ||
+              resample,
+          }))
+          .filter((entry) => entry.channels.length > 0);
+
+        if (compareItems.length === 0) {
+          this.showToast('所选列中未解析到有效波形数据，请检查列角色与数据行。', 'warn');
+          return;
+        }
+
+        const cb = this.pendingCsvCompareConfirmCb;
+        const modal = document.getElementById('csvQualityModal');
+        if (modal) modal.style.display = 'none';
+        this.clearPendingCsvImport(false);
+        cb?.({ resample, items: compareItems });
+        return;
+      }
 
       const disposition = this.pendingCsvDisposition;
       const activeTab = this.getActiveTab();
@@ -4474,8 +4620,7 @@ export class OscilloscopeApp {
         }
       }
 
-      this.pendingCsvQueue = [];
-      this.pendingCsvActiveIndex = 0;
+      this.clearPendingCsvImport(false);
       const modal = document.getElementById('csvQualityModal');
       if (modal) modal.style.display = 'none';
     } catch (err: any) {
@@ -4483,9 +4628,16 @@ export class OscilloscopeApp {
     }
   }
 
-  public clearPendingCsvImport(): void {
+  public clearPendingCsvImport(invokeCancel: boolean = false): void {
     this.pendingCsvQueue = [];
     this.pendingCsvActiveIndex = 0;
+    this.pendingCsvMode = 'main';
+    const cancelCb = this.pendingCsvCompareCancelCb;
+    this.pendingCsvCompareConfirmCb = null;
+    this.pendingCsvCompareCancelCb = null;
+    if (invokeCancel) {
+      cancelCb?.();
+    }
   }
 
   // --- AutoSet, Trigger, Math, Clarke, Park, Power ---
