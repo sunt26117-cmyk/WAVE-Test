@@ -3626,7 +3626,9 @@ export class ThermalWorkbenchController {
     const qrrReferenceVgs = (document.getElementById('focQrrReferenceVgsInput') as HTMLInputElement | null)?.value?.trim() || '';
     return JSON.stringify({
       tabId: tab?.id || '',
-      view: tab?.view ? `${tab.view.startIndex}:${tab.view.endIndex}` : '',
+      view: tab?.view?.timeRangeSec
+        ? `${tab.view.timeRangeSec.start}:${tab.view.timeRangeSec.end}`
+        : tab?.view ? `${tab.view.startIndex}:${tab.view.endIndex}` : '',
       cursors: tab?.cursors ? `${tab.cursors.enabled}:${tab.cursors.x1}:${tab.cursors.x2}` : '',
       chs: [chSig(iaId), chSig(ibId), chSig(icId), chSig(vbusId), chSig(daId), chSig(dbId), chSig(dcId)],
       gate,

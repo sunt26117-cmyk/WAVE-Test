@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { parseFullCsv, previewCsv } from '../parsers/csvParser';
+import { getChannelGapFactor } from './timeSync';
 import {
   applyWaveformFilter,
   computeFilterBodeResponse,
@@ -7,6 +10,35 @@ import {
   lowPassFilter,
   validateFilterConfig,
 } from './filter';
+
+test('LTspice 25 A export preserves filter continuity at adaptive steps in both import modes', () => {
+  const asset = new URL('../../public/assets/aistudio/2us_30mA_HBridge_25A_93e583f1.txt', import.meta.url);
+  const text = readFileSync(asset, 'utf8');
+  const preview = previewCsv(text);
+  for (const resample of [false, true]) {
+    const parsed = parseFullCsv(text, { ...preview, resample, colors: ['#008dcc'] });
+    const ch = parsed.channels[parsed.drawOrder[0]];
+    assert.equal(getChannelGapFactor(ch), Infinity);
+    const bounds = { gapFactor: getChannelGapFactor(ch) };
+    const base = { ...createDefaultFilterConfig(), cutoffHz: 1_000 };
+    for (const algorithm of ['butterworth', 'bessel', 'chebyshev1', 'rc_passive'] as const) {
+      const output = applyWaveformFilter(ch.t, ch.v, { ...base, algorithm }, bounds);
+      assert.equal(output.unfilteredShortSegmentCount, 0, algorithm);
+      assert.equal(output.metrics.sampleCountFiltered, ch.t.length, algorithm);
+      assert.ok(Math.max(...output.v) < 4, `${algorithm}, resample=${resample}: ${Math.max(...output.v)} W`);
+    }
+    for (const algorithm of ['fir_sinc', 'notch', 'moving_avg', 'median', 'savgol'] as const) {
+      const output = applyWaveformFilter(ch.t, ch.v, { ...base, algorithm }, bounds);
+      assert.equal(output.metrics.sampleCountFiltered, ch.t.length, algorithm);
+      if (algorithm === 'fir_sinc') assert.match(output.warning ?? '', /FIR 阶数不足/);
+    }
+    const butterworth = applyWaveformFilter(ch.t, ch.v, base, bounds);
+    const fs = butterworth.metrics.effectiveFsHz;
+    assert.ok(Math.abs(fs - 10_922_500) < 1);
+    const bode = computeFilterBodeResponse(base, fs, 200);
+    assert.ok(bode[0].freqHz < 1_000);
+  }
+});
 
 function makeTimebase(n: number, fsHz: number): Float64Array {
   const t = new Float64Array(n);

@@ -125,6 +125,7 @@ export function performAutoSet(
     ...currentView,
     startIndex: newStart,
     endIndex: newEnd,
+    timeRangeSec: undefined,
   };
 
   // Align trigger to mid-level

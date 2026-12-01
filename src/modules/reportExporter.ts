@@ -8,7 +8,7 @@ import {
   SpectrumResult,
   TabState,
 } from '../types/models';
-import { formatEng, formatMeasurementMetricValue, RenderTheme, DEFAULT_THEME } from '../engine/canvasRenderer';
+import { formatEng, formatMeasurementMetricValue, getScopeXAxis, getTimeBoundsForView, RenderTheme, DEFAULT_THEME } from '../engine/canvasRenderer';
 import { renderCompositeScopeDataUrl } from './exporter';
 import { computeMeasurements, MEASUREMENT_DEFINITIONS } from './measurements';
 import { getTimebaseInfo } from './oscilloscopeScale';
@@ -47,8 +47,9 @@ export function buildEngineeringReportHTML(
   // Compute full table of core metrics for all visible channels
   const visibleChs = tab.drawOrder.map((id) => tab.channels[id]).filter((c) => c && c.visible);
   const measCache: Record<string, ChannelMeasurements> = {};
+  const viewBounds = getTimeBoundsForView(tab);
   for (const ch of visibleChs) {
-    measCache[ch.id] = computeMeasurements(ch, tab.measurementGate, tab.view, tab.cursors);
+    measCache[ch.id] = computeMeasurements(ch, tab.measurementGate, tab.view, tab.cursors, viewBounds);
   }
 
   const keyMap: Record<string, (typeof MEASUREMENT_DEFINITIONS)[number] | undefined> = {};
@@ -179,7 +180,7 @@ export function buildEngineeringReportHTML(
       <div class="summary-grid">
         <div><span>Sample Rate</span><strong>${tb.sampleRate ? formatEng(tb.sampleRate, 'Sa/s', 3) : 'Non-uniform'}</strong></div>
         <div><span>Total Samples</span><strong>${tb.totalPoints.toLocaleString()} pts</strong></div>
-        <div><span>Timebase</span><strong>${formatEng(tb.secPerDiv, 's', 2)}/div</strong></div>
+        <div><span>Timebase</span><strong>${tab.plotMode === 'time' ? getScopeXAxis(tab).stepText : formatEng(tb.secPerDiv, 's', 2)}/div</strong></div>
         <div><span>Timing Quality</span><strong>${esc(meta?.qualityStatus || 'N/A')}</strong></div>
         <div><span>Jitter RMS</span><strong>${meta?.jitterRms !== null && meta?.jitterRms !== undefined ? meta.jitterRms.toFixed(2) + '%' : 'N/A'}</strong></div>
       </div>

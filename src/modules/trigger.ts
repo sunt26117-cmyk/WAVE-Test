@@ -72,5 +72,6 @@ export function alignViewToTrigger(
     ...view,
     startIndex: newStart,
     endIndex: newEnd,
+    timeRangeSec: undefined,
   };
 }

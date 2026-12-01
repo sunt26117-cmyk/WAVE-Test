@@ -17,6 +17,7 @@ import {
   ActiveTool,
   RenderMode,
   DecimationMode,
+  ScopeAxisMode,
   ChannelMeasurements,
   PlotMode,
   AnomalyEvent,
@@ -31,7 +32,10 @@ import {
   isComputedChannel,
   getPlotArea,
   getDynamicPlotArea,
+  getScopeXAxis,
+  getScopeYAxis,
   getTimeBoundsForView,
+  findTimeIndexRange,
   resolveCursorMode,
   getChannelPlotArea,
   screenToData,
@@ -75,6 +79,9 @@ import {
   fitChannelTo125,
   getTimebaseInfo,
   getTabGlobalIndexBounds,
+  viewForTimeRange,
+  zoomTimebaseAtFraction,
+  zoomChannelScaleAtFraction,
   extendTabViewToLongestChannel,
   stepTimebase125,
   panHorizontalDivs,
@@ -117,7 +124,7 @@ import { findTriggerPoint, alignViewToTrigger } from '../modules/trigger';
 import { evaluateMathExpression } from '../modules/mathParser';
 import { computeClarke, computePark, computeParkFromChannels, computeInstantaneousPower } from '../modules/transforms';
 import { estimateElectricalAngleFromAlphaBeta, computePowerSummary } from '../modules/motorAnalysis';
-import { alignChannelsToCommonTimebase, resolveCompatibleSiGroupScale } from '../modules/timeSync';
+import { alignChannelsToCommonTimebase, getChannelGapFactor, resolveCompatibleSiGroupScale } from '../modules/timeSync';
 import { parseSiUnitScale } from '../modules/thermalEngine';
 import {
   scanChannelAnomalies,
@@ -127,6 +134,7 @@ import {
 } from '../modules/anomalyScanner';
 import { computeXYAlignedTrajectory, computeXYMetrics } from '../modules/xyAnalysis';
 import { serializeSession, deserializeSession } from './session';
+import { formatScopeCoordinate, type ScopeAxis } from '../modules/scopeAxis';
 import { previewCsv, parseFullCsv, computeCsvPreviewQuality } from '../parsers/csvParser';
 import { parseWfmBuffer } from '../parsers/wfmParser';
 import {
@@ -175,8 +183,8 @@ type DragMode =
       type: 'pan';
       startX: number;
       startY: number;
-      initialStartIdx: number;
-      initialEndIdx: number;
+      initialTStart: number;
+      initialTEnd: number;
       initialFMin: number;
       initialFMax: number;
       targetChannelId?: string;
@@ -256,7 +264,7 @@ export class OscilloscopeApp {
   private pendingCsvCompareCancelCb: (() => void) | null = null;
 
   // Per-tab anti-jitter dynamic Y-axis margin cache
-  private tabLeftMarginCache: Map<string, { margin: number; layoutKey: string }> = new Map();
+  private tabLeftMarginCache: Map<string, { margin: number; layoutKey: string; heldForVerticalZoom?: boolean }> = new Map();
 
   // Pending text annotation coordinate
   private pendingAnnotationCoord: { time: number; voltage: number; channelId: string } | null = null;
@@ -272,7 +280,7 @@ export class OscilloscopeApp {
   private undoStack: Array<{
     tabId: string;
     label: string;
-    view: { startIndex: number; endIndex: number; fMin?: number; fMax?: number };
+    view: TabState['view'];
     separateView: boolean;
     plotMode: PlotMode;
     activeChannelId?: string;
@@ -693,6 +701,7 @@ export class OscilloscopeApp {
   public stepChannelScale(chId: string, direction: 1 | -1): void {
     const tab = this.getActiveTab();
     if (!tab || !tab.channels[chId]) return;
+    this.tabLeftMarginCache.delete(tab.id);
     this.pushUndoSnapshot('Scale V/div');
     const ch = tab.channels[chId];
     const { voltsPerDiv } = ensureChannelScaleOffset(ch);
@@ -706,6 +715,7 @@ export class OscilloscopeApp {
   public setChannelScale(chId: string, vPerDiv: number): void {
     const tab = this.getActiveTab();
     if (!tab || !tab.channels[chId] || !isFinite(vPerDiv) || vPerDiv <= 0) return;
+    this.tabLeftMarginCache.delete(tab.id);
     this.pushUndoSnapshot('Set V/div');
     const ch = tab.channels[chId];
     ch.voltsPerDiv = vPerDiv;
@@ -921,6 +931,13 @@ export class OscilloscopeApp {
     if (!tab) return;
     tab.decimationMode = mode;
     this.updateScreenTelemetry();
+    this.draw();
+  }
+
+  public setScopeAxisMode(mode: ScopeAxisMode): void {
+    const tab = this.getActiveTab();
+    if (!tab || tab.plotMode !== 'time') return;
+    tab.scopeAxisMode = mode;
     this.draw();
   }
 
@@ -1245,13 +1262,14 @@ export class OscilloscopeApp {
         ? srcCh.refV
         : srcCh.v;
     const res = applyWaveformFilter(srcCh.t, filterInputV, config, {
+      gapFactor: getChannelGapFactor(srcCh),
       viewStart: viewBounds.tStart,
       viewEnd: viewBounds.tEnd,
       cursorX1: tab.cursors.enabled ? tab.cursors.x1 : null,
       cursorX2: tab.cursors.enabled ? tab.cursors.x2 : null,
     });
 
-    if (res.partialRegionSkipped) {
+    if (res.partialRegionSkipped || res.metrics.sampleCountFiltered === 0) {
       const msg = res.warning || 'Selected filter slice has insufficient overlap with the waveform.';
       this.showToast(msg, 'error');
       return { ok: false, error: msg, result: res };
@@ -1471,8 +1489,7 @@ export class OscilloscopeApp {
       newEnd = ch.v.length;
       newStart = Math.max(0, ch.v.length - halfSpan * 2);
     }
-    tab.view.startIndex = newStart;
-    tab.view.endIndex = newEnd;
+    tab.view = viewForTimeRange(tab, ch.t[newStart], ch.t[Math.min(newEnd, ch.t.length - 1)]);
     clampCursorsToViewport(tab);
     this.renderSidebar();
     this.draw();
@@ -1497,8 +1514,7 @@ export class OscilloscopeApp {
       newEnd = ch.v.length;
       newStart = Math.max(0, ch.v.length - halfSpan * 2);
     }
-    tab.view.startIndex = newStart;
-    tab.view.endIndex = newEnd;
+    tab.view = viewForTimeRange(tab, ch.t[newStart], ch.t[Math.min(newEnd, ch.t.length - 1)]);
     clampCursorsToViewport(tab);
     this.renderSidebar();
     this.draw();
@@ -1980,8 +1996,11 @@ export class OscilloscopeApp {
       return getPlotArea(width, height);
     }
     const visCount = tab.drawOrder.filter((id) => tab.channels[id]?.visible).length;
-    const layoutKey = `${tab.plotMode}|${tab.separateView ? 'sep' : 'ov'}|${tab.activeChannelId || ''}|${tab.selectedFftChannelId || ''}|${visCount}`;
+    const layoutKey = `${tab.plotMode}|${tab.separateView ? 'sep' : 'ov'}|${tab.activeChannelId || ''}|${tab.selectedFftChannelId || ''}|${visCount}|${tab.scopeAxisMode ?? 'auto'}`;
     const prevEntry = this.tabLeftMarginCache.get(tab.id);
+    if (prevEntry?.heldForVerticalZoom && prevEntry.layoutKey === layoutKey) {
+      return getPlotArea(width, height, prevEntry.margin);
+    }
     const prevLeftMargin = prevEntry && prevEntry.layoutKey === layoutKey ? prevEntry.margin : undefined;
     const { plotArea, leftMargin } = getDynamicPlotArea(tab, width, height, {
       cachedSpectrum: this.cachedSpectrum,
@@ -2069,25 +2088,22 @@ export class OscilloscopeApp {
     this.ensureTabDefaults(tab);
     const p = this.getTabPlotArea(tab, width, height, true);
 
+    const timeXAxis = tab.plotMode === 'time' ? getScopeXAxis(tab) : undefined;
     if (tab.plotMode === 'frequency') {
       drawGrid(this.ctx, p, this.theme, 10, 8, false);
       this.renderFrequencyDomain(tab, p);
     } else if (tab.plotMode === 'xy') {
       drawGrid(this.ctx, p, this.theme, 10, 8, true);
       drawXYPlot(this.ctx, tab, p, this.theme);
-    } else {
-      const visibleChs = tab.drawOrder.map((id) => tab.channels[id]).filter((c) => c && c.visible);
-      if (!tab.separateView || visibleChs.length <= 1) {
-        drawGrid(this.ctx, p, this.theme, 10, 8, true);
-      }
-      this.renderTimeDomain(tab, p);
+    } else if (timeXAxis) {
+      this.renderTimeDomain(tab, p, timeXAxis);
       drawGndMarkers(this.ctx, p, tab, this.theme);
       drawCursors(this.ctx, tab, p, this.theme);
       drawActiveAnomalyMarkers(this.ctx, tab, p, this.theme);
       drawAnnotations(this.ctx, tab, p, this.theme);
     }
 
-    drawAxisLabels(this.ctx, p, tab, this.theme, 10, 8, this.cachedSpectrum);
+    drawAxisLabels(this.ctx, p, tab, this.theme, 10, 8, this.cachedSpectrum, timeXAxis);
     if (tab.plotMode === 'time') {
       const legendBottom = drawOverlapTraceLegend(this.ctx, tab, p, this.theme);
       drawCompareGroupLegend(
@@ -2120,7 +2136,7 @@ export class OscilloscopeApp {
     this.syncHud(tab, immediateHud);
   }
 
-  private renderTimeDomain(tab: TabState, p: PlotArea): void {
+  private renderTimeDomain(tab: TabState, p: PlotArea, xAxis: ScopeAxis): void {
     const visibleChs = tab.drawOrder
       .map((id) => tab.channels[id])
       .filter((c) => c && c.visible);
@@ -2130,13 +2146,16 @@ export class OscilloscopeApp {
     if (tab.separateView && visibleChs.length > 1) {
       const rects = getSubplotRects(p, visibleChs, true);
       rects.forEach((rect) => {
-        drawGrid(this.ctx, rect.area, this.theme, 10, 4, true);
+        const yAxis = getScopeYAxis(tab, rect.channel);
+        drawGrid(this.ctx, rect.area, this.theme, 10, 8, true, { x: xAxis, y: yAxis });
         drawChannelWaveform(this.ctx, tab, rect.channel, p, rect.area, this.theme);
         if (goldenEval && tab.goldenBand?.channelId === rect.channel.id) {
           drawGoldenToleranceBand(this.ctx, tab, rect.channel, p, goldenEval, rect.area);
         }
       });
     } else {
+      const active = resolveVisibleYAxisChannel(tab, visibleChs);
+      drawGrid(this.ctx, p, this.theme, 10, 8, true, { x: xAxis, y: active ? getScopeYAxis(tab, active) : undefined });
       for (const ch of visibleChs) {
         drawChannelWaveform(this.ctx, tab, ch, p, undefined, this.theme);
         if (goldenEval && tab.goldenBand?.channelId === ch.id) {
@@ -2155,9 +2174,10 @@ export class OscilloscopeApp {
     const primaryCh = tab.channels[targetId] || tab.channels[tab.drawOrder[0]];
     if (!primaryCh || primaryCh.v.length === 0) return;
 
+    const vb = getTimeBoundsForView(tab);
     const rangeSuffix =
       tab.fftOptions.range === 'view'
-        ? `${tab.view.startIndex}_${tab.view.endIndex}`
+        ? `${vb.tStart}_${vb.tEnd}`
         : tab.fftOptions.range === 'cursors'
         ? `${tab.cursors.x1}_${tab.cursors.x2}`
         : 'entire';
@@ -2169,21 +2189,9 @@ export class OscilloscopeApp {
         let vSlice = primaryCh.v;
 
         if (tab.fftOptions.range === 'view') {
-          const primaryRef = tab.channels[tab.drawOrder[0]];
-          if (primaryRef && primaryCh.id === primaryRef.id && tab.view.startIndex >= 0 && tab.view.endIndex <= primaryCh.v.length) {
-            const s = Math.max(0, tab.view.startIndex);
-            const e = Math.min(primaryCh.v.length, tab.view.endIndex);
-            tSlice = primaryCh.t.subarray(s, e);
-            vSlice = primaryCh.v.subarray(s, e);
-          } else {
-            const vb = getTimeBoundsForView(tab, primaryRef || primaryCh);
-            let s = 0;
-            while (s < primaryCh.t.length && primaryCh.t[s] < vb.tStart) s++;
-            let e = s;
-            while (e < primaryCh.t.length && primaryCh.t[e] <= vb.tEnd) e++;
-            tSlice = primaryCh.t.subarray(s, e);
-            vSlice = primaryCh.v.subarray(s, e);
-          }
+          const { startIdx, endIdx } = findTimeIndexRange(primaryCh.t, vb.tStart, vb.tEnd);
+          tSlice = primaryCh.t.subarray(startIdx, endIdx);
+          vSlice = primaryCh.v.subarray(startIdx, endIdx);
         } else if (
           tab.fftOptions.range === 'cursors' &&
           tab.cursors.enabled &&
@@ -2407,6 +2415,12 @@ export class OscilloscopeApp {
 
     window.addEventListener('resize', () => this.handleResize());
 
+    // Channel and measurement bars can resize the graticule without resizing the window.
+    const stage = this.canvas.parentElement;
+    if (stage && typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => this.handleResize()).observe(stage);
+    }
+
     this.canvas.addEventListener('mousedown', (e) => this.handleMouseDown(e));
     this.canvas.addEventListener('mouseleave', () => this.setYAxisGestureHintVisible(false));
     this.canvas.addEventListener('dblclick', (e) => {
@@ -2430,7 +2444,7 @@ export class OscilloscopeApp {
     });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('mousemove', (e) => this.handleMouseMove(e));
-    window.addEventListener('mouseup', () => this.handleMouseUp());
+    window.addEventListener('mouseup', (e) => this.handleMouseUp(e));
     this.canvas.addEventListener('wheel', (e) => this.handleWheel(e), { passive: false });
 
     // Clipboard CSV Paste (Scope workspace only)
@@ -2889,12 +2903,13 @@ export class OscilloscopeApp {
           ? subHit.channel
           : tab.channels[tab.activeChannelId || ''] || subHit?.channel;
       const panScale = panTargetCh ? ensureChannelScaleOffset(panTargetCh) : null;
+      const { tStart, tEnd } = getTimeBoundsForView(tab);
       this.dragState = {
         type: 'pan',
         startX: x,
         startY: y,
-        initialStartIdx: tab.view.startIndex,
-        initialEndIdx: tab.view.endIndex,
+        initialTStart: tStart,
+        initialTEnd: tEnd,
         initialFMin: tab.view.fMin ?? 0,
         initialFMax: tab.view.fMax ?? nyquist,
         targetChannelId: panTargetCh?.id,
@@ -3051,32 +3066,9 @@ export class OscilloscopeApp {
           return;
         }
 
-        const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-        const n = primaryCh ? primaryCh.t.length : 0;
-        const bounds = getTabGlobalIndexBounds(tab);
-        const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
-        const initEnd =
-          this.dragState.initialEndIdx === n && bounds.maxIdx === n && n >= 3
-            ? n - 1
-            : this.dragState.initialEndIdx;
-        const viewSpan = Math.max(2, initEnd - this.dragState.initialStartIdx);
-        const shiftPoints = Math.round((dx / p.width) * viewSpan);
-
-        if (viewSpan < maxLinearEnd - bounds.minIdx) {
-          let newStart = this.dragState.initialStartIdx - shiftPoints;
-          let newEnd = initEnd - shiftPoints;
-
-          if (newStart < bounds.minIdx) {
-            newStart = bounds.minIdx;
-            newEnd = Math.min(maxLinearEnd, bounds.minIdx + viewSpan);
-          } else if (newEnd > maxLinearEnd) {
-            newEnd = maxLinearEnd;
-            newStart = Math.max(bounds.minIdx, maxLinearEnd - viewSpan);
-          }
-
-          tab.view.startIndex = Math.max(bounds.minIdx, newStart);
-          tab.view.endIndex = Math.min(maxLinearEnd, newEnd);
-        }
+        const { initialTStart, initialTEnd } = this.dragState;
+        const shift = (dx / p.width) * (initialTEnd - initialTStart);
+        tab.view = viewForTimeRange(tab, initialTStart - shift, initialTEnd - shift);
 
         if (tab.plotMode === 'time' && this.dragState.targetChannelId && Math.abs(y - this.dragState.startY) > 1.5) {
           const ch = tab.channels[this.dragState.targetChannelId];
@@ -3191,13 +3183,16 @@ export class OscilloscopeApp {
             const dataPt = screenToData({ x, y }, tab, hit.channel.id, hit.area);
             if (el) {
               const chColor = resolveChannelTextColor(hit.channel.color, Boolean(this.theme.isLight));
-              el.innerHTML = `<span style="color:${chColor};font-weight:600">${escapeHtml(hit.channel.name)}</span> · T = ${escapeHtml(formatEng(dataPt.time, 's', 4))} · <span style="color:${chColor};font-weight:600">V = ${escapeHtml(formatEng(dataPt.voltage, hit.channel.unit, 3))}</span>`;
+              const { tSpan } = getTimeBoundsForView(tab);
+              const time = formatScopeCoordinate(dataPt.time, 's', tSpan / p.width, 4);
+              const signal = formatScopeCoordinate(dataPt.voltage, hit.channel.unit, (hit.channel.vMax - hit.channel.vMin) / hit.area.height, 3);
+              el.innerHTML = `<span style="color:${chColor};font-weight:600">${escapeHtml(hit.channel.name)}</span> · T = ${escapeHtml(time)} · <span style="color:${chColor};font-weight:600">V = ${escapeHtml(signal)}</span>`;
             }
           } else if (el) {
             const primaryCh = tab.channels[tab.drawOrder[0]];
             const { tStart, tSpan } = getTimeBoundsForView(tab, primaryCh);
             const tVal = tStart + ((x - p.x) / p.width) * tSpan;
-            el.textContent = `T = ${formatEng(tVal, 's', 4)} · V = --`;
+            el.textContent = `T = ${formatScopeCoordinate(tVal, 's', tSpan / p.width, 4)} · V = --`;
           }
         }
       }
@@ -3206,7 +3201,7 @@ export class OscilloscopeApp {
     }
   }
 
-  private handleMouseUp(): void {
+  private handleMouseUp(e: MouseEvent): void {
     const tab = this.getActiveTab();
     if (!this.dragState) return;
 
@@ -3215,19 +3210,22 @@ export class OscilloscopeApp {
 
     if (!tab) return;
 
-    const dpr = window.devicePixelRatio || 1;
-    const p = this.getTabPlotArea(tab, this.canvas.width / dpr, this.canvas.height / dpr, false);
+    const rect = this.canvas.getBoundingClientRect();
+    const p = this.getTabPlotArea(tab, rect.width, rect.height, false);
 
     if (currentDrag.type === 'areaZoom') {
-      const dist = Math.hypot(currentDrag.end.x - currentDrag.start.x, currentDrag.end.y - currentDrag.start.y);
+      const rawX = e.clientX - rect.left;
+      const rawY = e.clientY - rect.top;
+      const dist = Math.hypot(rawX - currentDrag.start.x, rawY - currentDrag.start.y);
       if (currentDrag.isRightButton && dist < 4 && currentDrag.clientX !== undefined && currentDrag.clientY !== undefined) {
         this.openScopeContextMenu(currentDrag.clientX, currentDrag.clientY, currentDrag.start.x, currentDrag.start.y);
         this.draw();
         return;
       }
 
-      const x1 = Math.min(currentDrag.start.x, currentDrag.end.x);
-      const x2 = Math.max(currentDrag.start.x, currentDrag.end.x);
+      const endX = Math.max(p.x, Math.min(p.x + p.width, rawX));
+      const x1 = Math.min(currentDrag.start.x, endX);
+      const x2 = Math.max(currentDrag.start.x, endX);
       if (x2 - x1 > 6) {
         if (tab.plotMode === 'frequency') {
           const targetCh = tab.channels[tab.selectedFftChannelId || tab.drawOrder[0]];
@@ -3240,21 +3238,11 @@ export class OscilloscopeApp {
           tab.view.fMin = minF + frac1 * span;
           tab.view.fMax = minF + frac2 * span;
         } else {
-          const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-          const n = primaryCh ? primaryCh.t.length : 0;
-          const bounds = getTabGlobalIndexBounds(tab);
-          const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
-          const effectiveEnd = tab.view.endIndex === n && bounds.maxIdx === n && n >= 3 ? n - 1 : tab.view.endIndex;
-          const viewSpan = Math.max(2, effectiveEnd - tab.view.startIndex);
-          const fracStart = Math.max(0, (x1 - p.x) / p.width);
-          const fracEnd = Math.min(1, (x2 - p.x) / p.width);
-          const newStart = Math.max(bounds.minIdx, Math.floor(tab.view.startIndex + fracStart * viewSpan));
-          const newEnd = Math.min(maxLinearEnd, Math.ceil(tab.view.startIndex + fracEnd * viewSpan));
-          if (newEnd - newStart >= 2) {
-            tab.view.startIndex = newStart;
-            tab.view.endIndex = newEnd;
-            clampCursorsToViewport(tab);
-          }
+          const { tStart, tSpan } = getTimeBoundsForView(tab);
+          const newStart = tStart + ((x1 - p.x) / p.width) * tSpan;
+          const newEnd = tStart + ((x2 - p.x) / p.width) * tSpan;
+          tab.view = viewForTimeRange(tab, newStart, newEnd);
+          clampCursorsToViewport(tab);
         }
       }
       tab.activeTool = 'pan';
@@ -3291,21 +3279,33 @@ export class OscilloscopeApp {
   private handleWheel(e: WheelEvent): void {
     e.preventDefault();
     const tab = this.getActiveTab();
-    if (!tab) return;
+    if (!tab || e.deltaY === 0) return;
 
     const rect = this.canvas.getBoundingClientRect();
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
     const p = this.getTabPlotArea(tab, rect.width, rect.height, false);
+    const zoomFactor = e.deltaY < 0 ? 0.8 : 1.25;
 
-    // Wheel on Left Y-Axis gutter OR Shift+Wheel OR Alt+Wheel -> 1-2-5 Vertical V/div step
+    // The left gutter and modifier gestures zoom around the pointer's amplitude.
     if (tab.plotMode === 'time' && (x < p.x || e.shiftKey || e.altKey)) {
       const hit = this.findSubplotAtPoint(tab, p, y);
-      const targetId = hit?.channel.id;
-      if (targetId && tab.channels[targetId]) {
-        const dir: 1 | -1 = e.deltaY < 0 ? -1 : 1; // Scroll up = finer V/div (zoom in vertically)
-        this.stepChannelScale(targetId, dir);
+      if (!hit || y < hit.area.y || y > hit.area.y + hit.area.height) return;
+      const next = zoomChannelScaleAtFraction(hit.channel, (y - hit.area.y) / hit.area.height, zoomFactor);
+      if (!next) return;
+
+      this.pushUndoSnapshot('Scale V/div');
+      // Keep the gutter hit area fixed as tick labels change units or length.
+      const layout = this.tabLeftMarginCache.get(tab.id);
+      if (layout) {
+        layout.margin = p.x;
+        layout.heldForVerticalZoom = true;
       }
+      Object.assign(hit.channel, next);
+      syncChannelBoundsFromScaleOffset(hit.channel);
+      clampCursorsToViewport(tab, { axes: 'y' });
+      this.renderSidebar();
+      this.draw();
       return;
     }
 
@@ -3338,52 +3338,10 @@ export class OscilloscopeApp {
       return;
     }
 
-    // Time domain horizontal zoom anchored at mouse (strictly linear up to n-1 at right edge)
-    const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-    const n = primaryCh ? primaryCh.t.length : 0;
-    const bounds = getTabGlobalIndexBounds(tab);
-    const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
-    const effectiveEnd = tab.view.endIndex === n && bounds.maxIdx === n && n >= 3 ? n - 1 : tab.view.endIndex;
-
-    const zoomingIn = e.deltaY < 0;
-    const zoomFactor = zoomingIn ? 0.8 : 1.25;
-    const viewSpan = Math.max(1, effectiveEnd - tab.view.startIndex);
     const mouseFrac = (x - p.x) / p.width;
-    const mouseIdx = tab.view.startIndex + mouseFrac * viewSpan;
-
-    const maxZoomSpan = Math.max(2, maxLinearEnd - bounds.minIdx);
-    const minSpan = Math.min(maxZoomSpan, 2);
-    let newSpan = Math.max(minSpan, Math.min(maxZoomSpan, Math.round(viewSpan * zoomFactor)));
-    if (zoomingIn && viewSpan > minSpan && newSpan >= viewSpan) {
-      newSpan = Math.max(minSpan, viewSpan - 1);
-    } else if (!zoomingIn && viewSpan < maxZoomSpan && newSpan <= viewSpan) {
-      newSpan = Math.min(maxZoomSpan, viewSpan + 1);
-    }
-    if (newSpan === viewSpan) return;
-
-    if (newSpan >= maxZoomSpan) {
-      tab.view.startIndex = bounds.minIdx;
-      tab.view.endIndex = bounds.maxIdx;
-      clampCursorsToViewport(tab);
-      this.draw();
-      this.renderSidebar();
-      return;
-    }
-
-    let newStart = Math.round(mouseIdx - mouseFrac * newSpan);
-    let newEnd = newStart + newSpan;
-
-    if (newStart < bounds.minIdx) {
-      newStart = bounds.minIdx;
-      newEnd = Math.min(maxLinearEnd, bounds.minIdx + newSpan);
-    }
-    if (newEnd > maxLinearEnd) {
-      newEnd = maxLinearEnd;
-      newStart = Math.max(bounds.minIdx, maxLinearEnd - newSpan);
-    }
-
-    tab.view.startIndex = newStart;
-    tab.view.endIndex = newEnd;
+    const nextView = zoomTimebaseAtFraction(tab, mouseFrac, zoomFactor);
+    if (nextView === tab.view) return;
+    tab.view = nextView;
     clampCursorsToViewport(tab);
     this.draw();
     this.renderSidebar();
@@ -3406,9 +3364,9 @@ export class OscilloscopeApp {
     if (!primaryCh) return;
 
     this.pushUndoSnapshot('Fit View');
+    this.tabLeftMarginCache.delete(tab.id);
     const bounds = getTabGlobalIndexBounds(tab);
-    tab.view.startIndex = bounds.minIdx;
-    tab.view.endIndex = bounds.maxIdx;
+    tab.view = viewForTimeRange(tab, bounds.tMin, bounds.tMax);
 
     for (const id of tab.drawOrder) {
       const ch = tab.channels[id];
@@ -3664,6 +3622,7 @@ export class OscilloscopeApp {
         if (ratio < 0.5 || ratio > 2 || tab.view.endIndex > newLength) {
           tab.view.startIndex = 0;
           tab.view.endIndex = newLength;
+          delete tab.view.timeRangeSec;
         }
       }
 
@@ -5344,6 +5303,8 @@ export class OscilloscopeApp {
   private updateScreenTelemetry(): void {
     const tab = this.getActiveTab();
     const tbEl = document.getElementById('timebaseReadout');
+    const yReferenceRow = document.getElementById('scopeYAxisReferenceRow');
+    const yReferenceReadout = document.getElementById('scopeYAxisReference');
     const srEl = document.getElementById('acqSampleRateReadout');
     const depthEl = document.getElementById('acqDepthReadout');
     const timeBtn = document.getElementById('timeModeBtn');
@@ -5355,7 +5316,24 @@ export class OscilloscopeApp {
     const ptBtn = document.getElementById('toolPointBtn');
     const txtBtn = document.getElementById('toolTextBtn');
     const areaBtn = document.getElementById('toolAreaBtn');
+    const axisModes = ['auto', 'absolute', 'relative'] as const;
+    for (const mode of axisModes) {
+      const btn = document.getElementById(`scopeAxisMode_${mode}`) as HTMLButtonElement | null;
+      if (!btn) continue;
+      btn.disabled = tab?.plotMode !== 'time';
+      btn.setAttribute('aria-pressed', (tab?.scopeAxisMode ?? 'auto') === mode ? 'true' : 'false');
+    }
     this.updateUndoRedoButtons();
+
+    if (yReferenceRow && yReferenceReadout) {
+      const channel = tab?.plotMode === 'time' ? resolveVisibleYAxisChannel(tab) : null;
+      yReferenceRow.classList.toggle('hidden', !channel);
+      if (tab && channel) {
+        const axis = getScopeYAxis(tab, channel);
+        const text = axis.offset === null ? '绝对刻度' : `${axis.offsetText} · 相对刻度`;
+        if (yReferenceReadout.textContent !== text) yReferenceReadout.textContent = text;
+      }
+    }
 
     if (!tab) {
       if (tbEl) tbEl.innerText = '-- /div';
@@ -5365,7 +5343,7 @@ export class OscilloscopeApp {
     }
 
     const tb = getTimebaseInfo(tab);
-    if (tbEl) tbEl.innerText = `${formatEng(tb.secPerDiv, 's', 2)}/div`;
+    if (tbEl) tbEl.innerText = `${tab.plotMode === 'time' ? getScopeXAxis(tab).stepText : formatEng(tb.secPerDiv, 's', 2)}/div`;
     if (srEl) srEl.innerText = tb.sampleRate ? formatEng(tb.sampleRate, 'Sa/s', 2) : 'Non-uniform';
     if (depthEl) depthEl.innerText = `${tb.visiblePoints.toLocaleString()} / ${tb.totalPoints.toLocaleString()} pts`;
 
@@ -5431,6 +5409,7 @@ export class OscilloscopeApp {
       const tag = computed ? `[${ch.derivedBadge || 'fx'}]` : `CH${++inputIdx}`;
       const isSelected = tab.activeChannelId === id;
       const { voltsPerDiv, vOffset } = ensureChannelScaleOffset(ch);
+      const scaleText = tab.plotMode === 'time' ? getScopeYAxis(tab, ch).stepText : formatEng(voltsPerDiv, ch.unit, 1);
       const chTextColor = resolveChannelTextColor(ch.color, isLight);
 
       const keyEl = document.createElement('div');
@@ -5471,7 +5450,7 @@ export class OscilloscopeApp {
             <span class="truncate max-w-[88px] text-fg font-sans text-[11px]" title="${safeChName}">${safeChName}</span>${refTag}
           </div>
           <div class="font-mono text-[10px] text-fg-muted tabular-nums">
-            <span style="color:${chTextColor};font-weight:600">${escapeHtml(formatEng(voltsPerDiv, ch.unit, 1))}/div</span> · ${ch.coupling || 'DC'}${ch.inverted ? ' · 反相' : ''} · ${vOffset >= 0 ? '+' : ''}${vOffset.toFixed(1)}${escapeHtml(ch.unit)}${Math.abs(ch.timeShiftSec || 0) > 1e-15 ? ` · <span class="text-accent">Δt=${escapeHtml(formatEng(ch.timeShiftSec!, 's', 2))}</span>` : ''}
+            <span style="color:${chTextColor};font-weight:600">${escapeHtml(scaleText)}/div</span> · ${ch.coupling || 'DC'}${ch.inverted ? ' · 反相' : ''} · ${vOffset >= 0 ? '+' : ''}${vOffset.toFixed(1)}${escapeHtml(ch.unit)}${Math.abs(ch.timeShiftSec || 0) > 1e-15 ? ` · <span class="text-accent">Δt=${escapeHtml(formatEng(ch.timeShiftSec!, 's', 2))}</span>` : ''}
           </div>
         </div>
       `;
@@ -5648,15 +5627,18 @@ export class OscilloscopeApp {
     }
 
     const dx = x1 !== null && x2 !== null ? Math.abs(x2 - x1) : null;
+    const view = getTimeBoundsForView(tab);
+    const xResolution = Math.min(view.tSpan / Math.max(1, this.canvas.clientWidth), dx || Infinity);
     const freq = dx !== null && dx > 1e-15 ? formatEng(1 / dx, 'Hz', 2) : '--';
     const dy = y1 !== null && y2 !== null ? y2 - y1 : null;
+    const yResolution = targetCh ? Math.min((targetCh.vMax - targetCh.vMin) / Math.max(1, this.canvas.clientHeight), Math.abs(dy ?? 0) || Infinity) : 0;
     const slope = dx && dy !== null && dx > 1e-15 ? formatEng(dy / dx, `${unit}/s`, 2) : '--';
 
     let html = '<div class="grid grid-cols-2 gap-x-3 gap-y-1 bg-[#0c0f13] border border-[#222933] p-2 rounded-sm">';
     if (mode === 'x' || mode === 'xy' || mode === 'track') {
       html += `
-        <div class="flex justify-between"><span class="text-sky-400">X1:</span><span class="text-slate-200">${x1 !== null ? formatEng(x1, 's', 3) : '--'}</span></div>
-        <div class="flex justify-between"><span class="text-sky-400">X2:</span><span class="text-slate-200">${x2 !== null ? formatEng(x2, 's', 3) : '--'}</span></div>
+        <div class="flex justify-between"><span class="text-sky-400">X1:</span><span class="text-slate-200">${x1 !== null ? formatScopeCoordinate(x1, 's', xResolution, 3) : '--'}</span></div>
+        <div class="flex justify-between"><span class="text-sky-400">X2:</span><span class="text-slate-200">${x2 !== null ? formatScopeCoordinate(x2, 's', xResolution, 3) : '--'}</span></div>
         <div class="flex justify-between"><span class="text-slate-400">ΔX:</span><span class="text-slate-100 font-semibold">${dx !== null ? formatEng(dx, 's', 3) : '--'}</span></div>
         <div class="flex justify-between"><span class="text-slate-400">1/ΔX:</span><span class="text-cyan-300 font-semibold">${freq}</span></div>
       `;
@@ -5667,8 +5649,8 @@ export class OscilloscopeApp {
           <span class="w-2 h-2 rounded-xs shrink-0" style="background:${targetCh?.color || targetColor}"></span>
           <span class="font-semibold truncate" style="color:${targetColor}">${escapeHtml(targetCh?.name || '目标通道')}</span>
         </div>
-        <div class="flex justify-between"><span style="color:${targetColor}">Y1:</span><span class="font-semibold" style="color:${targetColor}">${escapeHtml(y1 !== null ? formatEng(y1, unit, 2) : '--')}</span></div>
-        <div class="flex justify-between"><span style="color:${targetColor}">Y2:</span><span class="font-semibold" style="color:${targetColor}">${escapeHtml(y2 !== null ? formatEng(y2, unit, 2) : '--')}</span></div>
+        <div class="flex justify-between"><span style="color:${targetColor}">Y1:</span><span class="font-semibold" style="color:${targetColor}">${escapeHtml(y1 !== null ? formatScopeCoordinate(y1, unit, yResolution, 2) : '--')}</span></div>
+        <div class="flex justify-between"><span style="color:${targetColor}">Y2:</span><span class="font-semibold" style="color:${targetColor}">${escapeHtml(y2 !== null ? formatScopeCoordinate(y2, unit, yResolution, 2) : '--')}</span></div>
         <div class="flex justify-between"><span class="text-slate-400">ΔY:</span><span class="font-bold" style="color:${targetColor}">${escapeHtml(dy !== null ? formatEng(dy, unit, 2) : '--')}</span></div>
         <div class="flex justify-between"><span class="text-slate-400">ΔY/ΔX:</span><span class="font-semibold" style="color:${targetColor}">${escapeHtml(slope)}</span></div>
       `;
@@ -5736,10 +5718,9 @@ export class OscilloscopeApp {
             } else if (rangeMode === 'view') {
               const baseCh = tab.channels[tab.drawOrder[0]] || xCh;
               if (baseCh.t.length >= 2) {
-                const s = Math.max(0, Math.min(baseCh.t.length - 1, tab.view.startIndex));
-                const e = Math.max(s + 1, Math.min(baseCh.t.length, tab.view.endIndex));
-                xyT0 = baseCh.t[s];
-                xyT1 = baseCh.t[e - 1];
+                const { tStart, tEnd } = getTimeBoundsForView(tab, baseCh);
+                xyT0 = tStart;
+                xyT1 = tEnd;
               }
             }
             const m = computeXYAlignedTrajectory(xCh, yCh, xyT0, xyT1).metrics;
@@ -6015,6 +5996,7 @@ export class OscilloscopeApp {
           const ch = tab.channels[id];
           if (!ch) return;
           const { voltsPerDiv } = ensureChannelScaleOffset(ch);
+          const scaleText = tab.plotMode === 'time' ? getScopeYAxis(tab, ch).stepText : formatEng(voltsPerDiv, ch.unit, 1);
 
           const row = document.createElement('div');
           row.className = 'flex flex-col p-2 rounded-sm bg-[#0c0f13] border border-[#222933] hover:border-purple-500/50 text-xs';
@@ -6045,7 +6027,7 @@ export class OscilloscopeApp {
             </div>
             <div class="flex justify-between items-center text-[10px] text-slate-400 mt-1 font-mono tabular-nums">
               <span class="truncate max-w-[165px] text-purple-300/80" title="${safeMathExpr}">${safeMathExpr || 'Math'}</span>
-              <span>${escapeHtml(formatEng(voltsPerDiv, ch.unit, 1))}/div</span>
+              <span>${escapeHtml(scaleText)}/div</span>
             </div>
           `;
 
@@ -6269,7 +6251,8 @@ export class OscilloscopeApp {
         : '';
     const customDefsKey = (tab.customMeasurements || []).map((c) => `${c.id}:${c.expression}:${c.shortLabel}`).join(';');
     const itemsKey = items.map((i) => `${i.id}:${i.channelId}:${i.metric}:${tab.channels[i.channelId]?.color || ''}`).join('|');
-    const stripKey = `${tab.id}_${this.themeId}_${tab.measurementGate}_${tab.view.startIndex}_${tab.view.endIndex}_${curKey}_${this.editVersion}_${this.showMeasurementStats ? 1 : 0}_${itemsKey}_${customDefsKey}`;
+    const { tStart, tEnd } = getTimeBoundsForView(tab);
+    const stripKey = `${tab.id}_${this.themeId}_${tab.measurementGate}_${tStart}_${tEnd}_${curKey}_${this.editVersion}_${this.showMeasurementStats ? 1 : 0}_${itemsKey}_${customDefsKey}`;
     if (this.lastMeasStripKey === stripKey) return;
     this.lastMeasStripKey = stripKey;
 

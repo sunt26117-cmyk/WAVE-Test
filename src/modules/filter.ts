@@ -113,6 +113,14 @@ export interface FilterExecutionResult {
   unfilteredShortSegmentCount?: number;
 }
 
+interface FilterWindowBounds {
+  viewStart?: number;
+  viewEnd?: number;
+  cursorX1?: number | null;
+  cursorX2?: number | null;
+  gapFactor?: number;
+}
+
 export interface BodePoint {
   freqHz: number;
   magDb: number;
@@ -1344,7 +1352,7 @@ export function applyWaveformFilter(
   t: Float64Array,
   v: Float32Array,
   cfg: FilterConfig,
-  bounds?: { viewStart?: number; viewEnd?: number; cursorX1?: number | null; cursorX2?: number | null }
+  bounds?: FilterWindowBounds
 ): FilterExecutionResult {
   const n = Math.min(t.length, v.length);
   const dtMed = medianDt(t);
@@ -1387,7 +1395,7 @@ export function applyWaveformFilter(
     return makeSkippedResult('Insufficient samples (< 3) to filter.');
   }
 
-  const tb = inspectTimebase(t, 0, n - 1, DEFAULT_SAMPLING_GAP_FACTOR);
+  const tb = inspectTimebase(t, 0, n - 1, bounds?.gapFactor ?? DEFAULT_SAMPLING_GAP_FACTOR);
   if (!tb.monotonic) {
     return makeSkippedResult(
       `Non-monotonic or NaN/Inf timestamp at index ${tb.nonMonotonicIndex ?? '?'}; filtering aborted.`,
@@ -1484,7 +1492,7 @@ export function applyWaveformFilter(
   const ctxLen = ctxEnd - ctxStart + 1;
 
   const filteredCtx = new Float64Array(ctxLen);
-  for (let i = 0; i < ctxLen; i++) filteredCtx[i] = v[ctxStart + i];
+  filteredCtx.fill(NaN);
 
   const needsUniformGrid = cfg.algorithm !== 'rc_passive';
   const gapThreshold = tb.gapThresholdSec;
@@ -1492,6 +1500,8 @@ export function applyWaveformFilter(
   let segmentCountInWindow = 0;
   let unfilteredShortSegmentCount = 0;
   let gapBreaksInWindow = 0;
+  let effectiveFsHz = fsHz;
+  let longestFilteredDuration = -1;
 
   let cursor = ctxStart;
   while (cursor <= ctxEnd) {
@@ -1524,7 +1534,8 @@ export function applyWaveformFilter(
         const segV = new Float32Array(segLen);
         for (let k = 0; k < segLen; k++) segV[k] = v[segStart + k];
 
-        let segOut: Float64Array;
+        let segOut: Float64Array | undefined;
+        let segmentFs = fsHz;
         if (needsUniformGrid && isNonUniformTimestep(segT)) {
           resampledAdaptive = true;
           // Contiguous non-gap adaptive segment: true missing-data gaps were already isolated above.
@@ -1539,23 +1550,27 @@ export function applyWaveformFilter(
             work[k] = uniform.v[k];
           }
           if (allFiniteUniform && work.length >= 3) {
+            segmentFs = uniform.fs;
             runCoreFilterOnSlice(uniform.t, work, cfg, uniform.fs);
             segOut = interpolateOnGrid(uniform.t, work, segT);
           } else {
             unfilteredShortSegmentCount++;
-            segOut = new Float64Array(segLen);
-            for (let k = 0; k < segLen; k++) segOut[k] = segV[k];
           }
         } else {
           segOut = new Float64Array(segLen);
           for (let k = 0; k < segLen; k++) segOut[k] = segV[k];
           const localDt = medianDt(segT) || dtMed || (segT[segLen - 1] - segT[0]) / Math.max(1, segLen - 1);
-          const localFs = localDt > 0 ? 1 / localDt : fsHz;
-          runCoreFilterOnSlice(segT, segOut, cfg, localFs);
+          segmentFs = localDt > 0 ? 1 / localDt : fsHz;
+          runCoreFilterOnSlice(segT, segOut, cfg, segmentFs);
         }
 
-        for (let k = 0; k < segLen; k++) {
-          filteredCtx[segStart + k - ctxStart] = segOut[k];
+        if (segOut) {
+          filteredCtx.set(segOut, segStart - ctxStart);
+          const duration = t[Math.min(segEnd, iEnd)] - t[Math.max(segStart, iStart)];
+          if (duration > longestFilteredDuration) {
+            longestFilteredDuration = duration;
+            effectiveFsHz = segmentFs;
+          }
         }
       }
     }
@@ -1625,6 +1640,15 @@ export function applyWaveformFilter(
   if (unfilteredShortSegmentCount > 0) {
     warnParts.push(`${unfilteredShortSegmentCount} short segment(s) (< 3 samples) were left unfiltered.`);
   }
+  if (validCount === 0) {
+    warnParts.push('No continuous segment contains enough samples to apply the filter.');
+  } else if (cfg.algorithm === 'fir_sinc' && cfg.response === 'lowpass' && cfg.cutoffHz * 2 < effectiveFsHz / 2) {
+    const kernel = designFirWindowedSincKernel(cfg, effectiveFsHz);
+    const gain = symmetricKernelGain(kernel, (4 * Math.PI * cfg.cutoffHz) / effectiveFsHz);
+    if (gain > Math.SQRT1_2) {
+      warnParts.push('FIR 阶数不足，2 倍截止频率处衰减仍小于 3 dB。可增加抽头、降低采样率或使用 IIR 低通。');
+    }
+  }
 
   return {
     v: out,
@@ -1632,8 +1656,8 @@ export function applyWaveformFilter(
     metrics: {
       sampleCountTotal: n,
       sampleCountFiltered: validCount,
-      effectiveFsHz: fsHz,
-      nyquistHz: nyq,
+      effectiveFsHz,
+      nyquistHz: effectiveFsHz / 2,
       resampledAdaptive,
       tStartApplied: t[iStart],
       tEndApplied: t[iEnd],
@@ -1656,6 +1680,13 @@ export function applyWaveformFilter(
 // Theoretical Bode Frequency Response |H(f)| for Live UI Preview & Testing
 // =============================================================================
 
+function symmetricKernelGain(kernel: Float64Array, omega: number): number {
+  const half = (kernel.length - 1) >> 1;
+  let real = 0;
+  for (let i = 0; i < kernel.length; i++) real += kernel[i] * Math.cos(omega * (i - half));
+  return Math.abs(real);
+}
+
 export function computeFilterBodeResponse(
   cfg: FilterConfig,
   fsHz: number,
@@ -1663,7 +1694,9 @@ export function computeFilterBodeResponse(
 ): BodePoint[] {
   const safeFs = Number.isFinite(fsHz) && fsHz > 0 ? fsHz : 100000;
   const nyq = safeFs / 2;
-  const fMin = Math.max(1e-3, nyq / 2500);
+  const requestedFrequency = cfg.algorithm === 'notch' ? cfg.centerFreqHz
+    : cfg.algorithm === 'rc_passive' ? resolveRcCutoffHz(cfg) : cfg.cutoffHz;
+  const fMin = Math.max(1e-9, Math.min(nyq / 2500, requestedFrequency > 0 ? requestedFrequency / 10 : Infinity));
   const fMax = nyq * 0.96;
 
   // Pre-build frequency grid (logarithmic spacing)
@@ -1727,16 +1760,7 @@ export function computeFilterBodeResponse(
       mag = cfg.zeroPhase ? rawMag * rawMag : rawMag;
       phaseDeg = cfg.zeroPhase ? 0 : (Math.atan2(h.im, h.re) * 180) / Math.PI;
     } else if (firKernel) {
-      const M = firKernel.length;
-      const half = (M - 1) >> 1;
-      let re = 0;
-      let im = 0;
-      for (let k = 0; k < M; k++) {
-        const m = k - half;
-        re += firKernel[k] * Math.cos(omega * m);
-        im -= firKernel[k] * Math.sin(omega * m);
-      }
-      mag = Math.hypot(re, im);
+      mag = symmetricKernelGain(firKernel, omega);
       phaseDeg = 0; // symmetric linear phase centered at m=0
     } else if (cfg.algorithm === 'moving_avg' && cfg.maMode === 'ema') {
       const a = Math.max(0.001, Math.min(0.999, cfg.emaAlpha));

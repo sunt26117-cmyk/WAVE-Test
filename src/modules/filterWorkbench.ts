@@ -22,6 +22,7 @@ import {
   nyquistOf,
   validateFilterConfig,
 } from './filter';
+import { getChannelGapFactor } from './timeSync';
 
 type FreqUnit = 'Hz' | 'kHz' | 'MHz';
 type TimeUnit = 's' | 'ms' | 'us';
@@ -129,7 +130,7 @@ export class FilterWorkbenchController {
       const fs = dt > 0 ? 1 / dt : 100000;
       const nyq = fs / 2;
       // Preserve chosen algorithm/region/outputMode while re-centering cutoffs inside channel Nyquist
-      if (this.config.cutoffHz >= nyq * 0.9 || this.config.cutoffHz <= nyq / 5000) {
+      if (!(this.config.cutoffHz > 0) || this.config.cutoffHz >= nyq * 0.99) {
         this.config.cutoffHz = Number(Math.max(0.1, nyq * 0.08).toPrecision(4));
       }
       if (this.config.cutoffHighHz >= nyq * 0.9 || this.config.cutoffHighHz <= this.config.cutoffHz) {
@@ -206,7 +207,7 @@ export class FilterWorkbenchController {
     // Sync log-cutoff slider
     const fcSlider = this.el<HTMLInputElement>('filtFcSlider');
     if (fcSlider && nyq > 0) {
-      const fMin = Math.max(1e-3, nyq / 2000);
+      const fMin = Math.min(1, nyq / 2000);
       const fMax = nyq * 0.92;
       const cur = Math.max(fMin, Math.min(fMax, this.config.cutoffHz));
       const frac = Math.log10(cur / fMin) / Math.max(1e-6, Math.log10(fMax / fMin));
@@ -382,16 +383,17 @@ export class FilterWorkbenchController {
         ? ch.refV
         : ch.v;
     const res = applyWaveformFilter(ch.t, rawSourceV, this.config, {
+      gapFactor: getChannelGapFactor(ch),
       viewStart: viewBounds.tStart,
       viewEnd: viewBounds.tEnd,
       cursorX1: tab.cursors.enabled ? tab.cursors.x1 : null,
       cursorX2: tab.cursors.enabled ? tab.cursors.x2 : null,
     });
 
-    if (res.partialRegionSkipped) {
+    if (res.partialRegionSkipped || res.metrics.sampleCountFiltered === 0) {
       if (statusBanner) {
         statusBanner.className = 'rounded-sm border px-2.5 py-1.5 text-[11px] bg-rose-950/50 border-rose-500/60 text-rose-200';
-        statusBanner.innerText = `✖ ${res.warning || 'Partial filter window is invalid.'}`;
+        statusBanner.innerText = `✖ ${res.warning || 'No samples were filtered.'}`;
         statusBanner.classList.remove('hidden');
       }
       if (applyBtn) applyBtn.disabled = true;
@@ -911,7 +913,8 @@ export class FilterWorkbenchController {
       const ch = tab ? this.getSelectedChannel(tab) : null;
       if (!tab || !ch) return;
       const nyq = nyquistOf(ch.t);
-      const fMin = Math.max(1e-3, nyq / 2000);
+      if (!(nyq > 0)) return;
+      const fMin = Math.min(1, nyq / 2000);
       const fMax = nyq * 0.92;
       const frac = Number((e.target as HTMLInputElement).value) / 1000;
       const fc = fMin * Math.pow(fMax / fMin, frac);

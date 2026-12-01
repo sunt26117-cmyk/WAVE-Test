@@ -23,6 +23,7 @@ import {
   ensureChannelScaleOffset,
   syncChannelBoundsFromScaleOffset,
   getTabViewTimeBounds,
+  findTimeIndexRange,
   HORIZONTAL_DIVISIONS,
   VERTICAL_DIVISIONS,
 } from '../modules/oscilloscopeScale';
@@ -37,8 +38,67 @@ import { MEASUREMENT_DEFINITIONS, MeasurementDefinition } from '../modules/measu
 import { computeXYAlignedTrajectory, computeXYMetrics } from '../modules/xyAnalysis';
 import { GoldenEvaluationResult } from '../modules/anomalyScanner';
 import { resolveChannelTextColor } from '../modules/themeManager';
+import { buildScopeAxis, formatScopeCoordinate, type ScopeAxis, type ScopeAxisAnchor } from '../modules/scopeAxis';
 
 export type { PlotArea, SubplotRect };
+
+interface TimeScopeAxes {
+  x: ScopeAxis;
+  y?: ScopeAxis;
+}
+
+const scopeAxisAnchors = new WeakMap<TabState, { x?: ScopeAxisAnchor; y: WeakMap<WaveformChannel, ScopeAxisAnchor> }>();
+
+function getScopeAxisAnchors(tab: TabState) {
+  let anchors = scopeAxisAnchors.get(tab);
+  if (!anchors) {
+    anchors = { y: new WeakMap() };
+    scopeAxisAnchors.set(tab, anchors);
+  }
+  return anchors;
+}
+
+export function getScopeXAxis(tab: TabState): ScopeAxis {
+  const { tStart, tEnd } = getTabViewTimeBounds(tab);
+  const anchors = getScopeAxisAnchors(tab);
+  const axis = buildScopeAxis(tStart, tEnd, 's', HORIZONTAL_DIVISIONS, tab.scopeAxisMode, anchors.x);
+  anchors.x = axis.offset === null ? undefined : { step: axis.step, offset: axis.offset };
+  return axis;
+}
+
+export function getScopeYAxis(tab: TabState, ch: WaveformChannel): ScopeAxis {
+  const anchors = getScopeAxisAnchors(tab);
+  const axis = buildScopeAxis(ch.vMin, ch.vMax, ch.unit, VERTICAL_DIVISIONS, tab.scopeAxisMode, anchors.y.get(ch));
+  if (axis.offset === null) anchors.y.delete(ch);
+  else anchors.y.set(ch, { step: axis.step, offset: axis.offset });
+  return axis;
+}
+
+function visibleScopeYLabels(axis: ScopeAxis, area: PlotArea): ScopeAxis['ticks'] {
+  const stride = Math.max(1, Math.ceil(16 / (axis.fractionStep * area.height)));
+  const last = axis.ticks.length - 1;
+  return axis.ticks.flatMap((tick, index) => {
+    const endpoint = index === 0 || index === last;
+    if (!endpoint && (index % stride !== 0 || last - index < stride)) return [];
+    return [{ ...tick, label: axisTickLabel(axis, tick.label) }];
+  });
+}
+
+function axisTickLabel(axis: ScopeAxis, label: string): string {
+  return axis.unit ? `${label} ${axis.unit}` : label;
+}
+
+function scopeAxisLegend(axis: ScopeAxis, label: string): string {
+  const title = [label, axis.unit && `[${axis.unit}]`].filter(Boolean).join(' ');
+  const scale = `${axis.stepText}/div`;
+  return axis.offset === null ? `${title} · ${scale}` : `${title} · Offset ${axis.offsetText} · ${scale}`;
+}
+
+function scopeYAxisLegend(axis: ScopeAxis, label: string): string {
+  if (axis.offset === null) return scopeAxisLegend(axis, label);
+  const title = axis.unit ? `${label} [${axis.unit}]` : label;
+  return `${title} · 基准 ${axis.offsetText} · 相对刻度 · ${axis.stepText}/div`;
+}
 
 export interface RenderTheme {
   bg: string;
@@ -141,7 +201,31 @@ function measureAxisTextWidth(text: string, ctx?: CanvasRenderingContext2D | nul
   if (ctx && typeof ctx.measureText === 'function') {
     return ctx.measureText(text).width;
   }
-  return text.length * 6.5;
+  let width = 0;
+  for (const character of text) width += character.charCodeAt(0) <= 0xff ? 6.5 : 11;
+  return width;
+}
+
+function scopeXAxisLabels(axis: ScopeAxis, area: PlotArea) {
+  const labels: { text: string; x: number }[] = [];
+  const right = area.x + area.width;
+  const lastIndex = axis.ticks.length - 1;
+  const positioned = axis.ticks.map((tick) => {
+    const text = axisTickLabel(axis, tick.label);
+    const width = measureAxisTextWidth(text);
+    const x = Math.max(area.x, Math.min(right - width, area.x + tick.fraction * area.width - width / 2));
+    return { text, width, x };
+  });
+  const end = positioned[lastIndex];
+  let previousRight = -Infinity;
+  for (const [index, { text, width, x }] of positioned.entries()) {
+    if (width > area.width) continue;
+    if (x < previousRight + 10) continue;
+    if (index > 0 && index < lastIndex && end.width <= area.width && x + width + 10 > end.x) continue;
+    labels.push({ text, x });
+    previousRight = x + width;
+  }
+  return labels;
 }
 
 /**
@@ -209,7 +293,9 @@ export function computeRequiredLeftMargin(
 ): number {
   if (!tab || tab.drawOrder.length === 0) return 76;
 
-  const ctx = options?.ctx || null;
+  // Use a fixed glyph-width estimate for the time grid so a font swap
+  // cannot move the horizontal axis during zooming or dragging.
+  const ctx = tab.plotMode === 'time' ? null : options?.ctx || null;
   const cachedSpectrum = options?.cachedSpectrum || null;
   let restoredCtx = false;
   if (ctx && typeof ctx.save === 'function') {
@@ -265,44 +351,18 @@ export function computeRequiredLeftMargin(
         }
       }
     } else {
-      const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-      const { tStart } = getTimeBoundsForView(tab, primaryCh);
-      leftmostXLabel = formatEng(tStart, 's', 2);
-
       const visibleChs = tab.drawOrder
         .map((id) => tab.channels[id])
         .filter((c) => c && c.visible);
-
-      if (tab.separateView && visibleChs.length > 1) {
-        // Global maximum across ALL visible channels keeps vertical gridlines & cursors aligned
-        for (const ch of visibleChs) {
-          ensureChannelScaleOffset(ch);
-          syncChannelBoundsFromScaleOffset(ch);
-          const vMin = ch.vMin;
-          const vMax = ch.vMax;
-          const vSpan = vMax - vMin || 1;
-          const ticks = 4;
-          for (let j = 0; j <= ticks; j++) {
-            const val = vMax - (j / ticks) * vSpan;
-            const lbl = formatEng(val, ch.unit, 1);
-            const w = measureAxisTextWidth(lbl, ctx);
-            maxTickRequired = Math.max(maxTickRequired, w + 28);
-          }
-        }
-      } else {
-        const activeCh = resolveVisibleYAxisChannel(tab, visibleChs);
-        if (activeCh) {
-          ensureChannelScaleOffset(activeCh);
-          syncChannelBoundsFromScaleOffset(activeCh);
-          const vMin = activeCh.vMin;
-          const vMax = activeCh.vMax;
-          const vSpan = vMax - vMin;
-          for (let j = 0; j <= VERTICAL_DIVISIONS; j++) {
-            const v = vMax - (j / VERTICAL_DIVISIONS) * vSpan;
-            const lbl = formatEng(v, activeCh.unit, 2);
-            const w = measureAxisTextWidth(lbl, ctx);
-            maxTickRequired = Math.max(maxTickRequired, w + 30);
-          }
+      const separate = tab.separateView && visibleChs.length > 1;
+      const activeCh = resolveVisibleYAxisChannel(tab, visibleChs);
+      for (const ch of separate ? visibleChs : activeCh ? [activeCh] : []) {
+        ensureChannelScaleOffset(ch);
+        syncChannelBoundsFromScaleOffset(ch);
+        const axis = buildScopeAxis(ch.vMin, ch.vMax, ch.unit, VERTICAL_DIVISIONS, tab.scopeAxisMode);
+        for (const tick of axis.ticks) {
+          const label = axisTickLabel(axis, tick.label);
+          maxTickRequired = Math.max(maxTickRequired, measureAxisTextWidth(label) + 30);
         }
       }
     }
@@ -364,34 +424,7 @@ export function getDynamicPlotArea(
   };
 }
 
-export function findTimeIndexRange(
-  t: Float64Array,
-  tStart: number,
-  tEnd: number
-): { startIdx: number; endIdx: number } {
-  const n = t.length;
-  if (n === 0) return { startIdx: 0, endIdx: 0 };
-  if (tEnd < t[0] || tStart > t[n - 1]) return { startIdx: 0, endIdx: 0 };
-
-  let lo = 0;
-  let hi = n - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (t[mid] < tStart) lo = mid + 1;
-    else hi = mid;
-  }
-  const startIdx = lo;
-
-  lo = startIdx;
-  hi = n;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (t[mid] <= tEnd) lo = mid + 1;
-    else hi = mid;
-  }
-  const endIdx = Math.max(startIdx + 1, lo);
-  return { startIdx, endIdx };
-}
+export { findTimeIndexRange } from '../modules/oscilloscopeScale';
 
 /**
  * Computes consistent visible time window bounds for a tab/channel.
@@ -514,7 +547,8 @@ export function drawGrid(
   theme: RenderTheme,
   xDivs: number = HORIZONTAL_DIVISIONS,
   yDivs: number = VERTICAL_DIVISIONS,
-  drawSubTicks: boolean = true
+  drawSubTicks: boolean = true,
+  axes?: TimeScopeAxes,
 ): void {
   ctx.save();
   ctx.fillStyle = theme.bg;
@@ -524,16 +558,16 @@ export function drawGrid(
   ctx.strokeStyle = theme.grid;
   ctx.lineWidth = 1;
 
-  for (let i = 1; i < xDivs; i++) {
-    const x = Math.round(p.x + (i * p.width) / xDivs) + 0.5;
+  for (const fraction of gridFractions(axes?.x, xDivs)) {
+    const x = Math.round(p.x + fraction * p.width) + 0.5;
     ctx.beginPath();
     ctx.moveTo(x, p.y);
     ctx.lineTo(x, p.y + p.height);
     ctx.stroke();
   }
 
-  for (let j = 1; j < yDivs; j++) {
-    const y = Math.round(p.y + (j * p.height) / yDivs) + 0.5;
+  for (const fraction of gridFractions(axes?.y, yDivs)) {
+    const y = Math.round(p.y + (1 - fraction) * p.height) + 0.5;
     ctx.beginPath();
     ctx.moveTo(p.x, y);
     ctx.lineTo(p.x + p.width, y);
@@ -555,10 +589,8 @@ export function drawGrid(
     ctx.stroke();
 
     // Horizontal center axis ticks
-    const totalXTicks = xDivs * 5;
-    for (let k = 1; k < totalXTicks; k++) {
-      if (k % 5 === 0) continue;
-      const tx = Math.round(p.x + (k * p.width) / totalXTicks) + 0.5;
+    for (const fraction of gridFractions(axes?.x, xDivs, true)) {
+      const tx = Math.round(p.x + fraction * p.width) + 0.5;
       ctx.beginPath();
       ctx.moveTo(tx, centerY - 3);
       ctx.lineTo(tx, centerY + 3);
@@ -566,10 +598,8 @@ export function drawGrid(
     }
 
     // Vertical center axis ticks
-    const totalYTicks = yDivs * 5;
-    for (let k = 1; k < totalYTicks; k++) {
-      if (k % 5 === 0) continue;
-      const ty = Math.round(p.y + (k * p.height) / totalYTicks) + 0.5;
+    for (const fraction of gridFractions(axes?.y, yDivs, true)) {
+      const ty = Math.round(p.y + (1 - fraction) * p.height) + 0.5;
       ctx.beginPath();
       ctx.moveTo(centerX - 3, ty);
       ctx.lineTo(centerX + 3, ty);
@@ -582,6 +612,23 @@ export function drawGrid(
   ctx.lineWidth = 1;
   ctx.strokeRect(p.x + 0.5, p.y + 0.5, p.width - 1, p.height - 1);
   ctx.restore();
+}
+
+function gridFractions(axis: ScopeAxis | undefined, divisions: number, minor = false): number[] {
+  const inside = (p: number) => p > 1e-8 && p < 1 - 1e-8;
+  if (!minor && axis) return axis.ticks.map(tick => tick.fraction).filter(inside);
+  if (axis && !axis.ticks.length) return [];
+  const origin = axis?.ticks[0].fraction ?? 0;
+  const step = axis?.fractionStep ?? 1 / divisions;
+  const subdivisions = minor ? 5 : 1;
+  const start = Math.ceil(-origin / step * subdivisions - 1e-8);
+  const end = Math.floor((1 - origin) / step * subdivisions + 1e-8);
+  const result: number[] = [];
+  for (let i = start; i <= end; i++) {
+    const position = origin + i * step / subdivisions;
+    if ((!minor || i % subdivisions !== 0) && inside(position)) result.push(position);
+  }
+  return result;
 }
 
 function computeArrayMean(arr: Float32Array): number {
@@ -689,23 +736,10 @@ export function drawChannelWaveform(
   const isConditioned = ch.coupling === 'AC' || !!ch.inverted;
   const cachedMean = ch.coupling === 'AC' ? computeChannelMean(ch) : 0;
 
-  const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-  const usesPrimaryIndex =
-    !primaryCh ||
-    (ch === primaryCh && !ch.timeShiftSec) ||
-    (ch.t === primaryCh.t && !ch.timeShiftSec && !primaryCh.timeShiftSec);
-  let startIdx: number;
-  let endIdx: number;
-  if (usesPrimaryIndex) {
-    startIdx = Math.max(0, Math.min(totalN - 1, tab.view.startIndex));
-    endIdx = Math.max(startIdx + 1, Math.min(totalN, tab.view.endIndex));
-  } else {
-    const rng = findTimeIndexRange(t, viewStartTime, viewStartTime + viewDuration);
-    startIdx = rng.startIdx;
-    endIdx = rng.endIdx;
-  }
+  const viewEndTime = viewStartTime + viewDuration;
+  if (viewEndTime < t[0] || viewStartTime > t[totalN - 1]) return;
+  const { startIdx, endIdx } = findTimeIndexRange(t, viewStartTime, viewEndTime);
   const pointsInView = endIdx - startIdx;
-  if (pointsInView <= 0) return;
 
   // Include 1 neighbor sample on each side so lines extend seamlessly to the clip borders
   const drawStartIdx = Math.max(0, startIdx - 1);
@@ -1589,12 +1623,14 @@ export function drawCursors(
   if (showX && cursors.x1 !== null && cursors.x2 !== null) {
     const dx = Math.abs(cursors.x2 - cursors.x1);
     const freqStr = dx > 1e-15 ? formatEng(1 / dx, 'Hz', 2) : '∞';
-    lines.push(`X1:${formatEng(cursors.x1, 's', 3)}  X2:${formatEng(cursors.x2, 's', 3)}`);
+    const resolution = Math.min(tSpan / p.width, dx || Infinity);
+    lines.push(`X1:${formatScopeCoordinate(cursors.x1, 's', resolution, 3)}  X2:${formatScopeCoordinate(cursors.x2, 's', resolution, 3)}`);
     lines.push(`ΔX:${formatEng(dx, 's', 3)}  1/ΔX:${freqStr}`);
   }
   if ((showY || showTrack) && y1Val !== null && y2Val !== null) {
     const dy = y2Val - y1Val;
-    lines.push(`Y1:${formatEng(y1Val, targetCh.unit, 2)}  Y2:${formatEng(y2Val, targetCh.unit, 2)}`);
+    const resolution = Math.min((targetCh.vMax - targetCh.vMin) / targetArea.height, Math.abs(dy) || Infinity);
+    lines.push(`Y1:${formatScopeCoordinate(y1Val, targetCh.unit, resolution, 2)}  Y2:${formatScopeCoordinate(y2Val, targetCh.unit, resolution, 2)}`);
     lines.push(`ΔY:${formatEng(dy, targetCh.unit, 2)} (${targetCh.name})`);
   }
 
@@ -1738,7 +1774,8 @@ export function drawAxisLabels(
   theme: RenderTheme,
   xDivs: number = HORIZONTAL_DIVISIONS,
   yDivs: number = VERTICAL_DIVISIONS,
-  cachedSpectrum?: SpectrumResult | null
+  cachedSpectrum?: SpectrumResult | null,
+  timeXAxis?: ScopeAxis,
 ): void {
   ctx.save();
   ctx.fillStyle = theme.axisText;
@@ -1813,18 +1850,13 @@ export function drawAxisLabels(
     return;
   }
 
-  // Time Axis Labels on bottom
-  const primaryCh = tab.channels[tab.drawOrder[0]];
-  const { tStart, tSpan } = getTimeBoundsForView(tab, primaryCh);
-
-  for (let i = 0; i <= xDivs; i++) {
-    const t = tStart + (i / xDivs) * tSpan;
-    const x = p.x + (i * p.width) / xDivs;
-    const label = formatEng(t, 's', 2);
-    ctx.textAlign = i === 0 ? 'left' : i === xDivs ? 'right' : 'center';
-    ctx.fillStyle = theme.axisText;
-    ctx.fillText(label, x, p.y + p.height + 18);
+  const xAxis = timeXAxis ?? getScopeXAxis(tab);
+  ctx.textAlign = 'left';
+  for (const tick of scopeXAxisLabels(xAxis, p)) {
+    ctx.fillText(tick.text, tick.x, p.y + p.height + 13);
   }
+  ctx.textAlign = 'center';
+  ctx.fillText(scopeAxisLegend(xAxis, 'Time'), p.x + p.width / 2, p.y + p.height + 27, p.width);
 
   const visibleChs = tab.drawOrder
     .map((id) => tab.channels[id])
@@ -1839,17 +1871,14 @@ export function drawAxisLabels(
       ensureChannelScaleOffset(ch);
       syncChannelBoundsFromScaleOffset(ch);
 
-      const vMin = ch.vMin;
-      const vMax = ch.vMax;
-      const vSpan = vMax - vMin || 1;
-      const ticks = area.height >= 120 ? 4 : 2;
-
-      for (let j = 0; j <= ticks; j++) {
-        const val = vMax - (j / ticks) * vSpan;
-        const y = area.y + (j * area.height) / ticks;
-        ctx.textAlign = 'right';
-        ctx.fillStyle = ch.color;
-        ctx.fillText(formatEng(val, ch.unit, 1), area.x - 20, y + 3);
+      const yAxis = getScopeYAxis(tab, ch);
+      const axisColor = resolveChannelTextColor(ch.color, Boolean(theme.isLight));
+      ctx.font = '10.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.fillStyle = axisColor;
+      for (const tick of visibleScopeYLabels(yAxis, area)) {
+        const y = area.y + (1 - tick.fraction) * area.height;
+        ctx.fillText(tick.label, area.x - 20, y + 3, area.x - 24);
       }
 
       // Per-subplot corner channel header
@@ -1857,13 +1886,11 @@ export function drawAxisLabels(
       const computed = isComputedChannel(ch);
       const tag = computed ? `[${ch.derivedBadge || 'fx'}]` : `CH${chIdx + 1}`;
       const grpPrefix = ch.compareGroupName ? `[${ch.compareGroupName}] ` : '';
-      const vDivStr = formatEng(ch.voltsPerDiv || vSpan / 8, ch.unit, 1);
-      const offStr = formatEng(ch.vOffset || 0, ch.unit, 2);
       const flags = `${ch.coupling || 'DC'}${ch.inverted ? ' · INV' : ''}`;
-      const header = `${grpPrefix}${tag} ${ch.name}  |  ${vDivStr}/div  |  Pos:${offStr}  |  ${flags}`;
+      const header = `${scopeYAxisLegend(yAxis, tag)} · ${grpPrefix}${ch.name} · ${flags}`;
 
-      ctx.font = '600 10px "JetBrains Mono", monospace';
-      const tw = ctx.measureText(header).width;
+      ctx.font = yAxis.offset === null ? '600 10px "JetBrains Mono", monospace' : '700 11px "JetBrains Mono", monospace';
+      const tw = Math.min(ctx.measureText(header).width, Math.max(10, area.width - 24));
       const hx = area.x + 6;
       const hy = area.y + 4;
       ctx.fillStyle = theme.hudBg;
@@ -1887,8 +1914,8 @@ export function drawAxisLabels(
       }
 
       ctx.textAlign = 'left';
-      ctx.fillStyle = ch.color;
-      ctx.fillText(header, hx + 6, hy + 11);
+      ctx.fillStyle = axisColor;
+      ctx.fillText(header, hx + 6, hy + 11, tw);
     });
   } else {
     // Overlap / single-visible-channel mode: never display a hidden channel's Y-axis;
@@ -1898,16 +1925,29 @@ export function drawAxisLabels(
     if (activeCh) {
       ensureChannelScaleOffset(activeCh);
       syncChannelBoundsFromScaleOffset(activeCh);
-      const vMin = activeCh.vMin;
-      const vMax = activeCh.vMax;
-      const vSpan = vMax - vMin;
-
-      for (let j = 0; j <= yDivs; j++) {
-        const v = vMax - (j / yDivs) * vSpan;
-        const y = p.y + (j * p.height) / yDivs;
-        ctx.textAlign = 'right';
-        ctx.fillStyle = activeCh.color;
-        ctx.fillText(formatEng(v, activeCh.unit, 2), p.x - 22, y + 3);
+      const yAxis = getScopeYAxis(tab, activeCh);
+      ctx.textAlign = 'right';
+      const axisColor = resolveChannelTextColor(activeCh.color, Boolean(theme.isLight));
+      ctx.fillStyle = axisColor;
+      for (const tick of visibleScopeYLabels(yAxis, p)) {
+        const y = p.y + (1 - tick.fraction) * p.height;
+        ctx.fillText(tick.label, p.x - 22, y + 3, p.x - 26);
+      }
+      ctx.textAlign = 'left';
+      const label = `CH${tab.drawOrder.indexOf(activeCh.id) + 1}`;
+      const legend = scopeYAxisLegend(yAxis, label);
+      if (yAxis.offset === null) {
+        ctx.fillText(legend, p.x, p.y - 8, p.width);
+      } else {
+        ctx.font = '700 11px "JetBrains Mono", monospace';
+        const textWidth = Math.min(ctx.measureText(legend).width, Math.max(1, p.width - 12));
+        ctx.fillStyle = theme.hudBg;
+        ctx.fillRect(p.x, p.y - 22, textWidth + 12, 18);
+        ctx.strokeStyle = theme.hudBorder;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(p.x, p.y - 22, textWidth + 12, 18);
+        ctx.fillStyle = axisColor;
+        ctx.fillText(legend, p.x + 6, p.y - 9, textWidth);
       }
     }
   }
@@ -2161,15 +2201,20 @@ export function generateWaveformSVG(
     `<rect x="${p.x}" y="${p.y}" width="${p.width}" height="${p.height}" fill="${theme.bg}" stroke="${theme.frame || '#334155'}" stroke-width="1"/>`
   );
 
-  // Grid
-  for (let i = 1; i < 10; i++) {
-    const x = p.x + (i * p.width) / 10;
-    parts.push(`<line x1="${x}" y1="${p.y}" x2="${x}" y2="${p.y + p.height}" stroke="${theme.grid}" stroke-width="1"/>`);
-  }
-  for (let j = 1; j < 8; j++) {
-    const y = p.y + (j * p.height) / 8;
-    parts.push(`<line x1="${p.x}" y1="${y}" x2="${p.x + p.width}" y2="${y}" stroke="${theme.grid}" stroke-width="1"/>`);
-  }
+  const drawSvgGrid = (area: PlotArea, xAxis?: ScopeAxis, yAxis?: ScopeAxis) => {
+    for (const fraction of gridFractions(xAxis, HORIZONTAL_DIVISIONS)) {
+      const x = area.x + fraction * area.width;
+      parts.push(`<line x1="${x}" y1="${area.y}" x2="${x}" y2="${area.y + area.height}" stroke="${theme.grid}"/>`);
+    }
+    for (const fraction of gridFractions(yAxis, VERTICAL_DIVISIONS)) {
+      const y = area.y + (1 - fraction) * area.height;
+      parts.push(`<line x1="${area.x}" y1="${y}" x2="${area.x + area.width}" y2="${y}" stroke="${theme.grid}"/>`);
+    }
+  };
+  const svgLabel = (label: string, x: number, y: number, color: string, anchor = 'start') => {
+    parts.push(`<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" fill="${color}" text-anchor="${anchor}" style="${textStyle}">${escapeSvgText(label)}</text>`);
+  };
+  if (tab.plotMode !== 'time') drawSvgGrid(p);
 
   if (tab.plotMode === 'frequency' && cachedSpectrum) {
     const targetId = tab.selectedFftChannelId || tab.drawOrder[0];
@@ -2231,27 +2276,28 @@ export function generateWaveformSVG(
   } else {
     const visibleChs = tab.drawOrder.map((id) => tab.channels[id]).filter((c) => c && c.visible);
     const rects = getSubplotRects(p, visibleChs, tab.separateView);
+    const xAxis = getScopeXAxis(tab);
+    const separate = tab.separateView && visibleChs.length > 1;
+    const activeCh = resolveVisibleYAxisChannel(tab, visibleChs);
+    const drawYAxis = (axis: ScopeAxis, area: PlotArea, ch: WaveformChannel, inside: boolean) => {
+      const color = resolveChannelTextColor(ch.color, Boolean(theme.isLight));
+      const label = `CH${tab.drawOrder.indexOf(ch.id) + 1}`;
+      for (const tick of visibleScopeYLabels(axis, area)) svgLabel(tick.label, area.x - (inside ? 20 : 22), area.y + (1 - tick.fraction) * area.height + 3, color, 'end');
+      svgLabel(scopeYAxisLegend(axis, label), area.x + (inside ? 12 : 0), area.y + (inside ? 15 : -8), color);
+    };
+    const overlapYAxis = !separate && activeCh ? getScopeYAxis(tab, activeCh) : undefined;
+    if (!separate && tab.plotMode === 'time') drawSvgGrid(p, xAxis, overlapYAxis);
 
-    const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
     rects.forEach((rect) => {
       const ch = rect.channel;
       const area = rect.area;
-      if (tab.separateView && visibleChs.length > 1) {
+      const yAxis = separate ? getScopeYAxis(tab, ch) : undefined;
+      if (yAxis) {
         parts.push(`<rect x="${area.x}" y="${area.y}" width="${area.width}" height="${area.height}" fill="none" stroke="${theme.frame || '#334155'}" stroke-width="1"/>`);
+        if (tab.plotMode === 'time') drawSvgGrid(area, xAxis, yAxis);
       }
       const { tStart, tSpan } = getTimeBoundsForView(tab, ch);
-      const usesPrimaryIndex =
-        !primaryCh ||
-        ch === primaryCh ||
-        (ch.t === primaryCh.t && !ch.timeShiftSec && !primaryCh.timeShiftSec);
-      const rng = usesPrimaryIndex
-        ? {
-            startIdx: Math.max(0, tab.view.startIndex),
-            endIdx: Math.min(ch.v.length, tab.view.endIndex),
-          }
-        : findTimeIndexRange(ch.t, tStart, tStart + tSpan);
-      const startIdx = rng.startIdx;
-      const endIdx = rng.endIdx;
+      const { startIdx, endIdx } = findTimeIndexRange(ch.t, tStart, tStart + tSpan);
       const step = Math.max(1, Math.floor((endIdx - startIdx) / 2000));
       const vRange = ch.vMax - ch.vMin || 1;
       const mean = ch.coupling === 'AC' ? computeChannelMean(ch) : 0;
@@ -2288,49 +2334,16 @@ export function generateWaveformSVG(
       const opacityAttr = computed && ch.id !== tab.activeChannelId ? ' stroke-opacity="0.88"' : '';
       parts.push(`<polyline fill="none" stroke="${ch.color}"${dashAttr}${opacityAttr} stroke-width="1.5" points="${pts.join(' ')}"/>`);
 
-      if (tab.separateView && visibleChs.length > 1) {
-        const vMin = ch.vMin;
-        const vMax = ch.vMax;
-        const vSpan = vMax - vMin || 1;
-        const ticks = area.height >= 120 ? 4 : 2;
-        for (let j = 0; j <= ticks; j++) {
-          const val = vMax - (j / ticks) * vSpan;
-          const y = area.y + (j * area.height) / ticks;
-          parts.push(
-            `<text x="${(area.x - 20).toFixed(1)}" y="${(y + 3).toFixed(1)}" fill="${ch.color}" text-anchor="end" style="${textStyle}">${escapeSvgText(formatEng(val, ch.unit, 1))}</text>`
-          );
-        }
-      }
+      if (yAxis) drawYAxis(yAxis, area, ch, true);
     });
 
     // SVG Time X-axis labels + Overlap Y-axis labels
-    if (primaryCh) {
-      const { tStart, tSpan } = getTimeBoundsForView(tab, primaryCh);
-      for (let i = 0; i <= HORIZONTAL_DIVISIONS; i++) {
-        const t = tStart + (i / HORIZONTAL_DIVISIONS) * tSpan;
-        const x = p.x + (i * p.width) / HORIZONTAL_DIVISIONS;
-        const anchor = i === 0 ? 'start' : i === HORIZONTAL_DIVISIONS ? 'end' : 'middle';
-        parts.push(
-          `<text x="${x.toFixed(1)}" y="${(p.y + p.height + 18).toFixed(1)}" fill="${theme.axisText}" text-anchor="${anchor}" style="${textStyle}">${escapeSvgText(formatEng(t, 's', 2))}</text>`
-        );
-      }
+    if (tab.drawOrder.length) {
+      for (const tick of scopeXAxisLabels(xAxis, p)) svgLabel(tick.text, tick.x, p.y + p.height + 13, theme.axisText);
+      svgLabel(scopeAxisLegend(xAxis, 'Time'), p.x + p.width / 2, p.y + p.height + 27, theme.axisText, 'middle');
     }
 
-    if (!tab.separateView || visibleChs.length <= 1) {
-      const activeCh = resolveVisibleYAxisChannel(tab, visibleChs);
-      if (activeCh) {
-        ensureChannelScaleOffset(activeCh);
-        syncChannelBoundsFromScaleOffset(activeCh);
-        const vSpan = activeCh.vMax - activeCh.vMin;
-        for (let j = 0; j <= VERTICAL_DIVISIONS; j++) {
-          const v = activeCh.vMax - (j / VERTICAL_DIVISIONS) * vSpan;
-          const y = p.y + (j * p.height) / VERTICAL_DIVISIONS;
-          parts.push(
-            `<text x="${(p.x - 22).toFixed(1)}" y="${(y + 3).toFixed(1)}" fill="${activeCh.color}" text-anchor="end" style="${textStyle}">${escapeSvgText(formatEng(v, activeCh.unit, 2))}</text>`
-          );
-        }
-      }
-    }
+    if (overlapYAxis && activeCh) drawYAxis(overlapYAxis, p, activeCh, false);
   }
 
   parts.push('</svg>');
@@ -2376,6 +2389,9 @@ export function formatMeasurementMetricValue(
   signalUnit: string
 ): string {
   const raw = m[def.key];
+  if (def.unitType === 'signal' && typeof raw === 'number' && Number.isFinite(raw) && m.vpp && m.vpp > 0) {
+    return formatScopeCoordinate(raw, signalUnit, m.vpp / 1000, 3);
+  }
   return formatMetricScalarValue(typeof raw === 'number' ? raw : null, def.unitType, signalUnit);
 }
 
@@ -2505,14 +2521,9 @@ function resolveXYTimeWindow(
   }
   const bn = baseCh.t.length;
   if (bn < 2) return { tStart: undefined, tEnd: undefined, iStart: 0, iEnd: 0 };
-  const s = Math.max(0, Math.min(bn - 1, tab.view.startIndex));
-  const e = Math.max(s + 1, Math.min(bn, tab.view.endIndex));
-  return {
-    tStart: baseCh.t[s],
-    tEnd: baseCh.t[e - 1],
-    iStart: Math.min(s, Math.max(0, n - 1)),
-    iEnd: Math.min(e, n),
-  };
+  const { tStart, tEnd } = getTimeBoundsForView(tab, baseCh);
+  const { startIdx, endIdx } = findTimeIndexRange(xCh.t, tStart, tEnd);
+  return { tStart, tEnd, iStart: startIdx, iEnd: endIdx };
 }
 
 export function getXYPlotBounds(
@@ -2706,8 +2717,10 @@ export function drawGoldenToleranceBand(
   const { tStart, tSpan } = getTimeBoundsForView(tab, ch);
 
   const n = Math.min(ch.t.length, refV.length);
-  const startIdx = Math.max(0, Math.min(n - 1, tab.view.startIndex));
-  const endIdx = Math.max(startIdx + 1, Math.min(n, tab.view.endIndex));
+  if (!n || tStart > ch.t[n - 1] || tStart + tSpan < ch.t[0]) return;
+  const range = findTimeIndexRange(ch.t.subarray(0, n), tStart, tStart + tSpan);
+  const startIdx = Math.max(0, range.startIdx - 1);
+  const endIdx = Math.min(n, range.endIdx + 1);
   const step = Math.max(1, Math.floor((endIdx - startIdx) / Math.max(200, Math.round(area.width))));
   const half = Number.isFinite(goldenEval.bandHalfWidth) ? goldenEval.bandHalfWidth : 0;
 

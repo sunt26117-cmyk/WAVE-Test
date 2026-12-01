@@ -2586,7 +2586,7 @@ export function runAllTests(): TestResult[] {
     for (let i = 0; i < nY; i++) {
       tY[i] = i * 1e-3;
       vShort[i] = Math.sin(i * 0.2);
-      vLong[i] = -124.5 - 25 * Math.sin(i * 0.2);
+      vLong[i] = -120 - 0.0003 * Math.sin(i * 0.2);
     }
     const metaY = analyzeSamplingQuality(tY);
     const chShort: WaveformChannel = {
@@ -2620,15 +2620,16 @@ export function runAllTests(): TestResult[] {
       isMath: false,
       sourceChannelIds: [],
       metadata: metaY,
-      vMin: -160,
-      vMax: -80,
-      voltsPerDiv: 10,
+      vMin: -120.0004,
+      vMax: -119.9996,
+      voltsPerDiv: 0.0001,
       vOffset: 120,
     };
 
     const yTab: TabState = {
       id: 'dyn_y_tab',
       fileName: 'dyn_y.csv',
+      scopeAxisMode: 'absolute',
       channels: { y_short: chShort, y_long: chLong },
       drawOrder: ['y_short', 'y_long'],
       activeChannelId: 'y_short',

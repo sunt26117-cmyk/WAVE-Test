@@ -11,6 +11,7 @@ import {
   ChannelCoupling,
   RenderMode,
   DecimationMode,
+  ScopeAxisMode,
   SelectedMeasurementItem,
   PlotMode,
   XYConfig,
@@ -58,13 +59,14 @@ export interface SerializedSession {
     fileName: string;
     drawOrder: string[];
     channels: Record<string, SerializedChannel>;
-    view: { startIndex: number; endIndex: number; fMin?: number; fMax?: number };
+    view: TabState['view'];
     cursors: any;
     annotations: AnnotationItem[];
     annotationsVisible?: boolean;
     plotMode: PlotMode;
     renderMode?: RenderMode;
     decimationMode?: DecimationMode;
+    scopeAxisMode?: ScopeAxisMode;
     fftOptions: any;
     motorConfig: any;
     triggerConfig: any;
@@ -141,6 +143,7 @@ export function serializeSession(tabs: TabState[], activeTabIndex: number): stri
       plotMode: tab.plotMode,
       renderMode: tab.renderMode || 'vector',
       decimationMode: tab.decimationMode || 'minmax',
+      scopeAxisMode: tab.scopeAxisMode ?? 'auto',
       fftOptions: tab.fftOptions,
       motorConfig: tab.motorConfig,
       triggerConfig: tab.triggerConfig,
@@ -346,6 +349,10 @@ export function deserializeSession(jsonStr: string): { tabs: TabState[]; activeT
     const rawEnd = Number(tab.view?.endIndex);
     const safeStart = Number.isFinite(rawStart) ? rawStart : 0;
     const safeEnd = Number.isFinite(rawEnd) && rawEnd > safeStart ? rawEnd : Math.max(1, primaryLen - 1);
+    const timeRange = tab.view?.timeRangeSec;
+    const timeRangeSec = timeRange && Number.isFinite(timeRange.start) && Number.isFinite(timeRange.end) && timeRange.end > timeRange.start
+      ? { start: timeRange.start, end: timeRange.end }
+      : undefined;
 
     const safeCustomMeasurements: CustomMeasurementDefinition[] = Array.isArray(tab.customMeasurements)
       ? tab.customMeasurements
@@ -384,6 +391,7 @@ export function deserializeSession(jsonStr: string): { tabs: TabState[]; activeT
       view: {
         startIndex: safeStart,
         endIndex: safeEnd,
+        timeRangeSec,
         fMin: typeof tab.view?.fMin === 'number' ? tab.view.fMin : undefined,
         fMax: typeof tab.view?.fMax === 'number' ? tab.view.fMax : undefined,
       },
@@ -399,6 +407,7 @@ export function deserializeSession(jsonStr: string): { tabs: TabState[]; activeT
       plotMode: tab.plotMode || 'time',
       renderMode: tab.renderMode || 'vector',
       decimationMode: tab.decimationMode || 'minmax',
+      scopeAxisMode: tab.scopeAxisMode === 'absolute' || tab.scopeAxisMode === 'relative' ? tab.scopeAxisMode : 'auto',
       fftOptions: tab.fftOptions || {
         range: 'view',
         window: 'hann',

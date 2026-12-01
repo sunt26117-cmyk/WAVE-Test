@@ -11,6 +11,9 @@ import {
   RenderTheme,
   DEFAULT_THEME,
   getDynamicPlotArea,
+  getScopeXAxis,
+  getScopeYAxis,
+  resolveVisibleYAxisChannel,
   drawGrid,
   drawChannelWaveform,
   drawGndMarkers,
@@ -288,6 +291,7 @@ function buildCompositeScopePngInternal(
   ctx.stroke();
 
   const tb = getTimebaseInfo(tab);
+  const timeXAxis = tab.plotMode === 'time' ? getScopeXAxis(tab) : undefined;
   const srText = tb.sampleRate ? formatEng(tb.sampleRate, 'Sa/s', 2) : 'Non-uniform';
   const modeStr =
     tab.plotMode === 'frequency'
@@ -308,7 +312,7 @@ function buildCompositeScopePngInternal(
   ctx.fillStyle = theme.axisText || '#94a3b8';
   ctx.textAlign = 'right';
   ctx.fillText(
-    `H: ${formatEng(tb.secPerDiv, 's', 2)}/div  |  ${srText}  |  ${modeStr}  |  ${renderStr}`,
+    `H: ${timeXAxis?.stepText ?? formatEng(tb.secPerDiv, 's', 2)}/div  |  ${srText}  |  ${modeStr}  |  ${renderStr}`,
     w - 14,
     23
   );
@@ -330,7 +334,7 @@ function buildCompositeScopePngInternal(
   } else if (tab.plotMode === 'xy') {
     drawGrid(ctx, p, theme, 10, 8, true);
     drawXYPlot(ctx, tab, p, theme);
-  } else {
+  } else if (timeXAxis) {
     const visibleChs = tab.drawOrder.map((id) => tab.channels[id]).filter((c) => c && c.visible);
     const goldenCh =
       tab.goldenBand?.enabled && tab.goldenBand.channelId
@@ -342,14 +346,15 @@ function buildCompositeScopePngInternal(
     if (tab.separateView && visibleChs.length > 1) {
       const rects = getSubplotRects(p, visibleChs, true);
       rects.forEach((rect) => {
-        drawGrid(ctx, rect.area, theme, 10, 4, true);
+        drawGrid(ctx, rect.area, theme, 10, 8, true, { x: timeXAxis, y: getScopeYAxis(tab, rect.channel) });
         if (goldenEval && tab.goldenBand?.channelId === rect.channel.id) {
           drawGoldenToleranceBand(ctx, tab, rect.channel, p, goldenEval, rect.area);
         }
         drawChannelWaveform(ctx, tab, rect.channel, p, rect.area, theme);
       });
     } else {
-      drawGrid(ctx, p, theme, 10, 8, true);
+      const active = resolveVisibleYAxisChannel(tab, visibleChs);
+      drawGrid(ctx, p, theme, 10, 8, true, { x: timeXAxis, y: active ? getScopeYAxis(tab, active) : undefined });
       if (goldenCh && goldenEval) {
         drawGoldenToleranceBand(ctx, tab, goldenCh, p, goldenEval);
       }
@@ -365,7 +370,7 @@ function buildCompositeScopePngInternal(
     drawCompareGroupLegend(ctx, tab, p, theme, legendBottom > p.y + 8 ? legendBottom + 6 : undefined);
   }
 
-  drawAxisLabels(ctx, p, tab, theme, 10, 8, cachedSpectrum);
+  drawAxisLabels(ctx, p, tab, theme, 10, 8, cachedSpectrum, timeXAxis);
   ctx.restore();
 
   // Draw active measurement strip at bottom

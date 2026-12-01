@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import { TabState, WaveformChannel } from '../types/models';
 import { analyzeSamplingQuality } from './qualityCheck';
 import { clampCursorsToViewport, captureCursorViewportRatios, centerCursorsInViewport } from './cursorEngine';
-import { syncChannelBoundsFromScaleOffset } from './oscilloscopeScale';
+import { getTabViewTimeBounds, panHorizontalDivs, syncChannelBoundsFromScaleOffset, viewForTimeRange, zoomChannelScaleAtFraction, zoomTimebaseAtFraction } from './oscilloscopeScale';
+import { deserializeSession, serializeSession } from '../engine/session';
+import { buildScopeAxis, formatScopeCoordinate } from './scopeAxis';
 import { computeMeasurements, evaluateCustomMeasurementDetailed, summarizeCycleDistribution } from './measurements';
 import { analyzePwmSwitchingAndDeadTime } from './bldcAnalysis';
 import { evaluateMathExpression, previewMathExpression } from './mathParser';
@@ -152,6 +154,100 @@ describe('Measure: Multi-cycle statistics, undershoot & 10-90% dv/dt slew rates'
     assert.ok(Math.abs(m.cycleStats!.period!.mean - 1e-3) < 5e-5, `gap corrupted period mean: ${m.cycleStats!.period!.mean}`);
     assert.ok(m.cycleStats?.vpp && m.cycleStats.vpp.stdDev !== null && m.cycleStats.vpp.stdDev > 0.5, 'expected non-zero Vpp spread across ramping cycles');
   });
+});
+
+it('keeps the cursor time fixed during horizontal zoom on a nonuniform timebase', () => {
+  const ch = makeChannel('ch1', 'CH1', 'V', [0, 0.0001, 0.0002, 0.001, 0.06, 0.07, 0.071, 0.1], [0, 1, 0, 1, 0, 1, 0, 1]);
+  const tab = deserializeSession(JSON.stringify({ version: 4, activeTabIndex: 0, tabs: [{
+    id: 'time-zoom', fileName: 'adaptive.txt', drawOrder: [ch.id],
+    channels: { [ch.id]: { ...ch, t: Array.from(ch.t), v: Array.from(ch.v) } },
+    view: { startIndex: 0, endIndex: ch.t.length },
+  }] })).tabs[0];
+  const start = getTabViewTimeBounds(tab);
+  const anchor = start.tStart + 0.78 * start.tSpan;
+  for (let i = 0; i < 8; i++) {
+    const oldSpan = getTabViewTimeBounds(tab).tSpan;
+    tab.view = zoomTimebaseAtFraction(tab, 0.78, 0.8);
+    const view = getTabViewTimeBounds(tab);
+    assert.ok(Math.abs(view.tStart + view.tSpan * 0.78 - anchor) < 1e-14);
+    assert.ok(view.tSpan < oldSpan);
+  }
+
+  tab.view = viewForTimeRange(tab, 0.0123, 0.0256);
+  tab.scopeAxisMode = 'relative';
+  const reopened = deserializeSession(serializeSession([tab], 0)).tabs[0];
+  assert.equal(reopened.scopeAxisMode, 'relative');
+  assert.equal(getTabViewTimeBounds(reopened).tStart, 0.0123);
+  assert.equal(getTabViewTimeBounds(reopened).tEnd, 0.0256);
+  tab.view = panHorizontalDivs(tab, 1);
+  const panned = getTabViewTimeBounds(tab);
+  assert.ok(Math.abs(panned.tStart - 0.0133) < 1e-14);
+  assert.ok(Math.abs(panned.tSpan - 0.0133) < 1e-14);
+});
+
+it('keeps a DC-biased vertical coordinate anchored at the pointer through an in/out wheel sequence', () => {
+  const ch = makeChannel('bus', '48 V Bus', 'V', [0, 1, 2], [48, 48.001, 47.999]);
+  ch.voltsPerDiv = .001;
+  ch.vOffset = -48;
+  syncChannelBoundsFromScaleOffset(ch);
+  const fraction = .263;
+  const pointerValue = () => ch.vMax - fraction * (ch.vMax - ch.vMin);
+  const anchored = pointerValue();
+  for (const factor of [.8, .8, .8, .8, 1.25, 1.25, 1.25, 1.25]) {
+    const before = ch.voltsPerDiv!;
+    const next = zoomChannelScaleAtFraction(ch, fraction, factor);
+    assert.ok(next);
+    Object.assign(ch, next);
+    syncChannelBoundsFromScaleOffset(ch);
+    assert.ok(Math.abs(ch.voltsPerDiv! - before * factor) < 1e-15);
+    assert.ok(Math.abs(pointerValue() - anchored) < 1e-12);
+  }
+  assert.ok(Math.abs(ch.vOffset + 48) < 1e-12);
+});
+
+it('uses one engineering unit per 1-2-5 time grid and retains distinct sub-nanosecond labels', () => {
+  for (const [step, expected] of [[1, '1 s'], [.1, '100 ms'], [.01, '10 ms'], [1e-4, '100 µs'], [1e-6, '1 µs'], [1e-8, '10 ns'], [1e-10, '100 ps']] as const) {
+    const axis = buildScopeAxis(0, 10 * step, 's', 10);
+    assert.equal(axis.stepText, expected);
+    assert.equal(axis.offset, null);
+    assert.equal(axis.ticks.length, 11);
+  }
+  const start = 2.3456789;
+  const alignedNanoseconds = buildScopeAxis(start, start + 100e-9, 's', 10);
+  assert.equal(alignedNanoseconds.ticks.length, 11);
+  assert.ok(alignedNanoseconds.ticks.at(-1)!.fraction > 0.99999);
+  for (const mode of ['auto', 'absolute', 'relative'] as const) {
+    const axis = buildScopeAxis(start, start + 1e-9, 's', 10, mode);
+    assert.equal(axis.stepText, '100 ps');
+    assert.equal(axis.offset === null, mode === 'absolute');
+    assert.ok(axis.ticks.length >= 10);
+    assert.equal(new Set(axis.ticks.map(tick => tick.label)).size, axis.ticks.length);
+    assert.ok(axis.ticks.every((tick, index) => index === 0 || tick.fraction > axis.ticks[index - 1].fraction));
+  }
+  assert.notEqual(formatScopeCoordinate(start, 's', 1e-11), formatScopeCoordinate(start + 1e-10, 's', 1e-11));
+  const epoch = buildScopeAxis(1.7e9, 1.7e9 + 2e-6, 's', 10, 'absolute');
+  assert.ok(epoch.step >= 2 * 1.7e9 * Number.EPSILON);
+  assert.ok(epoch.ticks.length >= 2);
+  assert.equal(new Set(epoch.ticks.map(tick => tick.label)).size, epoch.ticks.length);
+});
+
+it('labels DC-biased signals by their relative scale and holds the offset during small pans', () => {
+  for (const [low, high, unit, step, offset] of [
+    [47.996, 48.004, 'V', '1 mV', '48 V'],
+    [14.996, 15.004, 'A', '1 mA', '15 A'],
+    [121, 129, '°C', '1 °C', '125 °C'],
+    [99.996, 100.004, 'mV', '1 µV', '100 mV'],
+    [2980, 3020, 'rpm', '5 rpm', '3000 rpm'],
+  ] as const) {
+    const axis = buildScopeAxis(low, high, unit, 8);
+    assert.equal(axis.stepText, step);
+    assert.equal(axis.offsetText, offset);
+    assert.ok(axis.ticks.some(tick => tick.label === '0'));
+    const pan = 3 * axis.step;
+    const shifted = buildScopeAxis(low + pan, high + pan, unit, 8, 'auto', { step: axis.step, offset: axis.offset! });
+    assert.equal(shifted.offsetText, offset);
+  }
+  assert.equal(buildScopeAxis(-1, 1, 'V', 8, 'relative').offset, 0);
 });
 
 describe('Math: Multi-argument movrms/movavg/integ/hypot/atan2 and live preview', () => {

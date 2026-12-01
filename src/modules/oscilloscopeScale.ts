@@ -7,6 +7,7 @@
 
 import { WaveformChannel, TabState, ViewState } from '../types/models';
 import { getAnalyticalSeries, inspectTimebase } from './timeSync';
+import { scopeAxisStep } from './scopeAxis';
 
 export interface PlotArea {
   x: number;
@@ -152,6 +153,18 @@ export function syncChannelBoundsFromScaleOffset(ch: WaveformChannel): void {
   ch.vMax = halfSpan - vOffset;
 }
 
+/** Returns a new vertical scale with the value at the pointer's height held in place. */
+export function zoomChannelScaleAtFraction(ch: WaveformChannel, yFraction: number, factor: number) {
+  const { voltsPerDiv, vOffset } = ensureChannelScaleOffset(ch);
+  const divisionsFromCenter = (0.5 - Math.max(0, Math.min(1, yFraction))) * VERTICAL_DIVISIONS;
+  const anchor = divisionsFromCenter * voltsPerDiv - vOffset;
+  const minScale = Math.min(voltsPerDiv, Math.max(STANDARD_125_VALUES[0], Math.abs(anchor) * Number.EPSILON * 2));
+  const maxScale = Math.max(voltsPerDiv, STANDARD_125_VALUES[STANDARD_125_VALUES.length - 1]);
+  const nextScale = Math.max(minScale, Math.min(maxScale, voltsPerDiv * factor));
+  if (nextScale === voltsPerDiv) return null;
+  return { voltsPerDiv: nextScale, vOffset: vOffset + divisionsFromCenter * (nextScale - voltsPerDiv) };
+}
+
 /**
  * Auto-fits a channel using clean 1-2-5 V/div steps and centers it vertically.
  */
@@ -250,7 +263,54 @@ export function extendTabViewToLongestChannel(tab: TabState): boolean {
     tab.view.endIndex = bounds.maxIdx;
     changed = true;
   }
+  if (changed) delete tab.view.timeRangeSec;
   return changed;
+}
+
+export function findTimeIndexRange(
+  t: Float64Array,
+  tStart: number,
+  tEnd: number,
+): { startIdx: number; endIdx: number } {
+  const n = t.length;
+  if (!n || tEnd < t[0] || tStart > t[n - 1]) return { startIdx: 0, endIdx: 0 };
+
+  let lo = 0;
+  let hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (t[mid] < tStart) lo = mid + 1;
+    else hi = mid;
+  }
+  const startIdx = lo;
+  hi = n;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (t[mid] <= tEnd) lo = mid + 1;
+    else hi = mid;
+  }
+  return { startIdx, endIdx: lo };
+}
+
+/** Keeps viewport edges in seconds and updates the legacy index range for index-based callers. */
+export function viewForTimeRange(tab: TabState, requestedStart: number, requestedEnd: number): ViewState {
+  const ch = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
+  if (!ch?.t.length || !Number.isFinite(requestedStart) || !Number.isFinite(requestedEnd) || requestedStart >= requestedEnd) return tab.view;
+  const { tMin, tMax, minIdx, maxIdx } = getTabGlobalIndexBounds(tab);
+  if (!(tMax > tMin)) return tab.view;
+  const span = Math.min(requestedEnd - requestedStart, tMax - tMin);
+  const start = Math.max(tMin, Math.min(requestedStart, tMax - span));
+  const end = Math.min(tMax, start + span);
+  if (end <= start) return tab.view;
+
+  const refT = ch.timeShiftBaseT?.length === ch.t.length ? ch.timeShiftBaseT : ch.t;
+  const { startIdx, endIdx } = findTimeIndexRange(refT, start, end);
+  // Existing index consumers keep a valid range even if the window lies between primary samples.
+  const startIndex = start < refT[0]
+    ? minIdx
+    : start > refT[refT.length - 1] ? refT.length - 1 : startIdx;
+  const endIndex = end > refT[refT.length - 1] ? maxIdx : Math.max(startIndex + 1, endIdx);
+  return { ...tab.view, startIndex, endIndex, timeRangeSec: { start, end } };
 }
 
 /**
@@ -273,6 +333,10 @@ export function getTabViewTimeBounds(
   const n = refT.length;
   const dt = refCh.dt || (n > 1 ? (refT[n - 1] - refT[0]) / (n - 1) : 1e-4);
   const safeDt = dt > 0 && isFinite(dt) ? dt : 1e-4;
+  const exact = tab.view.timeRangeSec;
+  if (exact && Number.isFinite(exact.start) && Number.isFinite(exact.end) && exact.end > exact.start) {
+    return { tStart: exact.start, tEnd: exact.end, tSpan: exact.end - exact.start, dt: safeDt };
+  }
   let sIdx = tab.view.startIndex;
   const eIdx = Math.max(sIdx + 1, tab.view.endIndex);
   if (n >= 2 && eIdx === n && sIdx >= n - 1) {
@@ -359,87 +423,32 @@ export function stepTimebase125(tab: TabState, direction: 1 | -1): ViewState {
   const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
   if (!primaryCh || primaryCh.v.length < 2) return tab.view;
 
-  const { tSpan: curSpanSec, dt } = getTabViewTimeBounds(tab, primaryCh);
-  const bounds = getTabGlobalIndexBounds(tab);
-  const n = primaryCh.t.length;
-  const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
-  const totalSpanBounds = Math.max(2, bounds.maxIdx - bounds.minIdx);
-  const minSpanPts = Math.min(totalSpanBounds, 2);
-  const effectiveEnd = tab.view.endIndex === n && bounds.maxIdx === n && n >= 3 ? n - 1 : tab.view.endIndex;
-  const curSpanPts = Math.max(minSpanPts, effectiveEnd - tab.view.startIndex);
-  const curSecPerDiv = curSpanSec / HORIZONTAL_DIVISIONS;
-  const nextSecPerDiv = stepScale125(curSecPerDiv, direction);
-  let nextSpanPts = Math.max(
-    minSpanPts,
-    Math.min(totalSpanBounds, Math.round((nextSecPerDiv * HORIZONTAL_DIVISIONS) / dt))
-  );
-  if (direction === -1 && curSpanPts > minSpanPts && nextSpanPts >= curSpanPts) {
-    nextSpanPts = Math.max(minSpanPts, curSpanPts - 1);
-  } else if (direction === 1 && curSpanPts < totalSpanBounds && nextSpanPts <= curSpanPts) {
-    nextSpanPts = Math.min(totalSpanBounds, curSpanPts + 1);
-  }
-  if (nextSpanPts === curSpanPts && tab.view.endIndex === effectiveEnd) return tab.view;
-
-  if (nextSpanPts >= maxLinearEnd - bounds.minIdx) {
-    return {
-      ...tab.view,
-      startIndex: bounds.minIdx,
-      endIndex: bounds.maxIdx,
-    };
-  }
-
-  const centerIdx = (tab.view.startIndex + effectiveEnd) / 2;
-  let newStart = Math.round(centerIdx - nextSpanPts / 2);
-  let newEnd = newStart + nextSpanPts;
-
-  if (newStart < bounds.minIdx) {
-    newStart = bounds.minIdx;
-    newEnd = Math.min(maxLinearEnd, bounds.minIdx + nextSpanPts);
-  }
-  if (newEnd > maxLinearEnd) {
-    newEnd = maxLinearEnd;
-    newStart = Math.max(bounds.minIdx, maxLinearEnd - nextSpanPts);
-  }
-
-  return {
-    ...tab.view,
-    startIndex: newStart,
-    endIndex: newEnd,
-  };
+  const { tStart, tEnd, tSpan, dt } = getTabViewTimeBounds(tab, primaryCh);
+  const current = tab.plotMode === 'time' ? scopeAxisStep(tStart, tEnd, HORIZONTAL_DIVISIONS) : tSpan / HORIZONTAL_DIVISIONS;
+  const span = stepScale125(current, direction) * HORIZONTAL_DIVISIONS;
+  const nextSpan = Math.max(Math.min(dt, tSpan), span);
+  const center = tStart + tSpan / 2;
+  return viewForTimeRange(tab, center - nextSpan / 2, center + nextSpan / 2);
 }
 
 /**
  * Pans horizontal view by a fractional number of divisions (e.g. -1 or +1).
  */
 export function panHorizontalDivs(tab: TabState, divs: number): ViewState {
-  const primaryCh = tab.channels[tab.drawOrder[0]] || Object.values(tab.channels)[0];
-  if (!primaryCh || primaryCh.v.length < 2) return tab.view;
+  const { tStart, tEnd, tSpan } = getTabViewTimeBounds(tab);
+  const division = tab.plotMode === 'time' ? scopeAxisStep(tStart, tEnd, HORIZONTAL_DIVISIONS) : tSpan / HORIZONTAL_DIVISIONS;
+  const delta = division * divs;
+  return viewForTimeRange(tab, tStart + delta, tEnd + delta);
+}
 
-  const bounds = getTabGlobalIndexBounds(tab);
-  const n = primaryCh.t.length;
-  const maxLinearEnd = bounds.maxIdx === n && n >= 3 ? n - 1 : bounds.maxIdx;
-  const effectiveEnd = tab.view.endIndex === n && bounds.maxIdx === n && n >= 3 ? n - 1 : tab.view.endIndex;
-  const spanPts = Math.max(2, effectiveEnd - tab.view.startIndex);
-  if (spanPts >= maxLinearEnd - bounds.minIdx) return tab.view;
-  const shiftPts = Math.round((spanPts / HORIZONTAL_DIVISIONS) * divs);
-  if (shiftPts === 0) return tab.view;
-
-  let newStart = tab.view.startIndex + shiftPts;
-  let newEnd = effectiveEnd + shiftPts;
-
-  if (newStart < bounds.minIdx) {
-    newStart = bounds.minIdx;
-    newEnd = Math.min(maxLinearEnd, bounds.minIdx + spanPts);
-  } else if (newEnd > maxLinearEnd) {
-    newEnd = maxLinearEnd;
-    newStart = Math.max(bounds.minIdx, maxLinearEnd - spanPts);
-  }
-
-  return {
-    ...tab.view,
-    startIndex: newStart,
-    endIndex: newEnd,
-  };
+/** Zooms around the time at a horizontal fraction of the viewport. */
+export function zoomTimebaseAtFraction(tab: TabState, mouseFrac: number, factor: number): ViewState {
+  const { tStart, tSpan, dt } = getTabViewTimeBounds(tab);
+  const frac = Math.max(0, Math.min(1, mouseFrac));
+  const anchor = tStart + frac * tSpan;
+  const nextSpan = Math.max(Math.min(dt, tSpan), tSpan * factor);
+  if (nextSpan === tSpan) return tab.view;
+  return viewForTimeRange(tab, anchor - frac * nextSpan, anchor + (1 - frac) * nextSpan);
 }
 
 /**

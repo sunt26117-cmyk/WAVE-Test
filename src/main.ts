@@ -9,6 +9,7 @@ import { OscilloscopeApp } from './engine/uiController';
 import { runAllTests } from './tests/testSuite';
 import { TabState, WaveformChannel, CursorMode, MeasurementGate, MeasurementMetricKey, ThemeId, CustomMeasurementUnitType } from './types/models';
 import { formatEng, formatMeasurementMetricValue, getTimeBoundsForView, isComputedChannel } from './engine/canvasRenderer';
+import { formatScopeCoordinate } from './modules/scopeAxis';
 import { getSavedThemeId, resolveChannelTextColor, THEME_PRESETS } from './modules/themeManager';
 import { LtspiceFileWatcher } from './modules/ltspiceWatcher';
 import { setupToolDrawer, isToolPanelVisible } from './modules/toolDrawer';
@@ -489,6 +490,9 @@ function bindToolbarActions() {
   // Decimation Mode: Min-Max | LTTB
   document.getElementById('decimMinMaxBtn')?.addEventListener('click', () => app.setDecimationMode('minmax'));
   document.getElementById('decimLttbBtn')?.addEventListener('click', () => app.setDecimationMode('lttb'));
+  for (const mode of ['auto', 'absolute', 'relative'] as const) {
+    document.getElementById(`scopeAxisMode_${mode}`)?.addEventListener('click', () => app.setScopeAxisMode(mode));
+  }
 
   // On-Demand Modals: Measure, Edit/Ref, Crop Export
   document.getElementById('openMeasureModalBtn')?.addEventListener('click', () => {
@@ -2708,7 +2712,8 @@ function syncMeasureModalIfOpen(tab: TabState | null, force: boolean = false) {
       : '';
   const selKey = (tab.selectedMeasurements || []).map((m) => m.id).join(',');
   const custKey = (tab.customMeasurements || []).map((c) => `${c.id}:${c.expression}:${c.label}`).join(';');
-  const renderKey = `${tab.id}|${chId}|${ch?.color || ''}|${ch?.coupling || ''}|${ch?.inverted ? 1 : 0}|${ch?.timeShiftSec || 0}|${tab.measurementGate}|${tab.view.startIndex}|${tab.view.endIndex}|${curKey}|${selKey}|${custKey}|${app.getThemeId()}|${app.getEditVersion()}`;
+  const { tStart, tEnd } = getTimeBoundsForView(tab);
+  const renderKey = `${tab.id}|${chId}|${ch?.color || ''}|${ch?.coupling || ''}|${ch?.inverted ? 1 : 0}|${ch?.timeShiftSec || 0}|${tab.measurementGate}|${tStart}|${tEnd}|${curKey}|${selKey}|${custKey}|${app.getThemeId()}|${app.getEditVersion()}`;
 
   if (!force && !tabSwitched && renderKey === lastMeasureModalRenderKey) {
     return;
@@ -2759,7 +2764,8 @@ function renderMeasureModalCheckboxes(tab: TabState) {
     const summary = [ch.coupling === 'AC' ? 'AC 耦合（减去全记录均值）' : 'DC 耦合'];
     if (ch.inverted) summary.push('反相');
     if (liveMeas.valid) {
-      summary.push(`${formatEng(liveMeas.timeStart, 's', 3)} 至 ${formatEng(liveMeas.timeEnd, 's', 3)}`);
+      const resolution = (liveMeas.timeEnd - liveMeas.timeStart) / 1000;
+      summary.push(`${formatScopeCoordinate(liveMeas.timeStart, 's', resolution, 3)} 至 ${formatScopeCoordinate(liveMeas.timeEnd, 's', resolution, 3)}`);
       summary.push(`有效时间覆盖 ${coverageText}%`);
       summary.push(coverage > 0 ? '均值与 RMS 按有效时间积分' : '无连续有效区间，均值与 RMS 不可用');
     } else {

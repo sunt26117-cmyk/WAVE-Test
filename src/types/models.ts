@@ -363,9 +363,13 @@ export interface AnnotationItem {
 
 export type ActiveTool = 'pan' | 'areaZoom' | 'pointAnnotate' | 'textAnnotate' | 'areaAnnotate';
 
+export type ScopeAxisMode = 'auto' | 'absolute' | 'relative';
+
 export interface ViewState {
   startIndex: number;
   endIndex: number;
+  /** Exact time-axis endpoints when the viewport was set in seconds. */
+  timeRangeSec?: { start: number; end: number };
   fMin?: number;
   fMax?: number;
 }
@@ -385,6 +389,7 @@ export interface TabState {
   plotMode: PlotMode;
   renderMode?: RenderMode;
   decimationMode?: DecimationMode;
+  scopeAxisMode?: ScopeAxisMode;
   fftOptions: FFTOptions;
   motorConfig: MotorConfig;
   triggerConfig: TriggerConfig;
