@@ -1,3 +1,4 @@
+import { computeXYView, getXYViewInput } from './xyViewData';
 /**
  * Waveform Viewer Pro - Crop Export (CSV/JSON) & Composite High-DPI PNG Screenshot Engine
  */
@@ -320,8 +321,11 @@ function buildCompositeScopePngInternal(
   // Draw Graticule & Waveforms translated below header
   ctx.save();
   ctx.translate(0, headerH);
+  const xyInput = tab.plotMode === 'xy' ? getXYViewInput(tab) : null;
+  const xyResult = xyInput && typeof xyInput !== 'string' ? computeXYView(xyInput) : undefined;
   const { plotArea: p } = getDynamicPlotArea(tab, w, plotH, {
     cachedSpectrum,
+    xyResult,
     ctx,
   });
 
@@ -333,7 +337,7 @@ function buildCompositeScopePngInternal(
     }
   } else if (tab.plotMode === 'xy') {
     drawGrid(ctx, p, theme, 10, 8, true);
-    drawXYPlot(ctx, tab, p, theme);
+    if (xyResult) drawXYPlot(ctx, tab, p, theme, xyResult);
   } else if (timeXAxis) {
     const visibleChs = tab.drawOrder.map((id) => tab.channels[id]).filter((c) => c && c.visible);
     const goldenCh =
@@ -370,7 +374,7 @@ function buildCompositeScopePngInternal(
     drawCompareGroupLegend(ctx, tab, p, theme, legendBottom > p.y + 8 ? legendBottom + 6 : undefined);
   }
 
-  drawAxisLabels(ctx, p, tab, theme, 10, 8, cachedSpectrum, timeXAxis);
+  drawAxisLabels(ctx, p, tab, theme, 10, 8, cachedSpectrum, timeXAxis, xyResult);
   ctx.restore();
 
   // Draw active measurement strip at bottom

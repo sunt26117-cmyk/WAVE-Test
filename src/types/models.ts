@@ -219,6 +219,15 @@ export interface FFTOptions {
   maxPeaks?: number;
 }
 
+export type FFTSpanMode = 'auto' | '1k' | '5k' | '20k' | 'full' | 'custom';
+
+export interface FFTChannelView {
+  options: FFTOptions;
+  fMin?: number;
+  fMax?: number;
+  span?: FFTSpanMode;
+}
+
 export interface SpectrumPeak {
   frequency: number; // Hz
   magnitude: number; // V (peak)
@@ -395,6 +404,8 @@ export interface TabState {
   decimationMode?: DecimationMode;
   scopeAxisMode?: ScopeAxisMode;
   fftOptions: FFTOptions;
+  fftSpan?: FFTSpanMode;
+  fftChannelViews?: Record<string, FFTChannelView>;
   motorConfig: MotorConfig;
   triggerConfig: TriggerConfig;
   measurementGate: MeasurementGate;
@@ -406,6 +417,8 @@ export interface TabState {
   activeChannelId?: string;
   activeTool?: ActiveTool;
   xyConfig?: XYConfig;
+  xyPair?: 0 | 1;
+  xyOtherPair?: XYConfig;
   goldenBand?: GoldenBandConfig;
   activeAnomalies?: AnomalyEvent[];
   selectedAnomalyIndex?: number | null;

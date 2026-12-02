@@ -1,27 +1,13 @@
 import type { TabState, WaveformChannel } from '../types/models';
 import { escapeHtml } from '../utils/html';
 import {
-  SCOPE_SOURCE_MODE_LABELS,
-  SCOPE_STAT_LABELS,
-  ScopeFieldBinding,
-  ScopeFieldQuery,
-  ScopeFieldSourceMode,
-  ScopeFieldTargetSpec,
-  ScopeQuickToolAction,
-  ScopeReadTargetKind,
-  ScopeSpeedUnitOverride,
-  ScopeStatMetric,
-  createScopeFieldBinding,
-  evaluateScopeBindingStatus,
-  getDefaultTargetUnit,
-  guessScopeChannelForKind,
-  hasActiveXCursorPoint,
-  hasActiveXCursorWindow,
-  hasActiveYCursor,
-  readScopeFieldValue,
+  SCOPE_STAT_SHORT,
+  ScopeFieldBinding, ScopeFieldQuery, ScopeFieldReadResult, ScopeFieldSourceMode,
+  ScopeFieldTargetSpec, ScopeReadTargetKind, ScopeSpeedUnitOverride,
+  createScopeFieldBinding, evaluateScopeBindingStatus, formatTimeRangeSummary, getDefaultTargetUnit,
+  getYCursorReferenceChannel, guessScopeChannelForKind, initialScopeReadMode, isScopeYReadMode, readScopeFieldChoices, scopeBindingLabel,
+  scopeChannelLabel, scopeReadoutRangeLabel, scopeReadoutModes, selectableScopeChannels,
 } from './scopeReadoutHelper';
-
-type ModeGroup = 'measure' | 'cursor_x' | 'cursor_y';
 
 export interface DomScopeFieldSpec {
   label: string;
@@ -29,11 +15,12 @@ export interface DomScopeFieldSpec {
   targetUnit?: string;
   precision?: number;
   polePairs?: number;
+  gateSelectId?: string;
 }
 
 export interface ScopeFieldBinderDomOptions {
   getActiveTab: () => TabState | null;
-  onOpenScopeTool?: (action: ScopeQuickToolAction, channelId?: string) => void;
+  shouldRefresh?: () => boolean;
   onNotify?: (msg: string, level?: 'info' | 'warn' | 'error') => void;
 }
 
@@ -49,15 +36,11 @@ interface AttachedFieldEntry {
   wrap: HTMLDivElement;
   pickerBtn: HTMLButtonElement;
   syncBtn: HTMLButtonElement;
+  sourceNote: HTMLSpanElement;
   spec: DomScopeFieldSpec;
   binding: ScopeFieldBinding | null;
   suppressManualClear: boolean;
 }
-
-const STAT_METRIC_OPTIONS: ScopeStatMetric[] = ['average', 'absAverage', 'rms', 'max', 'min', 'vpp'];
-const MEASURE_GATE_MODES: ScopeFieldSourceMode[] = ['stat_entire', 'stat_view', 'stat_cursors'];
-const X_CURSOR_MODES: ScopeFieldSourceMode[] = ['cursor_x1', 'cursor_x2', 'cursor_dv', 'cursor_dt'];
-const Y_CURSOR_MODES: ScopeFieldSourceMode[] = ['cursor_y1', 'cursor_y2', 'cursor_dy'];
 
 const ICON_ACTIVITY =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>';
@@ -67,20 +50,12 @@ const ICON_ALERT =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>';
 const ICON_CLOSE =
   '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
-const ICON_CHECK =
-  '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>';
-
-function getGroupForMode(mode: ScopeFieldSourceMode): ModeGroup {
-  if (mode === 'stat_entire' || mode === 'stat_view' || mode === 'stat_cursors') return 'measure';
-  if (mode === 'cursor_y1' || mode === 'cursor_y2' || mode === 'cursor_dy') return 'cursor_y';
-  return 'cursor_x';
-}
-
 export class ScopeFieldBinderDom {
   private opts: ScopeFieldBinderDomOptions;
   private fields: Map<string, AttachedFieldEntry> = new Map();
   private popoverEl: HTMLDivElement | null = null;
   private openFieldId: string | null = null;
+  private openTabId?: string;
 
   // Window-level bulk controls
   private liveSync: boolean = false;
@@ -91,11 +66,10 @@ export class ScopeFieldBinderDom {
   // Active popover draft state
   private draftMode: ScopeFieldSourceMode = 'stat_entire';
   private draftChannelId: string = '';
-  private draftStatMetric: ScopeStatMetric = 'average';
   private draftSpeedUnitOverride: ScopeSpeedUnitOverride = 'auto';
 
   private onSyncEvent = () => {
-    this.refreshAllStatuses();
+    if (this.opts.shouldRefresh?.() !== false) this.refreshAllStatuses();
   };
 
   private onDocPointerDown = (e: MouseEvent) => {
@@ -195,20 +169,20 @@ export class ScopeFieldBinderDom {
     for (const entry of this.fields.values()) {
       if (!entry.binding) continue;
       const evalStatus = evaluateScopeBindingStatus(entry.binding, tab);
-      if (evalStatus.state === 'invalid' || !evalStatus.currentResult.valid || evalStatus.currentResult.value === null) {
+      if (evalStatus.state === 'invalid' || !evalStatus.currentResult.valid || evalStatus.currentResult.value === null || !this.isWithinBounds(entry.input, evalStatus.currentResult.value)) {
         invalid++;
         this.renderFieldStatus(entry);
         continue;
       }
       if (evalStatus.state === 'stale') {
-        const clamped = this.clampToInputBounds(entry.input, evalStatus.currentResult.value);
+        const value = evalStatus.currentResult.value;
         const nextBinding = createScopeFieldBinding(
           entry.fieldId,
           entry.binding.query,
           entry.binding.target,
           evalStatus.currentResult
         );
-        this.writeValueToInput(entry, clamped);
+        this.writeValueToInput(entry, value);
         if (nextBinding) {
           entry.binding = nextBinding;
         }
@@ -252,7 +226,7 @@ export class ScopeFieldBinderDom {
     pickerBtn.className = 'wvp-scope-icon-btn';
     pickerBtn.dataset.scopePickerBtn = inputId;
     pickerBtn.setAttribute('aria-label', `从示波器读取 ${spec.label}`);
-    pickerBtn.title = `从示波器读取「${spec.label}」（支持 Measure 统计、X/Y 光标及 Math 通道）`;
+    pickerBtn.title = `波形取值`;
     pickerBtn.innerHTML = ICON_ACTIVITY;
 
     const syncBtn = document.createElement('button');
@@ -266,12 +240,18 @@ export class ScopeFieldBinderDom {
     wrap.appendChild(pickerBtn);
     wrap.appendChild(syncBtn);
 
+    const sourceNote = document.createElement('span');
+    sourceNote.className = 'wvp-scope-source';
+    sourceNote.hidden = true;
+    wrap.appendChild(sourceNote);
+
     const entry: AttachedFieldEntry = {
       fieldId: inputId,
       input,
       wrap,
       pickerBtn,
       syncBtn,
+      sourceNote,
       spec,
       binding: null,
       suppressManualClear: false,
@@ -352,6 +332,7 @@ export class ScopeFieldBinderDom {
       }
       this.renderToolbarState();
     }
+    if (this.openFieldId && this.openTabId !== this.opts.getActiveTab()?.id) this.closePopover();
     if (this.openFieldId) {
       const openEntry = this.fields.get(this.openFieldId);
       if (openEntry) {
@@ -407,13 +388,8 @@ export class ScopeFieldBinderDom {
     };
   }
 
-  private clampToInputBounds(input: HTMLInputElement, value: number): number {
-    let v = value;
-    const minAttr = input.min !== '' ? Number(input.min) : Number.NaN;
-    const maxAttr = input.max !== '' ? Number(input.max) : Number.NaN;
-    if (Number.isFinite(minAttr) && v < minAttr) v = minAttr;
-    if (Number.isFinite(maxAttr) && v > maxAttr) v = maxAttr;
-    return v;
+  private isWithinBounds(input: HTMLInputElement, value: number): boolean {
+    return (input.min === '' || value >= Number(input.min)) && (input.max === '' || value <= Number(input.max));
   }
 
   private writeValueToInput(entry: AttachedFieldEntry, value: number): void {
@@ -432,19 +408,23 @@ export class ScopeFieldBinderDom {
     entry.pickerBtn.classList.remove('is-synced');
     entry.syncBtn.classList.remove('is-synced', 'is-stale', 'is-invalid');
 
+    entry.sourceNote.hidden = !entry.binding;
+    entry.sourceNote.textContent = entry.binding ? scopeBindingLabel(entry.binding) : '';
+    entry.sourceNote.title = entry.sourceNote.textContent || '';
+
     if (!entry.binding) {
       entry.wrap.dataset.scopeState = 'unbound';
       entry.syncBtn.classList.add('hidden');
       entry.syncBtn.hidden = true;
       delete entry.syncBtn.dataset.scopeSyncState;
-      entry.pickerBtn.title = `从示波器读取「${entry.spec.label}」（支持 Measure 统计、X/Y 光标及 Math 通道）`;
+      entry.pickerBtn.title = `波形取值`;
       return;
     }
 
     const tab = this.opts.getActiveTab();
     const evalStatus = evaluateScopeBindingStatus(entry.binding, tab);
     entry.wrap.dataset.scopeState = evalStatus.state;
-    entry.pickerBtn.title = `当前来源：${entry.binding.capturedSourceSummary}（点击重新选择示波器通道/光标）`;
+    entry.pickerBtn.title = scopeBindingLabel(entry.binding);
 
     if (evalStatus.state === 'stale') {
       entry.input.classList.add('wvp-scope-input-stale');
@@ -475,25 +455,25 @@ export class ScopeFieldBinderDom {
     if (!entry.binding) return;
     const tab = this.opts.getActiveTab();
     const evalStatus = evaluateScopeBindingStatus(entry.binding, tab);
-    if (evalStatus.state === 'invalid' || !evalStatus.currentResult.valid || evalStatus.currentResult.value === null) {
+    if (evalStatus.state === 'invalid' || !evalStatus.currentResult.valid || evalStatus.currentResult.value === null || !this.isWithinBounds(entry.input, evalStatus.currentResult.value)) {
       this.openPopover(entry);
       return;
     }
-    const clamped = this.clampToInputBounds(entry.input, evalStatus.currentResult.value);
+    const value = evalStatus.currentResult.value;
     const updated = createScopeFieldBinding(
       entry.fieldId,
       entry.binding.query,
       entry.binding.target,
       evalStatus.currentResult
     );
-    this.writeValueToInput(entry, clamped);
+    this.writeValueToInput(entry, value);
     if (updated) {
       entry.binding = updated;
     }
     this.renderFieldStatus(entry);
     this.renderToolbarState();
     this.opts.onNotify?.(
-      `已将 ${entry.spec.label} 手动更新为当前光标/示波器值：${clamped} ${evalStatus.currentResult.targetUnit}`,
+      `已将 ${entry.spec.label} 手动更新为当前光标/示波器值：${value} ${evalStatus.currentResult.targetUnit}`,
       'info'
     );
   }
@@ -504,31 +484,17 @@ export class ScopeFieldBinderDom {
     entry.pickerBtn.setAttribute('aria-expanded', 'true');
 
     const tab = this.opts.getActiveTab();
+    this.openTabId = tab?.id;
     const channels = this.getChannels(tab);
-    if (entry.binding) {
-      this.draftMode = entry.binding.query.sourceMode;
-      this.draftStatMetric = entry.binding.query.statMetric || 'average';
-      this.draftSpeedUnitOverride = entry.binding.query.speedUnitOverride || 'auto';
-      const existingValid = entry.binding.query.channelId && tab?.channels[entry.binding.query.channelId];
-      this.draftChannelId = existingValid
-        ? entry.binding.query.channelId
-        : guessScopeChannelForKind(channels, entry.spec.kind);
-    } else {
-      let initialMode: ScopeFieldSourceMode = 'stat_entire';
-      if (tab) {
-        if (entry.spec.kind === 'duration' && hasActiveXCursorWindow(tab)) {
-          initialMode = 'cursor_dt';
-        } else if (hasActiveXCursorPoint(tab, 'x1')) {
-          initialMode = 'cursor_x1';
-        } else if (hasActiveYCursor(tab)) {
-          initialMode = 'cursor_y1';
-        }
-      }
-      this.draftMode = initialMode;
-      this.draftStatMetric = 'average';
-      this.draftSpeedUnitOverride = 'auto';
-      this.draftChannelId = guessScopeChannelForKind(channels, entry.spec.kind);
-    }
+    const previous = entry.binding?.capturedTabId === tab?.id ? entry.binding : null;
+    const gate = entry.spec.gateSelectId
+      ? (document.getElementById(entry.spec.gateSelectId) as HTMLSelectElement | null)?.value : undefined;
+    const choices = scopeReadoutModes(entry.spec.kind);
+    this.draftMode = previous && choices.includes(previous.query.sourceMode)
+      ? previous.query.sourceMode : initialScopeReadMode(tab, entry.spec.kind, gate);
+    this.draftSpeedUnitOverride = previous?.query.speedUnitOverride ?? 'auto';
+    this.draftChannelId = previous?.query.channelId && tab?.channels[previous.query.channelId]
+      ? previous.query.channelId : guessScopeChannelForKind(channels, entry.spec.kind);
 
     const pop = document.createElement('div');
     pop.className = 'wvp-scope-picker-popover space-y-2.5';
@@ -547,8 +513,7 @@ export class ScopeFieldBinderDom {
     const entry = this.fields.get(this.openFieldId);
     if (!entry) return;
     const rect = entry.pickerBtn.getBoundingClientRect();
-    const popW = 348;
-    const popH = Math.min(360, this.popoverEl.offsetHeight || 330);
+    const { offsetWidth: popW, offsetHeight: popH } = this.popoverEl;
     let left = rect.right - popW;
     if (left < 8) left = Math.max(8, rect.left);
     if (left + popW > window.innerWidth - 8) left = Math.max(8, window.innerWidth - popW - 8);
@@ -563,246 +528,92 @@ export class ScopeFieldBinderDom {
   }
 
   private renderPopoverContent(entry: AttachedFieldEntry): void {
-    if (!this.popoverEl) return;
+    const pop = this.popoverEl;
+    if (!pop) return;
     const tab = this.opts.getActiveTab();
     const channels = this.getChannels(tab);
-    const targetSpec = this.buildTargetSpec(entry.spec);
-    const resolvedUnit = targetSpec.targetUnit || getDefaultTargetUnit(entry.spec.kind);
-
-    if (this.draftMode !== 'cursor_dt' && (!this.draftChannelId || !tab?.channels[this.draftChannelId])) {
-      this.draftChannelId = guessScopeChannelForKind(channels, entry.spec.kind);
-    }
-
+    const target = this.buildTargetSpec(entry.spec);
+    const yRef = isScopeYReadMode(this.draftMode) ? getYCursorReferenceChannel(tab) : null;
+    const options = selectableScopeChannels(channels, entry.spec.kind);
     const query: ScopeFieldQuery = {
       sourceMode: this.draftMode,
-      channelId: this.draftMode === 'cursor_dt' ? '' : this.draftChannelId,
-      statMetric: this.draftStatMetric,
+      channelId: yRef?.id ?? (this.draftMode === 'cursor_dt' ? '' : this.draftChannelId),
       speedUnitOverride: entry.spec.kind === 'speed' ? this.draftSpeedUnitOverride : undefined,
     };
-    const preview = readScopeFieldValue(tab, query, targetSpec);
-    const activeGroup = getGroupForMode(this.draftMode);
+    const choices = readScopeFieldChoices(tab, query, target);
+    const modeOptions = (modes: readonly ScopeFieldSourceMode[]) => modes.map(mode =>
+      '<option value="' + mode + '"' + (mode === this.draftMode ? ' selected' : '') + '>' +
+        escapeHtml(scopeReadoutRangeLabel(mode, entry.spec.kind)) + '</option>').join('');
+    const selectClass = 'wvp-scope-select dyno-input w-full min-w-0 rounded-xs px-2 py-1 text-[11px]';
+    const button = (item: typeof choices[number], i: number) => {
+      const { result, query } = item;
+      const disabled = !result.valid || result.value === null || !this.isWithinBounds(entry.input, result.value);
+      const title = disabled ? result.error || '超出参数范围' : [result.summary, result.couplingNote, result.note].filter(Boolean).join(' · ');
+      return '<button type="button" class="wvp-quick-meas-option" data-dom-pick="' + i + '"' +
+        (disabled ? ' disabled' : '') + ' title="' + escapeHtml(title) + '">' +
+        '<span class="block text-fg-muted">' + (query.statMetric ? SCOPE_STAT_SHORT[query.statMetric] : '填入') + '</span>' +
+        '<strong class="font-mono">' + (disabled ? '—' : escapeHtml(result.value + ' ' + result.targetUnit)) + '</strong></button>';
+    };
+    const first = choices[0].result;
+    const rangeNote = first.valid
+      ? first.timeRange ? formatTimeRangeSummary(...first.timeRange) : first.summary
+      : first.error || '当前区间无法取值';
 
-    const channelOptionsHtml = channels
-      .map((ch) => {
-        const full = `${ch.name} (${ch.unit || '无单位'})`;
-        const selected = ch.id === this.draftChannelId ? 'selected' : '';
-        return `<option value="${escapeHtml(ch.id)}" title="${escapeHtml(full)}" ${selected}>${escapeHtml(full)}</option>`;
-      })
-      .join('');
+    pop.innerHTML =
+      '<div class="flex items-start justify-between gap-2 border-b border-line pb-1.5">' +
+        '<div class="min-w-0"><div class="font-semibold truncate">' + escapeHtml(entry.spec.label) + '</div>' +
+        '<div class="wvp-scope-source" title="' + escapeHtml(tab?.fileName || '') + '">' + escapeHtml(tab?.fileName || '未加载波形') + '</div></div>' +
+        '<button type="button" data-dom-close class="wvp-scope-icon-btn" aria-label="关闭读取">' + ICON_CLOSE + '</button></div>' +
+      (channels.length ? '<div class="wvp-scope-picker-controls">' +
+        '<select data-dom-mode aria-label="取值范围" class="' + selectClass + '">' +
+          modeOptions(scopeReadoutModes(entry.spec.kind)) + '</select>' +
+        (yRef ? '<div class="wvp-scope-source self-center">' + escapeHtml(scopeChannelLabel(yRef)) + '</div>' : query.sourceMode !== 'cursor_dt' ? '<select data-dom-channel aria-label="波形通道" class="' + selectClass + '">' +
+          '<option value="">选择通道</option>' + options.map(ch => {
+            const label = escapeHtml(scopeChannelLabel(ch));
+            return '<option value="' + escapeHtml(ch.id) + '" title="' + label + '"' +
+              (ch.id === this.draftChannelId ? ' selected' : '') + '>' + label + '</option>';
+          }).join('') + '</select>' : '') + '</div>' +
+        '<div class="wvp-scope-source" title="' + escapeHtml(rangeNote) + '">' + escapeHtml(rangeNote) + '</div>' +
+        '<div class="wvp-quick-stat-grid">' + choices.slice(0, 4).map(button).join('') + '</div>' +
+        (choices.length > 4 ? '<details><summary class="wvp-extra-stats">更多统计</summary><div class="wvp-quick-stat-grid mt-1">' +
+          choices.slice(4).map((item, i) => button(item, i + 4)).join('') + '</div></details>' : '') : '') +
+      (entry.binding ? '<button type="button" data-dom-unbind class="wvp-extra-stats">清除来源</button>' : '');
 
-    const metricOptionsHtml = STAT_METRIC_OPTIONS.map((m) => {
-      const selected = m === this.draftStatMetric ? 'selected' : '';
-      return `<option value="${m}" ${selected}>${escapeHtml(SCOPE_STAT_LABELS[m])}</option>`;
-    }).join('');
-
-    let subModeHtml = '';
-    if (activeGroup === 'measure') {
-      subModeHtml = `
-        <div class="space-y-1.5">
-          <div class="wvp-picker-seg" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
-            ${MEASURE_GATE_MODES.map((m) => {
-              const txt = m === 'stat_entire' ? '整段' : m === 'stat_view' ? '视口' : 'X1–X2 区间';
-              return `<button type="button" class="wvp-picker-seg-btn" data-dom-mode="${m}" aria-pressed="${this.draftMode === m}">${txt}</button>`;
-            }).join('')}
-          </div>
-          <div class="flex items-center gap-2">
-            <span class="shrink-0 text-[10px]" style="color: var(--text-muted);">统计项</span>
-            <select data-dom-metric class="dyno-input flex-1 min-w-0 rounded-xs border px-2 py-1 text-[11px]">
-              ${metricOptionsHtml}
-            </select>
-          </div>
-        </div>
-      `;
-    } else if (activeGroup === 'cursor_x') {
-      subModeHtml = `
-        <div class="wvp-picker-seg" style="grid-template-columns: repeat(4, minmax(0, 1fr));">
-          ${X_CURSOR_MODES.map((m) => {
-            const txt = m === 'cursor_x1' ? 'X1' : m === 'cursor_x2' ? 'X2' : m === 'cursor_dv' ? 'ΔV' : 'ΔT';
-            return `<button type="button" class="wvp-picker-seg-btn font-mono" data-dom-mode="${m}" aria-pressed="${this.draftMode === m}" title="${escapeHtml(SCOPE_SOURCE_MODE_LABELS[m])}">${txt}</button>`;
-          }).join('')}
-        </div>
-      `;
-    } else {
-      subModeHtml = `
-        <div class="wvp-picker-seg" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
-          ${Y_CURSOR_MODES.map((m) => {
-            const txt = m === 'cursor_y1' ? 'Y1' : m === 'cursor_y2' ? 'Y2' : 'ΔY';
-            return `<button type="button" class="wvp-picker-seg-btn font-mono" data-dom-mode="${m}" aria-pressed="${this.draftMode === m}" title="${escapeHtml(SCOPE_SOURCE_MODE_LABELS[m])}">${txt}</button>`;
-          }).join('')}
-        </div>
-      `;
+    pop.querySelector('[data-dom-close]')?.addEventListener('click', () => this.closePopover());
+    pop.querySelector('[data-dom-unbind]')?.addEventListener('click', () => {
+      this.clearBinding(entry.fieldId);
+      this.closePopover();
+    });
+    const mode = pop.querySelector<HTMLSelectElement>('[data-dom-mode]');
+    mode?.addEventListener('change', () => {
+      this.draftMode = mode.value as ScopeFieldSourceMode;
+      this.renderPopoverContent(entry);
+      this.positionPopover();
+      pop.querySelector<HTMLSelectElement>('[data-dom-mode]')?.focus();
+    });
+    const channel = pop.querySelector<HTMLSelectElement>('[data-dom-channel]');
+    channel?.addEventListener('change', () => {
+      this.draftChannelId = channel.value;
+      this.renderPopoverContent(entry);
+      this.positionPopover();
+      pop.querySelector<HTMLSelectElement>('[data-dom-channel]')?.focus();
+    });
+    for (const control of pop.querySelectorAll<HTMLButtonElement>('[data-dom-pick]')) {
+      control.addEventListener('click', () => {
+        const selected = choices[Number(control.dataset.domPick)];
+        this.applyChoice(entry, selected.query, target, selected.result);
+      });
     }
+  }
 
-    const previewHtml =
-      preview.valid && preview.value !== null
-        ? `
-          <div class="flex items-baseline justify-between gap-2">
-            <span class="font-sans text-[10px]" style="color: var(--text-muted);">读取预览</span>
-            <span class="text-sm font-semibold" style="color: var(--accent);">${escapeHtml(String(preview.value))} ${escapeHtml(preview.targetUnit)}</span>
-          </div>
-          <div class="text-[10px] truncate" style="color: var(--text-secondary);" title="${escapeHtml(preview.summary)}">
-            ${escapeHtml(preview.summary)}
-            ${preview.couplingNote ? `<span style="color: var(--warn);" class="ml-1 font-semibold">[${escapeHtml(preview.couplingNote)}]</span>` : ''}
-          </div>
-          ${preview.note ? `<div class="text-[10px]" style="color: var(--text-muted);">${escapeHtml(preview.rawText)} → ${escapeHtml(preview.note)}</div>` : ''}
-        `
-        : `
-          <div class="flex items-start gap-1.5 font-sans text-[11px]" style="color: var(--danger);">
-            <span class="shrink-0 mt-0.5">${ICON_ALERT}</span>
-            <span>${escapeHtml(preview.error || '当前无法读取有效数值')}</span>
-          </div>
-        `;
-
-    const bodyHtml =
-      !tab || channels.length === 0
-        ? `
-          <div class="wvp-picker-well px-2.5 py-2 flex items-start gap-2" style="color: var(--warn);">
-            <span class="shrink-0 mt-0.5">${ICON_ALERT}</span>
-            <span>当前示波器无已加载通道，请先在「示波器」打开波形文件。</span>
-          </div>
-        `
-        : `
-          <div class="wvp-picker-seg" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
-            <button type="button" class="wvp-picker-seg-btn" data-dom-group="measure" aria-pressed="${activeGroup === 'measure'}">Measure 统计</button>
-            <button type="button" class="wvp-picker-seg-btn" data-dom-group="cursor_x" aria-pressed="${activeGroup === 'cursor_x'}">X 光标</button>
-            <button type="button" class="wvp-picker-seg-btn" data-dom-group="cursor_y" aria-pressed="${activeGroup === 'cursor_y'}">Y 光标</button>
-          </div>
-          ${subModeHtml}
-          ${
-            this.draftMode !== 'cursor_dt'
-              ? `
-                <div class="flex items-center gap-2">
-                  <span class="shrink-0 text-[10px]" style="color: var(--text-muted);">${activeGroup === 'cursor_y' ? '参考通道' : '波形通道'}</span>
-                  <select data-dom-channel class="dyno-input flex-1 min-w-0 rounded-xs border px-2 py-1 font-mono text-[11px] truncate">
-                    ${channelOptionsHtml}
-                  </select>
-                </div>
-              `
-              : ''
-          }
-          <div class="wvp-picker-well px-2.5 py-2 space-y-1 font-mono tabular-nums">
-            ${previewHtml}
-          </div>
-        `;
-
-    this.popoverEl.innerHTML = `
-      <div class="flex items-start justify-between gap-2 border-b pb-1.5" style="border-color: var(--border-subtle);">
-        <div class="min-w-0">
-          <div class="font-semibold truncate" style="color: var(--text-primary);">
-            从示波器读取：${escapeHtml(entry.spec.label)}
-            <span class="ml-1 font-mono text-[10px]" style="color: var(--text-muted);">(${escapeHtml(resolvedUnit)})</span>
-          </div>
-          <div class="font-mono text-[10px] truncate" style="color: var(--text-muted);">
-            ${tab ? `${escapeHtml(tab.fileName)} · ${channels.length} 通道` : '示波器尚未加载波形文件'}
-          </div>
-        </div>
-        <button type="button" data-dom-close aria-label="关闭读取弹层" class="wvp-scope-icon-btn" style="min-width: 20px; height: 20px; padding: 0;">
-          ${ICON_CLOSE}
-        </button>
-      </div>
-      ${bodyHtml}
-      ${
-        this.opts.onOpenScopeTool
-          ? `
-            <div class="space-y-1">
-              <div class="text-[10px]" style="color: var(--text-muted);">
-                直达示波器工具（写入后已填参数自动冻结，改光标不会误覆盖）：
-              </div>
-              <div class="flex flex-wrap items-center gap-1">
-                <button type="button" class="wvp-picker-tool-btn" data-dom-tool="measure">Measure</button>
-                <button type="button" class="wvp-picker-tool-btn font-mono" data-dom-tool="math">Math ƒx</button>
-                <button type="button" class="wvp-picker-tool-btn" data-dom-tool="cursor_x">X 光标</button>
-                <button type="button" class="wvp-picker-tool-btn" data-dom-tool="cursor_y">Y 光标</button>
-                <button type="button" class="wvp-picker-tool-btn" data-dom-tool="cursor_xy">X+Y</button>
-              </div>
-            </div>
-          `
-          : ''
-      }
-      <div class="flex items-center justify-between gap-2 border-t pt-2" style="border-color: var(--border-subtle);">
-        ${
-          entry.binding
-            ? `<button type="button" data-dom-unbind class="text-[11px] cursor-pointer hover:underline" style="color: var(--text-muted);">解除冻结绑定</button>`
-            : `<span class="text-[10px]" style="color: var(--text-muted);">写入后锁定当前快照</span>`
-        }
-        <button
-          type="button"
-          data-dom-apply
-          data-scope-apply-btn="${escapeHtml(entry.fieldId)}"
-          ${!preview.valid || preview.value === null ? 'disabled' : ''}
-          class="dyno-btn-primary inline-flex items-center gap-1 rounded-xs px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-        >
-          ${ICON_CHECK}
-          <span>写入此参数</span>
-        </button>
-      </div>
-    `;
-
-    // Wire interactive handlers inside popover
-    this.popoverEl.querySelector('[data-dom-close]')?.addEventListener('click', () => this.closePopover());
-
-    this.popoverEl.querySelectorAll<HTMLButtonElement>('[data-dom-group]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const grp = btn.dataset.domGroup as ModeGroup;
-        if (grp === 'measure') {
-          this.draftMode = tab && hasActiveXCursorWindow(tab) ? 'stat_cursors' : 'stat_entire';
-        } else if (grp === 'cursor_x') {
-          this.draftMode = entry.spec.kind === 'duration' ? 'cursor_dt' : 'cursor_x1';
-        } else {
-          this.draftMode = 'cursor_y1';
-        }
-        this.renderPopoverContent(entry);
-      });
-    });
-
-    this.popoverEl.querySelectorAll<HTMLButtonElement>('[data-dom-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.draftMode = btn.dataset.domMode as ScopeFieldSourceMode;
-        this.renderPopoverContent(entry);
-      });
-    });
-
-    const metricSel = this.popoverEl.querySelector<HTMLSelectElement>('[data-dom-metric]');
-    metricSel?.addEventListener('change', () => {
-      this.draftStatMetric = metricSel.value as ScopeStatMetric;
-      this.renderPopoverContent(entry);
-    });
-
-    const chSel = this.popoverEl.querySelector<HTMLSelectElement>('[data-dom-channel]');
-    chSel?.addEventListener('change', () => {
-      this.draftChannelId = chSel.value;
-      this.renderPopoverContent(entry);
-    });
-
-    this.popoverEl.querySelectorAll<HTMLButtonElement>('[data-dom-tool]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const action = btn.dataset.domTool as ScopeQuickToolAction;
-        const chId = this.draftChannelId || undefined;
-        this.closePopover();
-        this.opts.onOpenScopeTool?.(action, chId);
-      });
-    });
-
-    this.popoverEl.querySelector('[data-dom-unbind]')?.addEventListener('click', () => {
-      entry.binding = null;
-      this.renderFieldStatus(entry);
-      this.renderToolbarState();
-      this.closePopover();
-    });
-
-    this.popoverEl.querySelector('[data-dom-apply]')?.addEventListener('click', () => {
-      if (!preview.valid || preview.value === null) return;
-      const clamped = this.clampToInputBounds(entry.input, preview.value);
-      const nextBinding = createScopeFieldBinding(entry.fieldId, query, targetSpec, preview);
-      this.writeValueToInput(entry, clamped);
-      entry.binding = nextBinding;
-      this.renderFieldStatus(entry);
-      this.renderToolbarState();
-      this.opts.onNotify?.(
-        `已从示波器读取 ${entry.spec.label} = ${clamped} ${preview.targetUnit}（${preview.summary}）`,
-        'info'
-      );
-      this.closePopover();
-    });
+  private applyChoice(entry: AttachedFieldEntry, query: ScopeFieldQuery, target: ScopeFieldTargetSpec, result: ScopeFieldReadResult): void {
+    if (!result.valid || result.value === null || !this.isWithinBounds(entry.input, result.value)) return;
+    const binding = createScopeFieldBinding(entry.fieldId, query, target, result);
+    if (!binding) return;
+    this.writeValueToInput(entry, result.value);
+    entry.binding = binding;
+    this.renderFieldStatus(entry);
+    this.renderToolbarState();
+    this.closePopover();
   }
 }

@@ -35,7 +35,7 @@ import {
   SampleReader,
 } from '../modules/decimator';
 import { MEASUREMENT_DEFINITIONS, MeasurementDefinition } from '../modules/measurements';
-import { computeXYAlignedTrajectory, computeXYMetrics } from '../modules/xyAnalysis';
+import type { XYAlignedResult } from '../modules/xyAnalysis';
 import { GoldenEvaluationResult } from '../modules/anomalyScanner';
 import { resolveChannelTextColor } from '../modules/themeManager';
 import { buildScopeAxis, formatScopeCoordinate, type ScopeAxis, type ScopeAxisAnchor } from '../modules/scopeAxis';
@@ -289,6 +289,7 @@ export function computeRequiredLeftMargin(
   tab: TabState | undefined | null,
   options?: {
     cachedSpectrum?: SpectrumResult | null;
+    xyResult?: XYAlignedResult;
     ctx?: CanvasRenderingContext2D | null;
   }
 ): number {
@@ -340,8 +341,8 @@ export function computeRequiredLeftMargin(
     } else if (tab.plotMode === 'xy') {
       const xCh = tab.channels[tab.xyConfig?.xChannelId || tab.drawOrder[0]];
       const yCh = tab.channels[tab.xyConfig?.yChannelId || tab.drawOrder[1] || tab.drawOrder[0]];
-      if (xCh && yCh) {
-        const bounds = getXYPlotBounds(tab, xCh, yCh);
+      if (xCh && yCh && options?.xyResult) {
+        const bounds = getXYPlotBounds(options.xyResult);
         leftmostXLabel = formatEng(bounds.xMin, xCh.unit, 2);
         const ySpan = Math.max(1e-9, bounds.yMax - bounds.yMin);
         for (let j = 0; j <= VERTICAL_DIVISIONS; j++) {
@@ -403,6 +404,7 @@ export function getDynamicPlotArea(
   height: number,
   options?: {
     cachedSpectrum?: SpectrumResult | null;
+    xyResult?: XYAlignedResult;
     ctx?: CanvasRenderingContext2D | null;
     prevLeftMargin?: number;
     shrinkThresholdPx?: number;
@@ -410,6 +412,7 @@ export function getDynamicPlotArea(
 ): { plotArea: PlotArea; leftMargin: number; rawRequiredMargin: number } {
   const rawRequiredMargin = computeRequiredLeftMargin(tab, {
     cachedSpectrum: options?.cachedSpectrum,
+    xyResult: options?.xyResult,
     ctx: options?.ctx,
   });
   const stabilized = applyLeftMarginHysteresis(
@@ -1794,6 +1797,7 @@ export function drawAxisLabels(
   yDivs: number = VERTICAL_DIVISIONS,
   cachedSpectrum?: SpectrumResult | null,
   timeXAxis?: ScopeAxis,
+  xyResult?: XYAlignedResult,
 ): void {
   ctx.save();
   ctx.fillStyle = theme.axisText;
@@ -1843,8 +1847,8 @@ export function drawAxisLabels(
   if (tab.plotMode === 'xy') {
     const xCh = tab.channels[tab.xyConfig?.xChannelId || tab.drawOrder[0]];
     const yCh = tab.channels[tab.xyConfig?.yChannelId || tab.drawOrder[1] || tab.drawOrder[0]];
-    if (xCh && yCh) {
-      const bounds = getXYPlotBounds(tab, xCh, yCh);
+    if (xCh && yCh && xyResult) {
+      const bounds = getXYPlotBounds(xyResult);
       const xSpan = Math.max(1e-9, bounds.xMax - bounds.xMin);
       const ySpan = Math.max(1e-9, bounds.yMax - bounds.yMin);
 
@@ -2559,58 +2563,11 @@ export function drawMeasurementStripOnCanvas(
   return curY + cardH + 8 - yStart;
 }
 
-function resolveXYTimeWindow(
-  tab: TabState,
-  xCh: WaveformChannel,
-  yCh: WaveformChannel
-): { tStart?: number; tEnd?: number; iStart: number; iEnd: number } {
-  const baseCh = tab.channels[tab.drawOrder[0]] || xCh;
-  const n = Math.min(xCh.v.length, yCh.v.length);
-  const rangeMode = tab.xyConfig?.range || 'view';
-  if (rangeMode === 'entire') {
-    return { tStart: undefined, tEnd: undefined, iStart: 0, iEnd: n };
-  }
-  if (
-    rangeMode === 'cursors' &&
-    tab.cursors.enabled &&
-    tab.cursors.x1 !== null &&
-    tab.cursors.x2 !== null
-  ) {
-    const tMin = Math.min(tab.cursors.x1, tab.cursors.x2);
-    const tMax = Math.max(tab.cursors.x1, tab.cursors.x2);
-    let s = 0;
-    while (s < xCh.t.length && xCh.t[s] < tMin) s++;
-    let e = s;
-    while (e < xCh.t.length && xCh.t[e] <= tMax) e++;
-    return { tStart: tMin, tEnd: tMax, iStart: Math.min(s, Math.max(0, n - 1)), iEnd: Math.min(Math.max(s + 1, e), n) };
-  }
-  const bn = baseCh.t.length;
-  if (bn < 2) return { tStart: undefined, tEnd: undefined, iStart: 0, iEnd: 0 };
-  const { tStart, tEnd } = getTimeBoundsForView(tab, baseCh);
-  const { startIdx, endIdx } = findTimeIndexRange(xCh.t, tStart, tEnd);
-  return { tStart, tEnd, iStart: startIdx, iEnd: endIdx };
-}
-
-export function getXYPlotBounds(
-  tab: TabState,
-  xCh: WaveformChannel,
-  yCh: WaveformChannel
-): { xMin: number; xMax: number; yMin: number; yMax: number; iStart: number; iEnd: number } {
-  const { tStart, tEnd, iStart, iEnd } = resolveXYTimeWindow(tab, xCh, yCh);
-  const aligned = computeXYAlignedTrajectory(xCh, yCh, tStart, tEnd);
-  const metrics = aligned.metrics;
-  const xSpan = Math.max(1e-6, metrics.xMax - metrics.xMin);
-  const ySpan = Math.max(1e-6, metrics.yMax - metrics.yMin);
-  const xPad = xSpan * 0.12;
-  const yPad = ySpan * 0.12;
-  return {
-    xMin: metrics.xMin - xPad,
-    xMax: metrics.xMax + xPad,
-    yMin: metrics.yMin - yPad,
-    yMax: metrics.yMax + yPad,
-    iStart,
-    iEnd,
-  };
+function getXYPlotBounds({ metrics }: XYAlignedResult) {
+  const xPad = Math.max(1e-6, metrics.xMax - metrics.xMin) * 0.12;
+  const yPad = Math.max(1e-6, metrics.yMax - metrics.yMin) * 0.12;
+  return { xMin: metrics.xMin - xPad, xMax: metrics.xMax + xPad,
+    yMin: metrics.yMin - yPad, yMax: metrics.yMax + yPad };
 }
 
 /**
@@ -2620,7 +2577,8 @@ export function drawXYPlot(
   ctx: CanvasRenderingContext2D,
   tab: TabState,
   p: PlotArea,
-  theme: RenderTheme
+  theme: RenderTheme,
+  aligned: XYAlignedResult
 ): void {
   const xId = tab.xyConfig?.xChannelId || tab.drawOrder[0];
   const yId = tab.xyConfig?.yChannelId || tab.drawOrder[1] || tab.drawOrder[0];
@@ -2628,15 +2586,8 @@ export function drawXYPlot(
   const yCh = tab.channels[yId];
   if (!xCh || !yCh) return;
 
-  const { tStart, tEnd } = resolveXYTimeWindow(tab, xCh, yCh);
-  const aligned = computeXYAlignedTrajectory(xCh, yCh, tStart, tEnd);
-  const metrics = aligned.metrics;
-  const xRawSpan = Math.max(1e-6, metrics.xMax - metrics.xMin);
-  const yRawSpan = Math.max(1e-6, metrics.yMax - metrics.yMin);
-  const xMin = metrics.xMin - xRawSpan * 0.12;
-  const xMax = metrics.xMax + xRawSpan * 0.12;
-  const yMin = metrics.yMin - yRawSpan * 0.12;
-  const yMax = metrics.yMax + yRawSpan * 0.12;
+  const { metrics } = aligned;
+  const { xMin, xMax, yMin, yMax } = getXYPlotBounds(aligned);
   const xSpan = Math.max(1e-9, xMax - xMin);
   const ySpan = Math.max(1e-9, yMax - yMin);
 
@@ -2672,7 +2623,6 @@ export function drawXYPlot(
 
   if (metrics.valid && aligned.time.length >= 2) {
     const totalCount = aligned.time.length;
-    const stride = totalCount > 24000 ? Math.ceil(totalCount / 24000) : 1;
 
     ctx.strokeStyle = theme.cursor;
     ctx.lineWidth = 1.6;
@@ -2680,7 +2630,7 @@ export function drawXYPlot(
     ctx.beginPath();
     let penDown = false;
 
-    for (let i = 0; i < totalCount; i += stride) {
+    for (let i = 0; i < totalCount; i++) {
       const xv = aligned.xValues[i];
       const yv = aligned.yValues[i];
       if (!Number.isFinite(xv) || !Number.isFinite(yv)) {

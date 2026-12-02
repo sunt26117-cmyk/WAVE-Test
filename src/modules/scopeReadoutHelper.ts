@@ -40,14 +40,54 @@ export type ScopeQuickToolAction =
   | 'cursor_xy'
   | 'cursor_track';
 
-export const SCOPE_STAT_LABELS: Record<ScopeStatMetric, string> = {
-  average: '平均值 (Mean)',
-  absAverage: '平均绝对值 (|Mean|)',
-  rms: '有效值 (RMS)',
-  max: '最大值 (Max)',
-  min: '最小值 (Min)',
-  vpp: '峰峰值 (Vpp)',
+export const SCOPE_QUICK_METRICS = ['average', 'max', 'min', 'absAverage'] as const;
+
+export const SCOPE_RANGE_MODES = ['stat_entire', 'stat_view', 'stat_cursors'] as const;
+const SCOPE_Y_MODES = ['cursor_y1', 'cursor_y2', 'cursor_dy'] as const;
+
+export function scopeReadoutModes(kind: ScopeReadTargetKind): readonly ScopeFieldSourceMode[] {
+  return kind === 'duration'
+    ? [...SCOPE_RANGE_MODES, 'cursor_dt']
+    : [...SCOPE_RANGE_MODES, ...SCOPE_Y_MODES];
+}
+
+export function initialScopeReadMode(tab: TabState | null, kind: ScopeReadTargetKind, gate?: string): ScopeFieldSourceMode {
+  if (kind === 'duration' && tab && hasActiveXCursorWindow(tab)) return 'cursor_dt';
+  if (gate === 'entire') return 'stat_entire';
+  if (gate === 'view') return 'stat_view';
+  if (gate === 'cursors') return 'stat_cursors';
+  return tab && hasActiveXCursorWindow(tab) ? 'stat_cursors' : 'stat_entire';
+}
+
+export const SCOPE_STAT_SHORT: Record<ScopeStatMetric, string> = {
+  average: '均值', max: '最大', min: '最小', absAverage: '均值 |x|', rms: 'RMS', vpp: '峰峰值',
 };
+
+export function scopeReadoutRangeLabel(mode: ScopeFieldSourceMode, kind?: ScopeReadTargetKind): string {
+  if (mode === 'stat_entire') return '整段';
+  if (mode === 'stat_view') return '视口';
+  if (mode === 'stat_cursors') return kind === 'duration' ? 'X1–X2' : '光标区间';
+  if (mode === 'cursor_dt') return 'Δt';
+  return SCOPE_SOURCE_MODE_LABELS[mode].split(' ')[0];
+}
+
+export function isScopeYReadMode(mode: ScopeFieldSourceMode): boolean {
+  return mode === 'cursor_y1' || mode === 'cursor_y2' || mode === 'cursor_dy';
+}
+
+export function scopeChannelLabel(ch: WaveformChannel): string {
+  const unit = ch.unit?.trim();
+  return unit && !ch.name.toLowerCase().endsWith(`(${unit.toLowerCase()})`) &&
+    !ch.name.toLowerCase().endsWith(`[${unit.toLowerCase()}]`) ? `${ch.name} (${unit})` : ch.name;
+}
+
+export function scopeBindingLabel(binding: ScopeFieldBinding): string {
+  const { sourceMode, statMetric } = binding.query;
+  const range = scopeReadoutRangeLabel(sourceMode, binding.target.kind);
+  return sourceMode.startsWith('stat_')
+    ? `${binding.capturedChannelName} · ${SCOPE_STAT_SHORT[statMetric ?? 'average']} · ${range}`
+    : `${binding.capturedChannelName} · ${range}`;
+}
 
 export const SCOPE_SOURCE_MODE_LABELS: Record<ScopeFieldSourceMode, string> = {
   stat_entire: '整段统计',
@@ -105,6 +145,7 @@ export interface ScopeFieldQuery {
 }
 
 export interface ScopeFieldReadResult {
+  timeRange?: readonly [number, number];
   valid: boolean;
   value: number | null;
   rawValue: number | null;
@@ -123,6 +164,8 @@ export interface ScopeFieldReadResult {
 
 export interface ScopeFieldBinding {
   fieldId: string;
+  groupId?: string;
+  capturedTimeRange?: readonly [number, number];
   query: ScopeFieldQuery;
   target: ScopeFieldTargetSpec;
   capturedValue: number;
@@ -195,22 +238,26 @@ export function getYCursorReferenceChannel(tab: TabState | null | undefined): Wa
   return (id && tab.channels[id]) || tab.channels[tab.drawOrder[0]] || null;
 }
 
+export function selectableScopeChannels(channels: WaveformChannel[], kind: ScopeReadTargetKind): WaveformChannel[] {
+  if (kind !== 'voltage' && kind !== 'current') return channels;
+  return channels.filter(ch => convertScopeStatToTargetUnit(1, ch.unit, kind).valid);
+}
+
 export function guessScopeChannelForKind(
   channels: WaveformChannel[],
   kind: ScopeReadTargetKind
 ): string {
+  channels = selectableScopeChannels(channels, kind);
   if (channels.length === 0) return '';
   if (kind === 'voltage') {
     const byName = channels.find((c) => /v_?bus|vbus|v_?meas|v_?dc|vdc|v_?bat|v_?ds|vds|volt/i.test(c.name));
     if (byName) return byName.id;
-    const byUnit = channels.find((c) => /^(v|mv|kv|µv|uv)$/i.test((c.unit || '').trim()));
-    return byUnit?.id || '';
+    return channels[0].id;
   }
   if (kind === 'current') {
     const byName = channels.find((c) => /i_?bus|ibus|i_?dc|idc|i_?bat|i_?in|i_?ds|ids|i_?ph|i_?q|curr/i.test(c.name));
     if (byName) return byName.id;
-    const byUnit = channels.find((c) => /^(a|ma|ka|µa|ua)$/i.test((c.unit || '').trim()));
-    return byUnit?.id || '';
+    return channels[0].id;
   }
   if (kind === 'speed') {
     const byName = channels.find((c) => /rpm|speed|omega|vel|转速|freq/i.test(c.name));
@@ -274,7 +321,7 @@ export function computeScopeChannelQuickStats(
 
   if (gate === 'cursors') {
     if (!hasActiveXCursorWindow(tab)) {
-      return empty('游标区间未启用或 X1 与 X2 重合，请先在示波器开启 X / X+Y / 追踪游标。', ch);
+      return empty('请先在画布上设定光标区间。', ch);
     }
   }
 
@@ -295,7 +342,7 @@ export function computeScopeChannelQuickStats(
   if (!res.valid || res.sampleCount < 2) {
     let reason = res.statusMessage || '当前区间无有效数据。';
     if (res.status === 'NO_OVERLAP') {
-      reason = gate === 'cursors' ? '游标区间 X1–X2 与该通道时间轴无重叠。' : '当前视窗与该通道时间轴无重叠。';
+      reason = gate === 'cursors' ? '光标区间与通道无重叠。' : '当前视窗与该通道时间轴无重叠。';
     } else if (res.status === 'INSUFFICIENT_DATA') {
       reason = '选定时间区间内有效采样点不足（< 2 点）。';
     }
@@ -613,7 +660,7 @@ export function formatQuickMeasHoverTooltip(params: {
   convertedText?: string;
   actionHint?: string;
 }): string {
-  const metricLabel = SCOPE_STAT_LABELS[params.metric];
+  const metricLabel = SCOPE_STAT_SHORT[params.metric];
   const valStr = formatQuickStatValue(params.rawValue, params.unit);
   const convSuffix = params.convertedText ? ` (${params.convertedText})` : '';
   const hint = params.actionHint ? `；${params.actionHint}` : '';
@@ -672,6 +719,39 @@ export function readScopeFieldValue(
   tab: TabState | null | undefined,
   query: ScopeFieldQuery,
   target: ScopeFieldTargetSpec
+): ScopeFieldReadResult {
+  return readScopeFieldValueWithStats(tab, query, target);
+}
+
+export function shareScopeReadRange(ranges: readonly (readonly [number, number] | undefined)[]): boolean {
+  const first = ranges[0];
+  if (ranges.length < 2) return true;
+  if (!first) return false;
+  return ranges.every(range => range && range.every((time, index) => {
+    const t0 = first[index];
+    return Math.abs(time - t0) <= Number.EPSILON * 8 * Math.max(Math.abs(time), Math.abs(t0), Number.MIN_VALUE);
+  }));
+}
+
+export function readScopeFieldChoices(
+  tab: TabState | null,
+  query: ScopeFieldQuery,
+  target: ScopeFieldTargetSpec
+): { query: ScopeFieldQuery; result: ScopeFieldReadResult }[] {
+  const isStat = query.sourceMode.startsWith('stat_');
+  const gate = query.sourceMode === 'stat_cursors' ? 'cursors' : query.sourceMode === 'stat_view' ? 'view' : 'entire';
+  const stats = isStat && tab && query.channelId ? computeScopeChannelQuickStats(tab, query.channelId, gate) : undefined;
+  const queries = isStat
+    ? [...SCOPE_QUICK_METRICS, 'rms', 'vpp'].map(statMetric => ({ ...query, statMetric: statMetric as ScopeStatMetric }))
+    : [query];
+  return queries.map(query => ({ query, result: readScopeFieldValueWithStats(tab, query, target, stats) }));
+}
+
+function readScopeFieldValueWithStats(
+  tab: TabState | null | undefined,
+  query: ScopeFieldQuery,
+  target: ScopeFieldTargetSpec,
+  preparedStats?: ScopeChannelQuickStats
 ): ScopeFieldReadResult {
   const targetUnit = target.targetUnit || getDefaultTargetUnit(target.kind);
   const fail = (error: string, ch?: WaveformChannel | null): ScopeFieldReadResult => ({
@@ -734,10 +814,10 @@ export function readScopeFieldValue(
   if (mode === 'cursor_y1' || mode === 'cursor_y2' || mode === 'cursor_dy') {
     const cursorMode = resolveCursorMode(tab);
     if (cursorMode !== 'y' && cursorMode !== 'xy') {
-      return fail('示波器尚未启用 Y 或 X+Y 游标，请先开启 Y 光标。');
+      return fail('请先开启 Y 光标。');
     }
-    const refCh =
-      (query.channelId && tab.channels[query.channelId]) || getYCursorReferenceChannel(tab);
+    const refCh = getYCursorReferenceChannel(tab);
+    if (query.channelId && query.channelId !== refCh?.id) return fail('Y 光标当前绑定到其他通道。', refCh);
     const srcUnit = refCh?.unit ?? '';
     const y1 = tab.cursors.y1;
     const y2 = tab.cursors.y2;
@@ -873,7 +953,7 @@ export function readScopeFieldValue(
   const gate: MeasurementGate =
     mode === 'stat_cursors' ? 'cursors' : mode === 'stat_view' ? 'view' : 'entire';
   const metric: ScopeStatMetric = query.statMetric || 'average';
-  const stats = computeScopeChannelQuickStats(tab, ch.id, gate);
+  const stats = preparedStats ?? computeScopeChannelQuickStats(tab, ch.id, gate);
   if (!stats.valid) {
     return fail(stats.error || '当前区间无有效统计数据。', ch);
   }
@@ -888,7 +968,7 @@ export function readScopeFieldValue(
   }
   const val = roundForTarget(conv.value, target);
   const rangeStr = formatTimeRangeSummary(stats.timeStart, stats.timeEnd);
-  const gateShort = gate === 'cursors' ? 'X1–X2' : gate === 'view' ? '视口' : '整段';
+  const gateShort = scopeReadoutRangeLabel(mode, target.kind);
   return {
     valid: true,
     value: val,
@@ -896,11 +976,12 @@ export function readScopeFieldValue(
     sourceUnit: stats.unit,
     targetUnit: conv.targetUnit,
     rawText: formatQuickStatValue(rawVal, stats.unit),
-    summary: `${ch.name} · ${SCOPE_STAT_LABELS[metric]} · ${gateShort} (${rangeStr})`,
+    summary: `${ch.name} · ${SCOPE_STAT_SHORT[metric]} · ${gateShort} (${rangeStr})`,
     signature: `${tab.id}|${mode}|${metric}|${ch.id}|${ch.coupling}|${ch.inverted ? 1 : 0}|${formatSignatureNum(stats.timeStart)}|${formatSignatureNum(stats.timeEnd)}`,
     tabId: tab.id,
     channelId: ch.id,
     channelName: ch.name,
+    timeRange: [stats.timeStart, stats.timeEnd],
     couplingNote: buildCouplingNote(ch),
     note: conv.note,
   };
@@ -928,6 +1009,7 @@ export function createScopeFieldBinding(
     capturedSignature: readResult.signature,
     capturedTabId: readResult.tabId,
     capturedChannelName: readResult.channelName,
+    capturedTimeRange: readResult.timeRange,
   };
 }
 
@@ -944,7 +1026,9 @@ export function evaluateScopeBindingStatus(
   const effectiveTarget: ScopeFieldTargetSpec = liveTargetOverride
     ? { ...binding.target, ...liveTargetOverride }
     : binding.target;
-  const currentResult = readScopeFieldValue(tab, binding.query, effectiveTarget);
+  const sameTab = tab?.id === binding.capturedTabId;
+  const currentResult = readScopeFieldValue(sameTab ? tab : null, binding.query, effectiveTarget);
+  if (tab && !sameTab) currentResult.error = '已切换波形，返回原标签页或重新取值。';
   const unit = effectiveTarget.targetUnit || getDefaultTargetUnit(effectiveTarget.kind);
   const oldValStr = formatTargetDisplay(binding.capturedValue, unit, effectiveTarget.precision);
 

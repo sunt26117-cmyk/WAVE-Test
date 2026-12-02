@@ -11,7 +11,15 @@ import {
   formatQuickMeasHoverTooltip,
   pickScopeStatValue,
   readScopeFieldValue,
+  initialScopeReadMode,
+  readScopeFieldChoices,
+  scopeReadoutModes,
+  scopeReadoutRangeLabel,
+  shareScopeReadRange,
 } from './scopeReadoutHelper';
+import { selectFFTChannel, selectXYPair } from './scopeAnalysisViews';
+import { createMosfetSwitchingTemplate, createSoaCurveImportTemplate, parseMosfetSwitchingImport, parseSoaCurveImport } from './thermalInputTemplates';
+import { computeXYView, getXYViewInput } from './xyViewData';
 import { hitTestAnnotation, getTextAnnotationLayout } from './annotationHitTest';
 import { dataToScreen, type PlotArea } from '../engine/canvasRenderer';
 import { previewCsv, parseFullCsv } from '../parsers/csvParser';
@@ -153,7 +161,7 @@ test('scopeReadoutHelper preserves negative sign for regen current and supports 
   // Cursors disabled -> must fail with clear diagnostic
   const disabledRes = computeScopeChannelQuickStats(tab, 'ch_regen', 'cursors');
   assert.equal(disabledRes.valid, false);
-  assert.ok(disabledRes.error && disabledRes.error.includes('游标'));
+  assert.ok(disabledRes.error && disabledRes.error.includes('光标'));
 
   // Enable X cursors on [0.3, 0.5] -> average = -3.5, absAverage = +3.5
   tab.cursors.enabled = true;
@@ -474,7 +482,7 @@ test('Item 7: scopeReadoutHelper reports clear cursor/overlap diagnostics and pr
 
   const missingCursor = computeScopeChannelQuickStats(tab, 'ch1', 'cursors');
   assert.equal(missingCursor.valid, false);
-  assert.ok(missingCursor.error && missingCursor.error.includes('游标'));
+  assert.ok(missingCursor.error && missingCursor.error.includes('光标'));
 
   tab.cursors = {
     enabled: true,
@@ -706,7 +714,7 @@ test('Quick-measure picker formats metric name, exact value, unit conversion, an
     convertedText: `${convMin.value?.toFixed(4)} V`,
     actionHint: '点击重选快速测量值',
   });
-  assert.ok(tipMin.includes('已选：最小值 (Min) ='));
+  assert.ok(tipMin.includes('已选：最小 ='));
   assert.ok(tipMin.includes('12.0000 V'));
   assert.ok(tipMin.includes('V_bus_mV'));
   assert.ok(tipMin.includes('整段记录'));
@@ -719,7 +727,7 @@ test('Quick-measure picker formats metric name, exact value, unit conversion, an
     channelName: 'V_bus',
     gateLabel: '游标区间 X1–X2',
   });
-  assert.ok(tipMax.includes('已选：最大值 (Max) ='));
+  assert.ok(tipMax.includes('已选：最大 ='));
   assert.ok(tipMax.includes('24'));
   assert.ok(tipMax.includes('游标区间 X1–X2'));
 
@@ -731,10 +739,128 @@ test('Quick-measure picker formats metric name, exact value, unit conversion, an
     gateLabel: '整段记录',
     actionHint: '点击重选或恢复逐点积分',
   });
-  assert.ok(tipAbs.includes('平均绝对值 (|Mean|)'));
+  assert.ok(tipAbs.includes('均值 |x|'));
   assert.ok(tipAbs.includes('4.5'));
   assert.ok(tipAbs.includes('恢复逐点积分'));
 });
 
 
 
+
+test('readout cards use the selected gate and preserve signed statistics in a frozen snapshot', () => {
+  const ch = makeMockChannel('I', 'Ibus', 'mA', [0, 1, 2, 3], [0, -1000, -2000, -3000]);
+  const tab = makeMockTab([ch]);
+  Object.assign(tab.cursors, { enabled: true, mode: 'x', x1: 1, x2: 2 });
+  assert.equal(initialScopeReadMode(tab, 'current'), 'stat_cursors');
+  assert.equal(initialScopeReadMode(tab, 'current', 'entire'), 'stat_entire');
+  const target = { kind: 'current' as const };
+  const cards = readScopeFieldChoices(tab, { sourceMode: 'stat_cursors', channelId: ch.id }, target);
+  assert.deepEqual(cards.slice(0, 4).map(card => card.result.value), [-1.5, -1, -2, 1.5]);
+  assert.equal(shareScopeReadRange(cards.map(card => card.result.timeRange)), true);
+  assert.equal(shareScopeReadRange([cards[0].result.timeRange, [0, 2]]), false);
+  const snapshot = createScopeFieldBinding('ib', cards[0].query, target, cards[0].result);
+  assert.ok(snapshot);
+  assert.deepEqual(snapshot.capturedTimeRange, [1, 2]);
+  assert.equal(evaluateScopeBindingStatus(snapshot, { ...tab, id: 'another-file' }).state, 'invalid');
+});
+
+test('Y cursor readout keeps the reference channel unit when a different channel is supplied', () => {
+  const voltage = makeMockChannel('V', 'Vbus', 'V', [0, 1], [0, 12]);
+  const current = makeMockChannel('I', 'Ibus', 'A', [0, 1], [0, 1]);
+  const tab = makeMockTab([voltage, current]);
+  Object.assign(tab.cursors, { enabled: true, mode: 'y', y1: 12 });
+  assert.equal(readScopeFieldValue(tab, { sourceMode: 'cursor_y1', channelId: current.id }, { kind: 'current' }).valid, false);
+  assert.equal(readScopeFieldValue(tab, { sourceMode: 'cursor_y1', channelId: voltage.id }, { kind: 'voltage' }).value, 12);
+});
+
+test('scope picker offers time cursor entries only for duration inputs', () => {
+  const voltage = scopeReadoutModes('voltage');
+  assert.deepEqual(voltage, ['stat_entire', 'stat_view', 'stat_cursors', 'cursor_y1', 'cursor_y2', 'cursor_dy']);
+  assert.equal(scopeReadoutRangeLabel('stat_cursors', 'voltage'), '光标区间');
+  assert.deepEqual(scopeReadoutModes('duration'), ['stat_entire', 'stat_view', 'stat_cursors', 'cursor_dt']);
+  assert.equal(scopeReadoutRangeLabel('stat_cursors', 'duration'), 'X1–X2');
+});
+
+test('four FFT channels and both XY pairs keep their own settings after saving a session', () => {
+  const tab = makeMockTab(Array.from({ length: 4 }, (_, i) =>
+    makeMockChannel('ch' + i, 'Channel ' + i, 'V', [0, 1, 2, 3], [0, 1, 0, -1])));
+  tab.selectedFftChannelId = 'ch0';
+  tab.fftOptions.window = 'hamming';
+  tab.view.fMin = 0.1;
+  tab.view.fMax = 0.4;
+  tab.fftSpan = 'custom';
+  selectFFTChannel(tab, 'ch2');
+  assert.equal(tab.fftOptions.window, 'hann');
+  assert.equal(tab.view.fMin, undefined);
+  tab.fftOptions.window = 'rectangular';
+  tab.fftOptions.range = 'entire';
+  tab.xyConfig = { xChannelId: 'ch1', yChannelId: 'ch0', range: 'entire' };
+  selectXYPair(tab, 1);
+  assert.deepEqual(tab.xyConfig, { xChannelId: 'ch2', yChannelId: 'ch3', range: 'view' });
+  tab.xyConfig.range = 'cursors';
+
+  const [saved] = deserializeSession(serializeSession([tab], 0)).tabs;
+  assert.equal(saved.selectedFftChannelId, 'ch2');
+  assert.equal(saved.fftOptions.window, 'rectangular');
+  selectFFTChannel(saved, 'ch0');
+  assert.equal(saved.fftOptions.window, 'hamming');
+  assert.equal(saved.view.fMin, 0.1);
+  assert.equal(saved.view.fMax, 0.4);
+  assert.equal(saved.fftSpan, 'custom');
+  selectFFTChannel(saved, 'ch2');
+  assert.equal(saved.fftOptions.range, 'entire');
+
+  assert.equal(saved.xyPair, 1);
+  assert.equal(saved.xyConfig?.range, 'cursors');
+  selectXYPair(saved, 0);
+  assert.deepEqual(saved.xyConfig, { xChannelId: 'ch1', yChannelId: 'ch0', range: 'entire' });
+  selectXYPair(saved, 1);
+  assert.equal(saved.xyConfig?.range, 'cursors');
+});
+
+test('SOA JSON validates coverage and duplicates for all pulse durations before applying a device', () => {
+  const template = createSoaCurveImportTemplate();
+  const curves = Object.fromEntries(Object.keys(template.curves).map(key => [
+    key, [{ vdsV: 60, idA: 12 }, { vdsV: 1, idA: 80 }],
+  ]));
+  const doc = { ...template, name: 'Test device', vdsMaxRatedV: 60, curves };
+  assert.deepEqual(parseSoaCurveImport(JSON.stringify(doc)).curves['1ms'], [
+    { vds: 1, id: 80 }, { vds: 60, id: 12 },
+  ]);
+  doc.curves['10us'] = [{ vdsV: 1, idA: 30 }, { vdsV: 1, idA: 5 }];
+  assert.throws(() => parseSoaCurveImport(JSON.stringify(doc)), /10us.*重复/);
+  doc.curves['10us'][1].vdsV = 55;
+  assert.throws(() => parseSoaCurveImport(JSON.stringify(doc)), /10us.*低于声明/);
+});
+
+test('switching parameter JSON preserves physical units, clears optional values and rejects invalid fields', () => {
+  const template = createMosfetSwitchingTemplate();
+  const doc = { ...template, parameters: { fswKhz: 24, tDeadNs: 0, vgsOnV: 10, qrrNc: null, eswIncludesQrr: true } };
+  assert.deepEqual(parseMosfetSwitchingImport(JSON.stringify(doc)), [
+    { id: 'focFswKhzInput', value: 24 },
+    { id: 'focTdeadNsInput', value: 0 },
+    { id: 'focRdsOperatingVgsInput', value: 10 },
+    { id: 'focQrrInput', value: null },
+    { id: 'focEonIncludesQrrChk', value: true },
+  ]);
+  doc.parameters.vgsOnV = 31;
+  assert.throws(() => parseMosfetSwitchingImport(JSON.stringify(doc)), /vgsOnV/);
+});
+
+test('XY view trims drawing points while keeping the full measurement sample count', () => {
+  const times = Array.from({ length: 12001 }, (_, i) => i / 10000);
+  const x = makeMockChannel('x', 'x', 'A', times, times.map(t => Math.sin(t * 20)));
+  const y = makeMockChannel('y', 'y', 'A', times, times.map(t => Math.cos(t * 20)));
+  const tab = makeMockTab([x, y]);
+  tab.xyConfig = { xChannelId: 'x', yChannelId: 'y', range: 'entire' };
+  const input = getXYViewInput(tab);
+  assert.equal(typeof input, 'object');
+  if (typeof input === 'string') assert.fail(input);
+  const result = computeXYView(input);
+  assert.equal(result.metrics.sampleCount, times.length);
+  assert.equal(result.time[0], times[0]);
+  assert.equal(result.time.at(-1), times.at(-1));
+  assert.ok(result.time.length <= 8001);
+  tab.xyConfig.range = 'cursors';
+  assert.match(String(getXYViewInput(tab)), /光标区间/);
+});

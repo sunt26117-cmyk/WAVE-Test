@@ -18,6 +18,7 @@ import {
   CustomMeasurementDefinition,
 } from '../types/models';
 import { evaluateMathExpression } from '../modules/mathParser';
+import { normalizeXYPair } from '../modules/scopeAnalysisViews';
 import { ensureChannelScaleOffset, syncChannelBoundsFromScaleOffset } from '../modules/oscilloscopeScale';
 
 export interface SerializedChannel {
@@ -68,6 +69,8 @@ export interface SerializedSession {
     decimationMode?: DecimationMode;
     scopeAxisMode?: ScopeAxisMode;
     fftOptions: any;
+    fftSpan?: TabState['fftSpan'];
+    fftChannelViews?: TabState['fftChannelViews'];
     motorConfig: any;
     triggerConfig: any;
     measurementGate?: 'view' | 'cursors' | 'entire';
@@ -78,6 +81,8 @@ export interface SerializedSession {
     selectedMeasurementChannelId?: string;
     selectedFftChannelId?: string;
     xyConfig?: XYConfig;
+    xyPair?: TabState['xyPair'];
+    xyOtherPair?: XYConfig;
   }[];
   activeTabIndex: number;
 }
@@ -145,6 +150,8 @@ export function serializeSession(tabs: TabState[], activeTabIndex: number): stri
       decimationMode: tab.decimationMode || 'minmax',
       scopeAxisMode: tab.scopeAxisMode ?? 'auto',
       fftOptions: tab.fftOptions,
+      fftSpan: tab.fftSpan,
+      fftChannelViews: tab.fftChannelViews,
       motorConfig: tab.motorConfig,
       triggerConfig: tab.triggerConfig,
       measurementGate: tab.measurementGate,
@@ -155,6 +162,8 @@ export function serializeSession(tabs: TabState[], activeTabIndex: number): stri
       selectedMeasurementChannelId: tab.selectedMeasurementChannelId,
       selectedFftChannelId: tab.selectedFftChannelId,
       xyConfig: tab.xyConfig,
+      xyPair: tab.xyPair,
+      xyOtherPair: tab.xyOtherPair,
     };
   });
 
@@ -415,6 +424,9 @@ export function deserializeSession(jsonStr: string): { tabs: TabState[]; activeT
         zeroPadding: 1,
         removeDC: true,
       },
+      fftSpan: tab.fftSpan,
+      fftChannelViews: tab.fftChannelViews && Object.fromEntries(Object.entries(tab.fftChannelViews).filter(([id, state]) =>
+        drawOrder.includes(id) && state && state.options)),
       motorConfig: tab.motorConfig || { rpm: null, polePairs: null, enabled: false },
       triggerConfig: tab.triggerConfig
         ? {
@@ -436,17 +448,11 @@ export function deserializeSession(jsonStr: string): { tabs: TabState[]; activeT
       selectedMeasurementChannelId: pickValidCh(tab.selectedMeasurementChannelId),
       selectedFftChannelId: pickValidCh(tab.selectedFftChannelId),
       activeTool: 'pan',
-      xyConfig: tab.xyConfig
-        ? {
-            xChannelId: pickValidCh(tab.xyConfig.xChannelId),
-            yChannelId: pickValidCh(tab.xyConfig.yChannelId, drawOrder[1] || drawOrder[0]),
-            range: tab.xyConfig.range || 'view',
-          }
-        : {
-            xChannelId: drawOrder[0] || '',
-            yChannelId: drawOrder[1] || drawOrder[0] || '',
-            range: 'view',
-          },
+      xyConfig: normalizeXYPair({ channels, drawOrder }, tab.xyPair === 1 ? 1 : 0, tab.xyConfig),
+      xyPair: tab.xyPair === 1 ? 1 : 0,
+      xyOtherPair: tab.xyOtherPair
+        ? normalizeXYPair({ channels, drawOrder }, tab.xyPair === 1 ? 0 : 1, tab.xyOtherPair)
+        : undefined,
     };
   });
 

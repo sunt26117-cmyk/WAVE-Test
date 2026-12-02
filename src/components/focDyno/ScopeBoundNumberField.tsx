@@ -1,34 +1,27 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, AlertTriangle, Check, RefreshCw, X } from 'lucide-react';
+import { Activity, AlertTriangle, RefreshCw, X } from 'lucide-react';
 import type { TabState, WaveformChannel } from '../../types/models';
 import {
-  SCOPE_SOURCE_MODE_LABELS,
-  SCOPE_STAT_LABELS,
+  SCOPE_STAT_SHORT,
   ScopeFieldBinding,
-  ScopeFieldQuery,
+  ScopeFieldQuery, ScopeFieldReadResult,
   ScopeFieldSourceMode,
   ScopeFieldTargetSpec,
-  ScopeQuickToolAction,
   ScopeReadTargetKind,
   ScopeSpeedUnitOverride,
-  ScopeStatMetric,
   createScopeFieldBinding,
   evaluateScopeBindingStatus,
   getDefaultTargetUnit,
   guessScopeChannelForKind,
-  hasActiveXCursorPoint,
-  hasActiveXCursorWindow,
-  hasActiveYCursor,
-  readScopeFieldValue,
+  formatTimeRangeSummary, getYCursorReferenceChannel, initialScopeReadMode, isScopeYReadMode, readScopeFieldChoices, scopeBindingLabel, scopeChannelLabel, scopeReadoutRangeLabel, scopeReadoutModes, selectableScopeChannels, shareScopeReadRange,
 } from '../../modules/scopeReadoutHelper';
 import { SmoothNumberInput } from './SmoothNumberInput';
-
-type ModeGroup = 'measure' | 'cursor_x' | 'cursor_y';
 
 interface RegisteredFieldHandler {
   label: string;
   applyValue: (rawValue: number) => void;
+  acceptsValue?: (rawValue: number) => boolean;
 }
 
 export interface ScopeBindingsSummary {
@@ -37,6 +30,14 @@ export interface ScopeBindingsSummary {
   invalidCount: number;
 }
 
+interface ScopeSyncOptions {
+  silent?: boolean;
+  groupId?: string;
+  cursorTab?: TabState;
+}
+
+type AppliedCursorRange = { tabId: string } | null;
+
 interface ScopeFieldBindingsContextValue {
   activeScopeTab: TabState | null;
   polePairs: number;
@@ -44,18 +45,20 @@ interface ScopeFieldBindingsContextValue {
   liveSync: boolean;
   setLiveSync: (enabled: boolean) => void;
   statusSummary: ScopeBindingsSummary;
-  syncAll: (opts?: { silent?: boolean }) => { updated: number; invalid: number };
+  syncAll: (opts?: ScopeSyncOptions) => { updated: number; invalid: number };
   setBinding: (fieldId: string, binding: ScopeFieldBinding) => void;
   clearBinding: (fieldId: string) => void;
   clearBindings: (fieldIds: string[]) => void;
   registerFieldHandler: (fieldId: string, handler: RegisteredFieldHandler) => void;
   unregisterFieldHandler: (fieldId: string) => void;
-  onOpenScopeTool?: (action: ScopeQuickToolAction, channelId?: string) => void;
+  pickScopeRange?: () => void;
+  appliedCursorRange: AppliedCursorRange;
   onNotify?: (msg: string) => void;
 }
 
 const ScopeFieldBindingsContext = createContext<ScopeFieldBindingsContextValue>({
   activeScopeTab: null,
+  appliedCursorRange: null,
   polePairs: 4,
   bindings: {},
   liveSync: false,
@@ -72,7 +75,7 @@ const ScopeFieldBindingsContext = createContext<ScopeFieldBindingsContextValue>(
 export interface ScopeFieldBindingsProviderProps {
   activeScopeTab: TabState | null;
   polePairs: number;
-  onOpenScopeTool?: (action: ScopeQuickToolAction, channelId?: string) => void;
+  onPickScopeRange?: (onApply: (tab: TabState) => void) => void;
   onNotify?: (msg: string) => void;
   children: React.ReactNode;
 }
@@ -80,11 +83,12 @@ export interface ScopeFieldBindingsProviderProps {
 export const ScopeFieldBindingsProvider: React.FC<ScopeFieldBindingsProviderProps> = ({
   activeScopeTab,
   polePairs,
-  onOpenScopeTool,
+  onPickScopeRange,
   onNotify,
   children,
 }) => {
   const [bindings, setBindings] = useState<Record<string, ScopeFieldBinding>>({});
+  const [appliedCursorRange, setAppliedCursorRange] = useState<AppliedCursorRange>(null);
   const [liveSync, setLiveSyncState] = useState<boolean>(false);
   const [mountedVersion, setMountedVersion] = useState<number>(0);
 
@@ -149,31 +153,47 @@ export const ScopeFieldBindingsProvider: React.FC<ScopeFieldBindingsProviderProp
   }, [bindings, activeScopeTab, polePairs, mountedVersion]);
 
   const syncAll = useCallback(
-    (opts?: { silent?: boolean }): { updated: number; invalid: number } => {
+    (opts?: ScopeSyncOptions): { updated: number; invalid: number } => {
       const currentBindings = bindingsRef.current;
       let updatedCount = 0;
       let invalidCount = 0;
       let anyBindingChanged = false;
       const nextBindings: Record<string, ScopeFieldBinding> = { ...currentBindings };
 
-      for (const [fieldId, binding] of Object.entries(currentBindings)) {
-        const handler = handlersRef.current.get(fieldId);
+      const groups = new Map<string, { binding: ScopeFieldBinding; handler: RegisteredFieldHandler }[]>();
+      for (const binding of Object.values(currentBindings)) {
+        if (opts?.groupId && binding.groupId !== opts.groupId) continue;
+        if (opts?.cursorTab && (binding.capturedTabId !== opts.cursorTab.id ||
+          !['stat_cursors', 'cursor_x1', 'cursor_x2', 'cursor_dt', 'cursor_dv'].includes(binding.query.sourceMode))) continue;
+        const handler = handlersRef.current.get(binding.fieldId);
         if (!handler) continue;
-        const evalStatus = evaluateScopeBindingStatus(binding, activeScopeTab, { polePairs });
-        if (evalStatus.state === 'invalid' || !evalStatus.currentResult.valid || evalStatus.currentResult.value === null) {
-          invalidCount++;
+        const key = binding.groupId || binding.fieldId;
+        const members = groups.get(key) || [];
+        members.push({ binding, handler });
+        groups.set(key, members);
+      }
+
+      for (const members of groups.values()) {
+        const evaluated = members.map(member => ({
+          ...member,
+          evaluation: evaluateScopeBindingStatus(member.binding, opts?.cursorTab ?? activeScopeTab, { polePairs }),
+        }));
+        if (evaluated.some(({ handler, evaluation }) => {
+          const { valid, value } = evaluation.currentResult;
+          return !valid || value === null || handler.acceptsValue?.(value) === false;
+        }) || !shareScopeReadRange(evaluated.map(({ evaluation }) => evaluation.currentResult.timeRange))) {
+          invalidCount += members.length;
           continue;
         }
-        if (evalStatus.state === 'stale' || !opts?.silent) {
-          if (evalStatus.state === 'stale') {
-            handler.applyValue(evalStatus.currentResult.value);
-            const nextBinding = createScopeFieldBinding(fieldId, binding.query, binding.target, evalStatus.currentResult);
-            if (nextBinding) {
-              nextBindings[fieldId] = nextBinding;
-              anyBindingChanged = true;
-            }
-            updatedCount++;
-          }
+        if (!evaluated.some(({ evaluation }) => evaluation.state === 'stale')) continue;
+
+        for (const { binding, handler, evaluation } of evaluated) {
+          const next = createScopeFieldBinding(binding.fieldId, binding.query, binding.target, evaluation.currentResult);
+          if (!next) continue;
+          handler.applyValue(next.capturedValue);
+          nextBindings[binding.fieldId] = { ...next, groupId: binding.groupId };
+          anyBindingChanged = true;
+          updatedCount++;
         }
       }
 
@@ -216,6 +236,15 @@ export const ScopeFieldBindingsProvider: React.FC<ScopeFieldBindingsProviderProp
     syncAll({ silent: true });
   }, [liveSync, activeScopeTab, polePairs, mountedVersion, syncAll]);
 
+  const pickScopeRange = useCallback(() => {
+    onPickScopeRange?.(tab => {
+      const { updated, invalid } = syncAll({ cursorTab: tab, silent: true });
+      setAppliedCursorRange({ tabId: tab.id });
+      if (updated > 0) onNotify?.('已应用光标区间 · 更新 ' + updated + ' 项');
+      if (invalid > 0) onNotify?.('有 ' + invalid + ' 项无法读取，保留原值');
+    });
+  }, [onPickScopeRange, onNotify, syncAll]);
+
   const ctxValue = useMemo<ScopeFieldBindingsContextValue>(
     () => ({
       activeScopeTab,
@@ -230,7 +259,8 @@ export const ScopeFieldBindingsProvider: React.FC<ScopeFieldBindingsProviderProp
       clearBindings,
       registerFieldHandler,
       unregisterFieldHandler,
-      onOpenScopeTool,
+      pickScopeRange,
+      appliedCursorRange,
       onNotify,
     }),
     [
@@ -246,7 +276,8 @@ export const ScopeFieldBindingsProvider: React.FC<ScopeFieldBindingsProviderProp
       clearBindings,
       registerFieldHandler,
       unregisterFieldHandler,
-      onOpenScopeTool,
+      pickScopeRange,
+      appliedCursorRange,
       onNotify,
     ]
   );
@@ -259,7 +290,7 @@ export function useScopeFieldBindings(): ScopeFieldBindingsContextValue {
 }
 
 export const ScopeBindingsToolbar: React.FC = () => {
-  const { liveSync, setLiveSync, statusSummary, syncAll } = useScopeFieldBindings();
+  const { activeScopeTab, liveSync, setLiveSync, statusSummary, syncAll, pickScopeRange } = useScopeFieldBindings();
   const { boundCount, staleCount, invalidCount } = statusSummary;
   const hasStale = staleCount > 0;
 
@@ -274,6 +305,10 @@ export const ScopeBindingsToolbar: React.FC = () => {
 
   return (
     <div className="wvp-scope-bulk-bar" data-scope-bulk-bar="foc">
+      <button type="button" disabled={!activeScopeTab?.drawOrder.length} onClick={pickScopeRange}
+        className="wvp-scope-sync-all-btn" data-foc-pick-range title="在波形画布拖动光标">
+        画布取光标
+      </button>
       <button
         type="button"
         disabled={boundCount === 0}
@@ -312,17 +347,6 @@ export const ScopeBindingsToolbar: React.FC = () => {
     </div>
   );
 };
-
-function getGroupForMode(mode: ScopeFieldSourceMode): ModeGroup {
-  if (mode === 'stat_entire' || mode === 'stat_view' || mode === 'stat_cursors') return 'measure';
-  if (mode === 'cursor_y1' || mode === 'cursor_y2' || mode === 'cursor_dy') return 'cursor_y';
-  return 'cursor_x';
-}
-
-const STAT_METRIC_OPTIONS: ScopeStatMetric[] = ['average', 'absAverage', 'rms', 'max', 'min', 'vpp'];
-const MEASURE_GATE_MODES: ScopeFieldSourceMode[] = ['stat_entire', 'stat_view', 'stat_cursors'];
-const X_CURSOR_MODES: ScopeFieldSourceMode[] = ['cursor_x1', 'cursor_x2', 'cursor_dv', 'cursor_dt'];
-const Y_CURSOR_MODES: ScopeFieldSourceMode[] = ['cursor_y1', 'cursor_y2', 'cursor_dy'];
 
 export interface ScopeBoundNumberFieldProps {
   fieldId: string;
@@ -367,8 +391,7 @@ export const ScopeBoundNumberField: React.FC<ScopeBoundNumberFieldProps> = ({
     clearBinding,
     registerFieldHandler,
     unregisterFieldHandler,
-    onOpenScopeTool,
-    onNotify,
+    syncAll,
   } = useScopeFieldBindings();
 
   const binding = bindings[fieldId];
@@ -402,43 +425,29 @@ export const ScopeBoundNumberField: React.FC<ScopeBoundNumberFieldProps> = ({
 
   const [sourceMode, setSourceMode] = useState<ScopeFieldSourceMode>('stat_entire');
   const [channelId, setChannelId] = useState<string>('');
-  const [statMetric, setStatMetric] = useState<ScopeStatMetric>('average');
   const [speedUnitOverride, setSpeedUnitOverride] = useState<ScopeSpeedUnitOverride>('auto');
 
-  const clampValue = useCallback(
-    (raw: number): number => {
-      let v = raw;
-      if (min !== undefined && v < min) v = min;
-      if (max !== undefined && v > max) v = max;
-      return v;
-    },
-    [min, max]
-  );
-
-  // Keep latest apply handler registered for window-level Sync All & Live Sync
+  const acceptsValue = (value: number) => (min === undefined || value >= min) && (max === undefined || value <= max);
   const latestOnChangeRef = useRef(onChange);
   latestOnChangeRef.current = onChange;
-  const latestClampRef = useRef(clampValue);
-  latestClampRef.current = clampValue;
+  const acceptsValueRef = useRef(acceptsValue);
+  acceptsValueRef.current = acceptsValue;
 
   useEffect(() => {
     registerFieldHandler(fieldId, {
       label,
-      applyValue: (rawVal: number) => {
-        latestOnChangeRef.current(latestClampRef.current(rawVal));
-      },
+      acceptsValue: value => acceptsValueRef.current(value),
+      applyValue: value => latestOnChangeRef.current(value),
     });
-    return () => {
-      unregisterFieldHandler(fieldId);
-    };
+    return () => unregisterFieldHandler(fieldId);
   }, [fieldId, label, registerFieldHandler, unregisterFieldHandler]);
 
   const computePopoverPos = useCallback(() => {
     const btn = triggerRef.current;
     if (!btn) return;
     const rect = btn.getBoundingClientRect();
-    const popW = 348;
-    const popH = 330;
+    const popW = popoverRef.current?.offsetWidth || Math.min(348, window.innerWidth - 16);
+    const popH = popoverRef.current?.offsetHeight || 255;
     let left = rect.right - popW;
     if (left < 8) left = Math.max(8, rect.left);
     if (left + popW > window.innerWidth - 8) left = Math.max(8, window.innerWidth - popW - 8);
@@ -453,28 +462,12 @@ export const ScopeBoundNumberField: React.FC<ScopeBoundNumberFieldProps> = ({
 
   const openPicker = useCallback(() => {
     if (disabled) return;
-    if (binding) {
-      setSourceMode(binding.query.sourceMode);
-      setStatMetric(binding.query.statMetric || 'average');
-      setSpeedUnitOverride(binding.query.speedUnitOverride || 'auto');
-      const existingValid = binding.query.channelId && activeScopeTab?.channels[binding.query.channelId];
-      setChannelId(existingValid ? binding.query.channelId : guessScopeChannelForKind(channels, kind));
-    } else {
-      let initialMode: ScopeFieldSourceMode = 'stat_entire';
-      if (activeScopeTab) {
-        if (kind === 'duration' && hasActiveXCursorWindow(activeScopeTab)) {
-          initialMode = 'cursor_dt';
-        } else if (hasActiveXCursorPoint(activeScopeTab, 'x1')) {
-          initialMode = 'cursor_x1';
-        } else if (hasActiveYCursor(activeScopeTab)) {
-          initialMode = 'cursor_y1';
-        }
-      }
-      setSourceMode(initialMode);
-      setStatMetric('average');
-      setSpeedUnitOverride('auto');
-      setChannelId(guessScopeChannelForKind(channels, kind));
-    }
+    const previous = binding?.capturedTabId === activeScopeTab?.id ? binding : undefined;
+    setSourceMode(previous && scopeReadoutModes(kind).includes(previous.query.sourceMode)
+      ? previous.query.sourceMode : initialScopeReadMode(activeScopeTab, kind));
+    setSpeedUnitOverride(previous?.query.speedUnitOverride ?? 'auto');
+    setChannelId(previous?.query.channelId && activeScopeTab?.channels[previous.query.channelId]
+      ? previous.query.channelId : guessScopeChannelForKind(channels, kind));
     computePopoverPos();
     setOpen(true);
   }, [disabled, binding, activeScopeTab, channels, kind, computePopoverPos]);
@@ -509,30 +502,40 @@ export const ScopeBoundNumberField: React.FC<ScopeBoundNumberFieldProps> = ({
     setChannelId(guessScopeChannelForKind(channels, kind));
   }, [open, sourceMode, channelId, activeScopeTab, channels, kind]);
 
+  const yReference = isScopeYReadMode(sourceMode) ? getYCursorReferenceChannel(activeScopeTab) : null;
+  const channelOptions = selectableScopeChannels(channels, kind);
+
   const currentQuery = useMemo<ScopeFieldQuery>(
     () => ({
       sourceMode,
-      channelId: sourceMode === 'cursor_dt' ? '' : channelId,
-      statMetric,
+      channelId: yReference?.id ?? (sourceMode === 'cursor_dt' ? '' : channelId),
       speedUnitOverride: kind === 'speed' ? speedUnitOverride : undefined,
     }),
-    [sourceMode, channelId, statMetric, kind, speedUnitOverride]
+    [sourceMode, channelId, kind, speedUnitOverride, yReference]
   );
 
-  const previewResult = useMemo(() => {
-    if (!open) return null;
-    return readScopeFieldValue(activeScopeTab, currentQuery, targetSpec);
-  }, [open, activeScopeTab, currentQuery, targetSpec]);
+  const choices = useMemo(() => open ? readScopeFieldChoices(activeScopeTab, currentQuery, targetSpec) : [],
+    [open, activeScopeTab, currentQuery, targetSpec]);
 
-  const handleApplyFromPicker = () => {
-    if (!previewResult || !previewResult.valid || previewResult.value === null) return;
-    const clamped = clampValue(previewResult.value);
-    const nextBinding = createScopeFieldBinding(fieldId, currentQuery, targetSpec, previewResult);
-    onChange(clamped);
-    if (nextBinding) {
-      setBinding(fieldId, nextBinding);
-    }
-    onNotify?.(`已从示波器读取 ${label} = ${clamped} ${previewResult.targetUnit}（${previewResult.summary}）`);
+  useLayoutEffect(() => {
+    const popover = popoverRef.current;
+    if (!open || !popover) return;
+    computePopoverPos();
+    const observer = new ResizeObserver(computePopoverPos);
+    observer.observe(popover);
+    return () => observer.disconnect();
+  }, [open, computePopoverPos]);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [activeScopeTab?.id]);
+
+  const handleApplyFromPicker = (query: ScopeFieldQuery, result: ScopeFieldReadResult) => {
+    if (!result.valid || result.value === null || !acceptsValue(result.value)) return;
+    const nextBinding = createScopeFieldBinding(fieldId, query, targetSpec, result);
+    if (!nextBinding) return;
+    onChange(result.value);
+    setBinding(fieldId, nextBinding);
     setOpen(false);
   };
 
@@ -540,17 +543,16 @@ export const ScopeBoundNumberField: React.FC<ScopeBoundNumberFieldProps> = ({
     e.preventDefault();
     e.stopPropagation();
     if (!binding || !evalStatus) return;
-    if (evalStatus.state === 'invalid' || !evalStatus.currentResult.valid || evalStatus.currentResult.value === null) {
+    const result = evalStatus.currentResult;
+    if (!result.valid || result.value === null || !acceptsValue(result.value)) {
       openPicker();
       return;
     }
-    const clamped = clampValue(evalStatus.currentResult.value);
-    const updated = createScopeFieldBinding(fieldId, binding.query, binding.target, evalStatus.currentResult);
-    onChange(clamped);
-    if (updated) {
-      setBinding(fieldId, updated);
+    if (binding.groupId) {
+      syncAll({ groupId: binding.groupId });
+      return;
     }
-    onNotify?.(`已将 ${label} 手动更新为当前光标/示波器值：${clamped} ${evalStatus.currentResult.targetUnit}`);
+    handleApplyFromPicker(binding.query, result);
   };
 
   const handleTriggerClick = (e: React.MouseEvent) => {
@@ -570,22 +572,21 @@ export const ScopeBoundNumberField: React.FC<ScopeBoundNumberFieldProps> = ({
     onChange(val);
   };
 
-  const handleQuickTool = (action: ScopeQuickToolAction) => {
-    setOpen(false);
-    onOpenScopeTool?.(action, channelId || undefined);
+  const modeOption = (mode: ScopeFieldSourceMode) => <option key={mode} value={mode}>{scopeReadoutRangeLabel(mode, kind)}</option>;
+  const card = ({ query, result }: typeof choices[number]) => {
+    const canPick = result.valid && result.value !== null && acceptsValue(result.value);
+    return (
+      <button key={query.statMetric || query.sourceMode} type="button" className="wvp-quick-meas-option"
+        disabled={!canPick} onClick={() => handleApplyFromPicker(query, result)}
+        title={canPick ? [result.summary, result.couplingNote, result.note].filter(Boolean).join(' · ') : result.error || '超出参数范围'}>
+        <span className="block text-fg-muted">{query.statMetric ? SCOPE_STAT_SHORT[query.statMetric] : '填入'}</span>
+        <strong className="font-mono">{canPick ? [result.value, result.targetUnit].join(' ') : '—'}</strong>
+      </button>
+    );
   };
-
-  const activeGroup = getGroupForMode(sourceMode);
-  const switchGroup = (grp: ModeGroup) => {
-    if (grp === activeGroup) return;
-    if (grp === 'measure') {
-      setSourceMode(activeScopeTab && hasActiveXCursorWindow(activeScopeTab) ? 'stat_cursors' : 'stat_entire');
-    } else if (grp === 'cursor_x') {
-      setSourceMode(kind === 'duration' ? 'cursor_dt' : 'cursor_x1');
-    } else {
-      setSourceMode('cursor_y1');
-    }
-  };
+  const first = choices[0]?.result;
+  const rangeNote = first?.timeRange ? formatTimeRangeSummary(...first.timeRange) : first?.valid ? first.summary : first?.error;
+  const selectClass = 'wvp-scope-select dyno-input w-full min-w-0 rounded-xs border px-2 py-1 text-[11px]';
 
   const stateClass =
     evalStatus?.state === 'stale'
@@ -596,9 +597,7 @@ export const ScopeBoundNumberField: React.FC<ScopeBoundNumberFieldProps> = ({
       ? 'wvp-scope-input-synced'
       : '';
 
-  const triggerTitle = binding
-    ? `当前来源：${binding.capturedSourceSummary}（点击重新选择示波器通道/光标）`
-    : `从示波器读取「${label}」（支持 Measure 统计、X/Y 光标及 Math 通道）`;
+  const triggerTitle = binding ? scopeBindingLabel(binding) : '波形取值';
 
   return (
     <div
@@ -659,295 +658,56 @@ export const ScopeBoundNumberField: React.FC<ScopeBoundNumberFieldProps> = ({
         </button>
       )}
 
-      {open &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            ref={popoverRef}
-            role="dialog"
-            aria-label={`从示波器读取 ${label}`}
-            className="wvp-scope-picker-popover space-y-2.5"
-            style={{ top: `${pos.top}px`, left: `${pos.left}px` }}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="flex items-start justify-between gap-2 border-b pb-1.5" style={{ borderColor: 'var(--border-subtle)' }}>
-              <div className="min-w-0">
-                <div className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-                  从示波器读取：{label}
-                  <span className="ml-1 font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    ({resolvedUnit})
-                  </span>
-                </div>
-                <div className="font-mono text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
-                  {activeScopeTab
-                    ? `${activeScopeTab.fileName} · ${channels.length} 通道`
-                    : '示波器尚未加载波形文件'}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOpen(false)}
-                aria-label="关闭读取弹层"
-                className="wvp-scope-icon-btn"
-                style={{ minWidth: '20px', height: '20px', padding: 0 }}
-              >
-                <X className="h-3 w-3" />
-              </button>
+      {binding && <span className="wvp-scope-source" title={scopeBindingLabel(binding)}>{scopeBindingLabel(binding)}</span>}
+
+      {open && createPortal(
+        <div ref={popoverRef} role="dialog" aria-label={'从示波器读取 ' + label}
+          className="wvp-scope-picker-popover space-y-2" style={pos}
+          onMouseDown={e => e.stopPropagation()}>
+          <div className="flex items-start justify-between gap-2 border-b border-line pb-1.5">
+            <div className="min-w-0">
+              <div className="font-semibold truncate">{label}</div>
+              <div className="wvp-scope-source" title={activeScopeTab?.fileName}>{activeScopeTab?.fileName || '未加载波形'}</div>
             </div>
-
-            {!activeScopeTab || channels.length === 0 ? (
-              <div
-                className="wvp-picker-well px-2.5 py-2 flex items-start gap-2"
-                style={{ color: 'var(--warn)', borderColor: 'color-mix(in srgb, var(--warn) 45%, transparent)' }}
-              >
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                <span>当前示波器无已加载通道，请先在「示波器」打开波形文件，或使用下方工具快捷入口。</span>
-              </div>
-            ) : (
-              <>
-                {/* Source group segmented tabs */}
-                <div className="wvp-picker-seg" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
-                  <button
-                    type="button"
-                    className="wvp-picker-seg-btn"
-                    aria-pressed={activeGroup === 'measure'}
-                    onClick={() => switchGroup('measure')}
-                  >
-                    Measure 统计
-                  </button>
-                  <button
-                    type="button"
-                    className="wvp-picker-seg-btn"
-                    aria-pressed={activeGroup === 'cursor_x'}
-                    onClick={() => switchGroup('cursor_x')}
-                  >
-                    X 光标
-                  </button>
-                  <button
-                    type="button"
-                    className="wvp-picker-seg-btn"
-                    aria-pressed={activeGroup === 'cursor_y'}
-                    onClick={() => switchGroup('cursor_y')}
-                  >
-                    Y 光标
-                  </button>
-                </div>
-
-                {/* Sub-mode buttons */}
-                {activeGroup === 'measure' && (
-                  <div className="space-y-1.5">
-                    <div className="wvp-picker-seg" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
-                      {MEASURE_GATE_MODES.map((m) => (
-                        <button
-                          key={m}
-                          type="button"
-                          className="wvp-picker-seg-btn"
-                          aria-pressed={sourceMode === m}
-                          onClick={() => setSourceMode(m)}
-                        >
-                          {m === 'stat_entire' ? '整段' : m === 'stat_view' ? '视口' : 'X1–X2 区间'}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="shrink-0 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                        统计项
-                      </span>
-                      <select
-                        value={statMetric}
-                        aria-label="统计方式"
-                        onChange={(e) => setStatMetric(e.target.value as ScopeStatMetric)}
-                        className="dyno-input flex-1 min-w-0 rounded-xs border px-2 py-1 text-[11px]"
-                      >
-                        {STAT_METRIC_OPTIONS.map((m) => (
-                          <option key={m} value={m}>
-                            {SCOPE_STAT_LABELS[m]}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-                )}
-
-                {activeGroup === 'cursor_x' && (
-                  <div className="wvp-picker-seg" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
-                    {X_CURSOR_MODES.map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        className="wvp-picker-seg-btn font-mono"
-                        aria-pressed={sourceMode === m}
-                        title={SCOPE_SOURCE_MODE_LABELS[m]}
-                        onClick={() => setSourceMode(m)}
-                      >
-                        {m === 'cursor_x1' ? 'X1' : m === 'cursor_x2' ? 'X2' : m === 'cursor_dv' ? 'ΔV' : 'ΔT'}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {activeGroup === 'cursor_y' && (
-                  <div className="wvp-picker-seg" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
-                    {Y_CURSOR_MODES.map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        className="wvp-picker-seg-btn font-mono"
-                        aria-pressed={sourceMode === m}
-                        title={SCOPE_SOURCE_MODE_LABELS[m]}
-                        onClick={() => setSourceMode(m)}
-                      >
-                        {m === 'cursor_y1' ? 'Y1' : m === 'cursor_y2' ? 'Y2' : 'ΔY'}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Channel selector (hidden only for channel-independent ΔT) */}
-                {sourceMode !== 'cursor_dt' && (
-                  <div className="flex items-center gap-2">
-                    <span className="shrink-0 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      {activeGroup === 'cursor_y' ? '参考通道' : '波形通道'}
-                    </span>
-                    <select
-                      value={channelId}
-                      aria-label="选择示波器波形通道"
-                      onChange={(e) => {
-                        setChannelId(e.target.value);
-                        if (kind === 'speed') setSpeedUnitOverride('auto');
-                      }}
-                      className="dyno-input flex-1 min-w-0 rounded-xs border px-2 py-1 font-mono text-[11px] truncate"
-                    >
-                      {channels.map((ch) => {
-                        const full = `${ch.name} (${ch.unit || '无单位'})`;
-                        return (
-                          <option key={ch.id} value={ch.id} title={full}>
-                            {full}
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-                )}
-
-                {/* Speed unit override when reading speed */}
-                {kind === 'speed' && sourceMode !== 'cursor_dt' && (
-                  <div className="flex items-center gap-2">
-                    <span className="shrink-0 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                      转速换算
-                    </span>
-                    <select
-                      value={speedUnitOverride}
-                      aria-label="转速通道单位换算"
-                      onChange={(e) => setSpeedUnitOverride(e.target.value as ScopeSpeedUnitOverride)}
-                      className="dyno-input flex-1 min-w-0 rounded-xs border px-2 py-1 font-mono text-[11px]"
-                    >
-                      <option value="auto">自动按通道单位识别</option>
-                      <option value="rpm">RPM (机械转速)</option>
-                      <option value="krpm">kRPM (×1000)</option>
-                      <option value="rad_s">rad/s (机械角速度)</option>
-                      <option value="elec_hz">电频率 Hz (按极对数 p={polePairs})</option>
-                    </select>
-                  </div>
-                )}
-
-                {/* Live Readout Preview */}
-                <div className="wvp-picker-well px-2.5 py-2 space-y-1 font-mono tabular-nums">
-                  {previewResult?.valid && previewResult.value !== null ? (
-                    <>
-                      <div className="flex items-baseline justify-between gap-2">
-                        <span className="font-sans text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          读取预览
-                        </span>
-                        <span className="text-sm font-semibold" style={{ color: 'var(--accent)' }}>
-                          {previewResult.value} {previewResult.targetUnit}
-                        </span>
-                      </div>
-                      <div className="text-[10px] truncate" style={{ color: 'var(--text-secondary)' }} title={previewResult.summary}>
-                        {previewResult.summary}
-                        {previewResult.couplingNote && (
-                          <span style={{ color: 'var(--warn)' }} className="ml-1 font-semibold">
-                            [{previewResult.couplingNote}]
-                          </span>
-                        )}
-                      </div>
-                      {previewResult.note && (
-                        <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                          {previewResult.rawText} → {previewResult.note}
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <div className="flex items-start gap-1.5 font-sans text-[11px]" style={{ color: 'var(--danger)' }}>
-                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
-                      <span>{previewResult?.error || '当前无法读取有效数值'}</span>
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
-
-            {/* Quick Scope Tool Jumps */}
-            {onOpenScopeTool && (
-              <div className="space-y-1">
-                <div className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                  直达示波器工具（写入后已填参数自动冻结，改光标不会误覆盖）：
-                </div>
-                <div className="flex flex-wrap items-center gap-1">
-                  <button type="button" className="wvp-picker-tool-btn" onClick={() => handleQuickTool('measure')}>
-                    Measure
-                  </button>
-                  <button type="button" className="wvp-picker-tool-btn font-mono" onClick={() => handleQuickTool('math')}>
-                    Math ƒx
-                  </button>
-                  <button type="button" className="wvp-picker-tool-btn" onClick={() => handleQuickTool('cursor_x')}>
-                    X 光标
-                  </button>
-                  <button type="button" className="wvp-picker-tool-btn" onClick={() => handleQuickTool('cursor_y')}>
-                    Y 光标
-                  </button>
-                  <button type="button" className="wvp-picker-tool-btn" onClick={() => handleQuickTool('cursor_xy')}>
-                    X+Y
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Footer actions */}
-            <div className="flex items-center justify-between gap-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
-              {binding ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    clearBinding(fieldId);
-                    setOpen(false);
-                  }}
-                  className="text-[11px] cursor-pointer hover:underline"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  解除冻结绑定
-                </button>
-              ) : (
-                <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                  写入后锁定当前快照
-                </span>
+            <button type="button" className="wvp-scope-icon-btn" aria-label="关闭读取" onClick={() => setOpen(false)}>
+              <X className="h-3 w-3" />
+            </button>
+          </div>
+          {channels.length > 0 && <>
+            <div className="wvp-scope-picker-controls">
+              <select aria-label="取值范围" value={sourceMode} className={selectClass}
+                onChange={e => setSourceMode(e.target.value as ScopeFieldSourceMode)}>
+                {scopeReadoutModes(kind).map(modeOption)}
+              </select>
+              {yReference ? <div className="wvp-scope-source self-center">{scopeChannelLabel(yReference)}</div> : sourceMode !== 'cursor_dt' && (
+                <select aria-label="波形通道" value={channelId} className={selectClass} onChange={e => setChannelId(e.target.value)}>
+                  <option value="">选择通道</option>
+                  {channelOptions.map(ch => <option key={ch.id} value={ch.id} title={scopeChannelLabel(ch)}>{scopeChannelLabel(ch)}</option>)}
+                </select>
               )}
-
-              <button
-                type="button"
-                disabled={!previewResult?.valid || previewResult.value === null}
-                onClick={handleApplyFromPicker}
-                data-scope-apply-btn={fieldId}
-                className="dyno-btn-primary inline-flex items-center gap-1 rounded-xs px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                <Check className="h-3 w-3" />
-                写入此参数
-              </button>
             </div>
-          </div>,
-          document.body
-        )}
+            {rangeNote && <div className="wvp-scope-source">{rangeNote}</div>}
+            {kind === 'speed' && channelId && <select aria-label="转速源单位" className={selectClass}
+              value={speedUnitOverride} onChange={e => setSpeedUnitOverride(e.target.value as ScopeSpeedUnitOverride)}>
+              <option value="auto">自动识别转速单位</option>
+              <option value="rpm">RPM</option><option value="krpm">kRPM</option>
+              <option value="rad_s">rad/s</option><option value="elec_hz">电气 Hz</option>
+            </select>}
+            <div className="wvp-quick-stat-grid">{choices.slice(0, 4).map(card)}</div>
+            {choices.length > 4 && <details>
+              <summary className="wvp-extra-stats">更多统计</summary>
+              <div className="wvp-quick-stat-grid mt-1">{choices.slice(4).map(card)}</div>
+            </details>}
+          </>}
+          <div className="flex items-center gap-2">
+            {binding && <button type="button" className="wvp-extra-stats" onClick={() => {
+              clearBinding(fieldId);
+              setOpen(false);
+            }}>清除来源</button>}
+          </div>
+        </div>,
+        document.body
+      )}
     </div>
   );
 };

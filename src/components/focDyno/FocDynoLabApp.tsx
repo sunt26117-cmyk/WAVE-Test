@@ -30,25 +30,22 @@ import { Tab3ThermalExport } from './Tab3ThermalExport';
 import { Tab4DynamicPmsm } from './Tab4DynamicPmsm';
 import { PwmProtectionPanel } from './PwmProtectionPanel';
 import { ScopeBindingsToolbar, ScopeFieldBindingsProvider } from './ScopeBoundNumberField';
-import type { ScopeQuickToolAction } from '../../modules/scopeReadoutHelper';
 
 export interface FocDynoLabAppProps {
   getActiveScopeTab: () => TabState | null;
+  onPickScopeRange: (onApply: (tab: TabState) => void) => void;
   onSendTabToScope: (tab: TabState) => void;
   onSendToSixMosThermal: (payload: FocThermalHandoffPayload) => void;
   onAppendMissionStage?: (stage: FocMissionStage) => void;
-  onOpenScopeMeasure?: (channelId: string) => void;
-  onOpenScopeTool?: (action: ScopeQuickToolAction, channelId?: string) => void;
   onNotify: (msg: string, level?: 'info' | 'warn' | 'error') => void;
 }
 
 export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
   getActiveScopeTab,
+  onPickScopeRange,
   onSendTabToScope,
   onSendToSixMosThermal,
   onAppendMissionStage,
-  onOpenScopeMeasure,
-  onOpenScopeTool,
   onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<'tab1' | 'tab2' | 'tab3' | 'tab4' | 'protection'>('tab1');
@@ -274,8 +271,8 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
   return (
     <ScopeFieldBindingsProvider
       activeScopeTab={activeScopeTab}
+      onPickScopeRange={onPickScopeRange}
       polePairs={params.polePairs}
-      onOpenScopeTool={onOpenScopeTool}
       onNotify={showToast}
     >
     <div className="dyno-chassis flex min-h-full flex-col">
@@ -511,7 +508,6 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
                 onSendTabToScope(tab);
                 showToast(`已推送 ${tab.fileName} 到主示波器画布`);
               }}
-              onOpenScopeMeasure={onOpenScopeMeasure}
               onNotify={showToast}
             />
           )}

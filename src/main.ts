@@ -7,9 +7,11 @@
 import './index.css';
 import { OscilloscopeApp } from './engine/uiController';
 import { runAllTests } from './tests/testSuite';
-import { TabState, WaveformChannel, CursorMode, MeasurementGate, MeasurementMetricKey, ThemeId, CustomMeasurementUnitType } from './types/models';
+import { TabState, WaveformChannel, CursorMode, MeasurementGate, MeasurementMetricKey, ThemeId, CustomMeasurementUnitType, FFTSpanMode } from './types/models';
 import { formatEng, formatMeasurementMetricValue, getTimeBoundsForView, isComputedChannel } from './engine/canvasRenderer';
 import { formatScopeCoordinate } from './modules/scopeAxis';
+import { ScopeCursorPicker } from './modules/scopeCursorPicker';
+import { selectXYPair } from './modules/scopeAnalysisViews';
 import { getSavedThemeId, resolveChannelTextColor, THEME_PRESETS } from './modules/themeManager';
 import { LtspiceFileWatcher } from './modules/ltspiceWatcher';
 import { setupToolDrawer, isToolPanelVisible } from './modules/toolDrawer';
@@ -115,12 +117,23 @@ let focDynoMountPromise: Promise<void> | null = null;
 let filterCtrl: FilterWorkbenchController | null = null;
 let activeWorkspace: 'scope' | 'focDyno' = 'scope';
 
+let scopeCursorPicker: ScopeCursorPicker;
+
+function beginWorkpointPick(onApply: (tab: TabState) => void): void {
+  if (!app.getActiveTab()?.drawOrder.length) return;
+  switchWorkspace('scope');
+  scopeCursorPicker.start(tab => {
+    if (tab) onApply(tab);
+    if (activeWorkspace === 'scope') switchWorkspace('focDyno');
+  });
+}
+
 function ensureThermalWorkbench(): Promise<ThermalWorkbenchController> {
   if (thermalCtrl) return Promise.resolve(thermalCtrl);
   if (!thermalCtrlPromise) {
     thermalCtrlPromise = import('./modules/thermalWorkbench')
       .then(({ initThermalWorkbench }) => {
-        thermalCtrl = initThermalWorkbench(app, false);
+        thermalCtrl = initThermalWorkbench(app, false, scopeCursorPicker);
         return thermalCtrl;
       })
       .catch((err) => {
@@ -204,6 +217,7 @@ function ensureFocDynoMounted(): Promise<void> {
         reactRoot.render(
           React.createElement(FocDynoLabApp, {
             getActiveScopeTab: () => app.getActiveTab(),
+            onPickScopeRange: beginWorkpointPick,
             onSendTabToScope: (tab) => {
               app.addTab(tab);
               switchWorkspace('scope');
@@ -220,8 +234,6 @@ function ensureFocDynoMounted(): Promise<void> {
                 void ensureThermalWorkbench().then((ctrl) => ctrl.appendMissionStageFromDyno(stage, true));
               });
             },
-            onOpenScopeMeasure: (channelId: string) => openScopeQuickTool('measure', channelId),
-            onOpenScopeTool: (action, channelId) => openScopeQuickTool(action, channelId),
             onNotify: (msg, level = 'info') => app.showToast(msg, level),
           })
         );
@@ -239,6 +251,7 @@ function ensureFocDynoMounted(): Promise<void> {
 
 function switchWorkspace(target: 'scope' | 'focDyno') {
   activeWorkspace = target;
+  if (target === 'focDyno') scopeCursorPicker?.cancel();
   document.body.dataset.workspace = target;
   const scopeMain = document.getElementById('scopeWorkspaceMain');
   const dynoView = document.getElementById('focDynoLabView');
@@ -306,6 +319,7 @@ window.addEventListener('DOMContentLoaded', () => {
   if (!canvas) return;
 
   app = new OscilloscopeApp(canvas);
+  scopeCursorPicker = new ScopeCursorPicker(app);
 
   // Apply persisted oscilloscope theme before initial draw
   const initialTheme = getSavedThemeId();
@@ -880,7 +894,7 @@ function bindFrontPanelControls() {
   const spanSel = document.getElementById('fftSpanSelect') as HTMLSelectElement;
   spanSel?.addEventListener('change', () => {
     const tab = app.getActiveTab();
-    if (tab) app.applyFrequencySpan(tab, spanSel.value);
+    if (tab) app.applyFrequencySpan(tab, spanSel.value as FFTSpanMode);
   });
 
   const rangeSel = document.getElementById('fftRangeSelect') as HTMLSelectElement;
@@ -929,6 +943,15 @@ function bindFrontPanelControls() {
   });
 
   // --- 5. XY Lissajous Sidebar Controls ---
+  document.querySelectorAll<HTMLButtonElement>('[data-xy-pair]').forEach(button => {
+    button.addEventListener('click', () => {
+      const tab = app.getActiveTab();
+      if (!tab || tab.plotMode !== 'xy') return;
+      selectXYPair(tab, button.dataset.xyPair === '1' ? 1 : 0);
+      app.renderSidebar();
+      app.draw();
+    });
+  });
   document.getElementById('xyXChannelSelect')?.addEventListener('change', (e: any) => {
     const tab = app.getActiveTab();
     if (tab?.xyConfig) {

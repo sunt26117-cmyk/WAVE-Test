@@ -302,7 +302,7 @@ const SOA_CURVE_KEYS: SoaPulseKey[] = ['DC', '10ms', '1ms', '100us', '10us'];
  * an unlimited-current envelope. Every pulse curve must cover the declared Vds
  * rating so interpolation never silently flat-extrapolates outside source data.
  */
-function validateSoaCurveSet(curveSet: SoaCurveSet): string | null {
+export function validateSoaCurveSet(curveSet: SoaCurveSet): string | null {
   if (
     !curveSet ||
     typeof curveSet.name !== 'string' ||

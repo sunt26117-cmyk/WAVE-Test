@@ -141,7 +141,12 @@ import {
   AnomalyScanOptions,
   GoldenEvaluationResult,
 } from '../modules/anomalyScanner';
-import { computeXYAlignedTrajectory, computeXYMetrics } from '../modules/xyAnalysis';
+import { XYViewWorker } from '../modules/xyViewWorker';
+import type { XYAlignedResult } from '../modules/xyAnalysis';
+import type { XYViewResult } from '../modules/xyViewData';
+import { normalizeXYPair, selectFFTChannel } from '../modules/scopeAnalysisViews';
+import { hasActiveXCursorWindow } from '../modules/scopeReadoutHelper';
+import type { FFTSpanMode } from '../types/models';
 import { serializeSession, deserializeSession } from './session';
 import { formatScopeCoordinate, type ScopeAxis } from '../modules/scopeAxis';
 import { previewCsv, parseFullCsv, computeCsvPreviewQuality } from '../parsers/csvParser';
@@ -269,6 +274,12 @@ export class OscilloscopeApp {
   private measCache: Record<string, { key: string; value: ChannelMeasurements }> = {};
   private customMeasCache: Record<string, { key: string; values: Record<string, CustomMeasurementDetailedResult> }> = {};
   private pendingDrawRaf: number | null = null;
+  private readonly xyViewWorker = new XYViewWorker(() => {
+    if (this.getActiveTab()?.plotMode === 'xy') this.scheduleDraw();
+  });
+  private currentXYResult?: XYAlignedResult;
+  private currentXYReadout: XYViewResult | null | undefined;
+
   private editVersion: number = 0;
   private lastHudSyncAt: number = 0;
   private hudSettleTimer: number | null = null;
@@ -517,8 +528,10 @@ export class OscilloscopeApp {
     if (!tab.selectedMeasurementChannelId || !tab.channels[tab.selectedMeasurementChannelId]) {
       tab.selectedMeasurementChannelId = tab.activeChannelId;
     }
-    if (!tab.selectedFftChannelId || !tab.channels[tab.selectedFftChannelId]) {
+    if (!tab.selectedFftChannelId) {
       tab.selectedFftChannelId = tab.activeChannelId;
+    } else if (!tab.channels[tab.selectedFftChannelId] && tab.activeChannelId) {
+      selectFFTChannel(tab, tab.activeChannelId);
     }
     if (!tab.cursors.trackingChannel || !tab.channels[tab.cursors.trackingChannel]) {
       tab.cursors.trackingChannel = tab.activeChannelId || null;
@@ -538,18 +551,7 @@ export class OscilloscopeApp {
     if (!tab.selectedMeasurements) {
       tab.selectedMeasurements = [];
     }
-    if (!tab.xyConfig) {
-      tab.xyConfig = {
-        xChannelId: tab.drawOrder[0] || '',
-        yChannelId: tab.drawOrder[1] || tab.drawOrder[0] || '',
-        range: 'view',
-      };
-    } else {
-      if (!tab.channels[tab.xyConfig.xChannelId]) tab.xyConfig.xChannelId = tab.drawOrder[0] || '';
-      if (!tab.channels[tab.xyConfig.yChannelId]) {
-        tab.xyConfig.yChannelId = tab.drawOrder[1] || tab.drawOrder[0] || '';
-      }
-    }
+    tab.xyConfig = normalizeXYPair(tab, tab.xyPair ?? 0, tab.xyConfig);
     if (!tab.goldenBand) {
       tab.goldenBand = {
         enabled: false,
@@ -1372,7 +1374,7 @@ export class OscilloscopeApp {
     tab.drawOrder.push(newId);
     tab.activeChannelId = newId;
     tab.selectedMeasurementChannelId = newId;
-    tab.selectedFftChannelId = newId;
+    selectFFTChannel(tab, newId);
     tab.cursors.trackingChannel = newId;
     clampCursorsToViewport(tab, { axes: 'y' });
     this.editVersion++;
@@ -2347,6 +2349,7 @@ export class OscilloscopeApp {
     const prevLeftMargin = prevEntry && prevEntry.layoutKey === layoutKey ? prevEntry.margin : undefined;
     const { plotArea, leftMargin } = getDynamicPlotArea(tab, width, height, {
       cachedSpectrum: this.cachedSpectrum,
+      xyResult: this.currentXYResult,
       ctx: this.ctx,
       prevLeftMargin,
     });
@@ -2496,6 +2499,15 @@ export class OscilloscopeApp {
     const emptyOverlay = document.getElementById('emptyScopeOverlay');
     if (emptyOverlay) emptyOverlay.style.display = 'none';
     this.ensureTabDefaults(tab);
+    if (tab.plotMode === 'xy') {
+      const result = this.xyViewWorker.get(tab, this.editVersion);
+      this.currentXYResult = result && 'data' in result ? result.data : undefined;
+      this.renderXYReadout(tab, result);
+    } else {
+      this.xyViewWorker.cancelPending();
+      this.currentXYResult = undefined;
+      this.currentXYReadout = undefined;
+    }
     const p = this.getTabPlotArea(tab, width, height, true);
 
     const timeXAxis = tab.plotMode === 'time' ? getScopeXAxis(tab) : undefined;
@@ -2504,7 +2516,7 @@ export class OscilloscopeApp {
       this.renderFrequencyDomain(tab, p);
     } else if (tab.plotMode === 'xy') {
       drawGrid(this.ctx, p, this.theme, 10, 8, true);
-      drawXYPlot(this.ctx, tab, p, this.theme);
+      if (this.currentXYResult) drawXYPlot(this.ctx, tab, p, this.theme, this.currentXYResult);
     } else if (timeXAxis) {
       this.renderTimeDomain(tab, p, timeXAxis);
       drawGndMarkers(this.ctx, p, tab, this.theme);
@@ -2513,7 +2525,7 @@ export class OscilloscopeApp {
       drawAnnotations(this.ctx, tab, p, this.theme);
     }
 
-    drawAxisLabels(this.ctx, p, tab, this.theme, 10, 8, this.cachedSpectrum, timeXAxis);
+    drawAxisLabels(this.ctx, p, tab, this.theme, 10, 8, this.cachedSpectrum, timeXAxis, this.currentXYResult);
     if (tab.plotMode === 'time') {
       const legendBottom = drawOverlapTraceLegend(this.ctx, tab, p, this.theme);
       drawCompareGroupLegend(
@@ -2579,10 +2591,26 @@ export class OscilloscopeApp {
 
   private lastRenderedPeaksKey: string = '';
 
+  private clearFFTResult(message: string): void {
+    this.cachedSpectrum = null;
+    this.cachedSpectrumKey = '';
+    this.lastRenderedPeaksKey = '';
+    const peaks = document.getElementById('fftPeaksList');
+    if (peaks) peaks.textContent = message;
+  }
+
   private renderFrequencyDomain(tab: TabState, p: PlotArea): void {
     const targetId = tab.selectedFftChannelId || tab.drawOrder[0];
     const primaryCh = tab.channels[targetId] || tab.channels[tab.drawOrder[0]];
-    if (!primaryCh || primaryCh.v.length === 0) return;
+    if (!primaryCh || primaryCh.v.length === 0) {
+      this.clearFFTResult('没有可分析的波形');
+      return;
+    }
+    if (tab.fftOptions.range === 'cursors' && !hasActiveXCursorWindow(tab)) {
+      this.clearFFTResult('请先在时域设置光标区间');
+      return;
+    }
+
 
     const vb = getTimeBoundsForView(tab);
     const rangeSuffix =
@@ -2591,7 +2619,7 @@ export class OscilloscopeApp {
         : tab.fftOptions.range === 'cursors'
         ? `${tab.cursors.x1}_${tab.cursors.x2}`
         : 'entire';
-    const key = `${primaryCh.id}_${rangeSuffix}_${tab.fftOptions.window}_${tab.fftOptions.zeroPadding}_${tab.fftOptions.removeDC}_${tab.fftOptions.range}_${this.editVersion}`;
+    const key = `${tab.id}_${primaryCh.id}_${rangeSuffix}_${tab.fftOptions.window}_${tab.fftOptions.zeroPadding}_${tab.fftOptions.removeDC}_${tab.fftOptions.range}_${this.editVersion}`;
 
     if (this.cachedSpectrumKey !== key || !this.cachedSpectrum) {
       try {
@@ -2632,9 +2660,9 @@ export class OscilloscopeApp {
           }
         );
         this.cachedSpectrumKey = key;
-      } catch (e) {
-        console.error('FFT calculation error:', e);
-        this.cachedSpectrum = null;
+      } catch (error) {
+        this.clearFFTResult(error instanceof Error ? error.message : '频谱计算失败');
+        return;
       }
     }
 
@@ -3631,6 +3659,7 @@ export class OscilloscopeApp {
           }
           tab.view.fMin = newFMin;
           tab.view.fMax = newFMax;
+          this.updateFFTSpanMode(tab, 'custom');
           this.scheduleDraw();
           return;
         }
@@ -3827,6 +3856,7 @@ export class OscilloscopeApp {
           const frac2 = Math.min(1, (x2 - p.x) / p.width);
           tab.view.fMin = minF + frac1 * span;
           tab.view.fMax = minF + frac2 * span;
+          this.updateFFTSpanMode(tab, 'custom');
         } else {
           const { tStart, tSpan } = getTimeBoundsForView(tab);
           const newStart = tStart + ((x1 - p.x) / p.width) * tSpan;
@@ -3932,6 +3962,7 @@ export class OscilloscopeApp {
       }
       tab.view.fMin = nMin;
       tab.view.fMax = nMax;
+      this.updateFFTSpanMode(tab, 'custom');
       this.draw();
       return;
     }
@@ -3954,6 +3985,7 @@ export class OscilloscopeApp {
       const nyquist = (targetCh?.fs || 1e5) / 2;
       tab.view.fMin = 0;
       tab.view.fMax = nyquist;
+      this.updateFFTSpanMode(tab, 'full');
       this.draw();
       return;
     }
@@ -5334,7 +5366,7 @@ export class OscilloscopeApp {
       tab.drawOrder.push(mathId);
       tab.activeChannelId = mathId;
       tab.selectedMeasurementChannelId = mathId;
-      tab.selectedFftChannelId = mathId;
+      selectFFTChannel(tab, mathId);
       tab.cursors.trackingChannel = mathId;
       clampCursorsToViewport(tab, { axes: 'y' });
       this.cachedSpectrum = null;
@@ -5523,9 +5555,9 @@ export class OscilloscopeApp {
 
   public analyzeChannelWithFFT(channelId: string): void {
     const tab = this.getActiveTab();
-    if (!tab) return;
+    if (!tab || !tab.drawOrder.includes(channelId) || !tab.channels[channelId]) return;
     tab.plotMode = 'frequency';
-    tab.selectedFftChannelId = channelId;
+    selectFFTChannel(tab, channelId);
     this.cachedSpectrum = null;
     this.cachedSpectrumKey = '';
 
@@ -5533,7 +5565,15 @@ export class OscilloscopeApp {
     this.draw();
   }
 
-  public applyFrequencySpan(tab: TabState, spanMode: string): void {
+  private updateFFTSpanMode(tab: TabState, mode: FFTSpanMode): void {
+    tab.fftSpan = mode;
+    const select = document.getElementById('fftSpanSelect') as HTMLSelectElement | null;
+    if (select) select.value = mode;
+  }
+
+  public applyFrequencySpan(tab: TabState, spanMode: FFTSpanMode): void {
+    if (spanMode === 'custom') return;
+    this.updateFFTSpanMode(tab, spanMode);
     const targetId = tab.selectedFftChannelId || tab.drawOrder[0];
     const targetCh = tab.channels[targetId] || tab.channels[tab.drawOrder[0]];
     const nyquist = (targetCh?.fs || 1e5) / 2;
@@ -5663,7 +5703,7 @@ export class OscilloscopeApp {
 
       tab.activeChannelId = alphaId;
       tab.selectedMeasurementChannelId = alphaId;
-      tab.selectedFftChannelId = alphaId;
+      selectFFTChannel(tab, alphaId);
       tab.cursors.trackingChannel = alphaId;
       clampCursorsToViewport(tab, { axes: 'y' });
       this.cachedSpectrum = null;
@@ -6302,6 +6342,39 @@ export class OscilloscopeApp {
     window.dispatchEvent(new CustomEvent('wvp-scope-cursor-sync', { detail: { tab } }));
   }
 
+  private renderXYReadout(tab: TabState, result: XYViewResult | null): void {
+    const xyReadout = document.getElementById('xyMetricsReadout');
+    if (!xyReadout || (this.currentXYReadout === result)) return;
+    this.currentXYReadout = result;
+    if (!result || 'message' in result) {
+      xyReadout.textContent = result ? result.message : '正在计算 XY…';
+      return;
+    }
+    const m = result.data.metrics;
+    const xCh = tab.channels[tab.xyConfig?.xChannelId || tab.drawOrder[0]];
+    const yCh = tab.channels[tab.xyConfig?.yChannelId || tab.drawOrder[1] || tab.drawOrder[0]];
+    if (!xCh || !yCh) return;
+    const phaseTxt =
+      m.lissajousPhaseDeg !== null
+        ? `${m.lissajousPhaseDeg > 0 ? '+' : ''}${m.lissajousPhaseDeg.toFixed(1)}°${m.isNonSinusoidal ? ' (基波)' : ''}`
+        : '--';
+    const fitQualTxt =
+      m.circleFitQualityPct !== null
+        ? `${m.circleFitQualityPct.toFixed(1)}% (Err ${m.circleFitErrorPct !== null ? m.circleFitErrorPct.toFixed(1) : '--'}%)`
+        : m.trajectoryShapeHint === 'open_arc'
+        ? '开弧 (未闭合)'
+        : '--';
+    const notes = [m.invalidReason, m.circleFitNote, m.phaseNote].filter((v): v is string => Boolean(v));
+    xyReadout.innerHTML = `
+      <div class="flex justify-between"><span>Status / Cov:</span><span class="${m.valid ? 'text-emerald-300' : 'text-amber-300'}">${escapeHtml(m.valid ? `OK (${m.coveragePct.toFixed(0)}%)` : m.status)}</span></div>
+      <div class="flex justify-between"><span>X Span:</span><span>${escapeHtml(m.valid ? formatEng(m.xMax - m.xMin, xCh.unit, 2) : '--')}</span></div>
+      <div class="flex justify-between"><span>Y Span:</span><span>${escapeHtml(m.valid ? formatEng(m.yMax - m.yMin, yCh.unit, 2) : '--')}</span></div>
+      <div class="flex justify-between"><span>Circle Fit Qual:</span><span class="text-cyan-300">${escapeHtml(fitQualTxt)}</span></div>
+      <div class="flex justify-between"><span>Lissajous ΔΦ:</span><span class="text-amber-300">${escapeHtml(phaseTxt)}</span></div>
+      ${notes.length > 0 ? `<div class="text-[10px] text-amber-300 leading-snug pt-0.5">${notes.map((n) => escapeHtml(n)).join('<br/>')}</div>` : ''}
+    `;
+  }
+
   public renderSidebar(): void {
     const tab = this.getActiveTab();
     if (!tab) return;
@@ -6316,6 +6389,9 @@ export class OscilloscopeApp {
     if (xyPanel) {
       xyPanel.style.display = tab.plotMode === 'xy' ? 'block' : 'none';
       if (tab.plotMode === 'xy') {
+        document.querySelectorAll<HTMLButtonElement>('[data-xy-pair]').forEach(button => {
+          button.setAttribute('aria-pressed', String(Number(button.dataset.xyPair) === (tab.xyPair ?? 0)));
+        });
         const xSel = document.getElementById('xyXChannelSelect') as HTMLSelectElement | null;
         const ySel = document.getElementById('xyYChannelSelect') as HTMLSelectElement | null;
         const rSel = document.getElementById('xyRangeSelect') as HTMLSelectElement | null;
@@ -6338,56 +6414,7 @@ export class OscilloscopeApp {
         });
         if (rSel && tab.xyConfig) rSel.value = tab.xyConfig.range;
 
-        const xyReadout = document.getElementById('xyMetricsReadout');
-        const xCh = tab.channels[tab.xyConfig?.xChannelId || tab.drawOrder[0]];
-        const yCh = tab.channels[tab.xyConfig?.yChannelId || tab.drawOrder[1] || tab.drawOrder[0]];
-        if (xyReadout && xCh && yCh) {
-          const rangeMode = tab.xyConfig?.range || 'view';
-          if (rangeMode === 'cursors' && (!tab.cursors.enabled || tab.cursors.x1 === null || tab.cursors.x2 === null)) {
-            xyReadout.innerHTML = `
-              <div class="flex justify-between"><span>Status / Cov:</span><span class="text-amber-300">NO CURSOR</span></div>
-              <div class="flex justify-between"><span>X Span:</span><span>--</span></div>
-              <div class="flex justify-between"><span>Y Span:</span><span>--</span></div>
-              <div class="flex justify-between"><span>Circle Fit Qual:</span><span class="text-slate-400">--</span></div>
-              <div class="flex justify-between"><span>Lissajous ΔΦ:</span><span class="text-slate-400">--</span></div>
-              <div class="text-[10px] text-amber-300 leading-snug pt-0.5">当前 XY 范围设为 Cursors，但 X1/X2 光标未启用；已阻断回退到整段轨迹。</div>
-            `;
-          } else {
-            let xyT0: number | undefined;
-            let xyT1: number | undefined;
-            if (rangeMode === 'cursors' && tab.cursors.enabled && tab.cursors.x1 !== null && tab.cursors.x2 !== null) {
-              xyT0 = Math.min(tab.cursors.x1, tab.cursors.x2);
-              xyT1 = Math.max(tab.cursors.x1, tab.cursors.x2);
-            } else if (rangeMode === 'view') {
-              const baseCh = tab.channels[tab.drawOrder[0]] || xCh;
-              if (baseCh.t.length >= 2) {
-                const { tStart, tEnd } = getTimeBoundsForView(tab, baseCh);
-                xyT0 = tStart;
-                xyT1 = tEnd;
-              }
-            }
-            const m = computeXYAlignedTrajectory(xCh, yCh, xyT0, xyT1).metrics;
-            const phaseTxt =
-              m.lissajousPhaseDeg !== null
-                ? `${m.lissajousPhaseDeg > 0 ? '+' : ''}${m.lissajousPhaseDeg.toFixed(1)}°${m.isNonSinusoidal ? ' (基波)' : ''}`
-                : '--';
-            const fitQualTxt =
-              m.circleFitQualityPct !== null
-                ? `${m.circleFitQualityPct.toFixed(1)}% (Err ${m.circleFitErrorPct !== null ? m.circleFitErrorPct.toFixed(1) : '--'}%)`
-                : m.trajectoryShapeHint === 'open_arc'
-                ? '开弧 (未闭合)'
-                : '--';
-            const notes = [m.invalidReason, m.circleFitNote, m.phaseNote].filter((v): v is string => Boolean(v));
-            xyReadout.innerHTML = `
-              <div class="flex justify-between"><span>Status / Cov:</span><span class="${m.valid ? 'text-emerald-300' : 'text-amber-300'}">${escapeHtml(m.valid ? `OK (${m.coveragePct.toFixed(0)}%)` : m.status)}</span></div>
-              <div class="flex justify-between"><span>X Span:</span><span>${escapeHtml(m.valid ? formatEng(m.xMax - m.xMin, xCh.unit, 2) : '--')}</span></div>
-              <div class="flex justify-between"><span>Y Span:</span><span>${escapeHtml(m.valid ? formatEng(m.yMax - m.yMin, yCh.unit, 2) : '--')}</span></div>
-              <div class="flex justify-between"><span>Circle Fit Qual:</span><span class="text-cyan-300">${escapeHtml(fitQualTxt)}</span></div>
-              <div class="flex justify-between"><span>Lissajous ΔΦ:</span><span class="text-amber-300">${escapeHtml(phaseTxt)}</span></div>
-              ${notes.length > 0 ? `<div class="text-[10px] text-amber-300 leading-snug pt-0.5">${notes.map((n) => escapeHtml(n)).join('<br/>')}</div>` : ''}
-            `;
-          }
-        }
+
       }
     }
 
@@ -6697,8 +6724,10 @@ export class OscilloscopeApp {
             tab.drawOrder = tab.drawOrder.filter((chId) => chId !== id);
             if (tab.activeChannelId === id) tab.activeChannelId = tab.drawOrder[0];
             if (tab.selectedMeasurementChannelId === id) tab.selectedMeasurementChannelId = tab.drawOrder[0];
+            if (tab.fftChannelViews) delete tab.fftChannelViews[id];
             if (tab.selectedFftChannelId === id) {
-              tab.selectedFftChannelId = tab.drawOrder[0];
+              if (tab.drawOrder.length) selectFFTChannel(tab, tab.drawOrder[0]);
+              else tab.selectedFftChannelId = undefined;
               this.cachedSpectrum = null;
               this.cachedSpectrumKey = '';
             }
@@ -6726,14 +6755,11 @@ export class OscilloscopeApp {
           fftChannelSel.appendChild(opt);
         }
       });
-      fftChannelSel.onchange = (e: any) => {
-        tab.selectedFftChannelId = e.target.value;
-        this.cachedSpectrum = null;
-        this.cachedSpectrumKey = '';
-        this.draw();
-      };
+      fftChannelSel.onchange = () => this.analyzeChannelWithFFT(fftChannelSel.value);
     }
 
+    const spanSel = document.getElementById('fftSpanSelect') as HTMLSelectElement;
+    if (spanSel) spanSel.value = tab.fftSpan ?? (tab.view.fMax === undefined ? 'full' : 'custom');
     const rangeSel = document.getElementById('fftRangeSelect') as HTMLSelectElement;
     if (rangeSel) rangeSel.value = tab.fftOptions.range;
     const winSel = document.getElementById('fftWindowSelect') as HTMLSelectElement;

@@ -1473,11 +1473,6 @@ html:not(.dark) body > footer {
   display: none !important;
 }
 
-#thermalModal.wvp-thermal-minimized > #thermCursorPickBar {
-  display: flex !important;
-  pointer-events: auto !important;
-}
-
 /* ==================== Far-Right Panel Edge Toggle Rail ==================== */
 .wvp-right-panel-edge-toggle {
   width: 18px;
@@ -1643,6 +1638,7 @@ html:not(.dark) body > footer {
 /* ==================== Unified Scope Parameter Binding & Drift Warning ==================== */
 .wvp-scope-field-wrap {
   display: flex;
+  flex-wrap: wrap;
   align-items: stretch;
   gap: 3px;
   min-width: 0;
@@ -1651,8 +1647,62 @@ html:not(.dark) body > footer {
 
 .wvp-scope-field-wrap > input,
 .wvp-scope-field-wrap > .wvp-scope-field-input {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 0;
+}
+
+.wvp-scope-source {
+  flex: 0 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 10px;
+}
+
+.wvp-quick-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.wvp-quick-stat-grid button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.wvp-quick-stat-grid button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.wvp-scope-select {
+  text-align: left;
+}
+
+.wvp-scope-picker-controls {
+  display: grid;
+  grid-template-columns: minmax(84px, .7fr) minmax(0, 1.3fr);
+  gap: 6px;
+}
+
+.wvp-scope-group-row {
+  display: grid;
+  grid-template-columns: minmax(62px, auto) minmax(0, 1.6fr) minmax(62px, .65fr) minmax(50px, 1fr);
+  align-items: center;
+  gap: 3px 6px;
+}
+
+.wvp-scope-row-note {
+  grid-column: 2 / -1;
+  min-width: 0;
+}
+
+.wvp-extra-stats {
+  color: var(--text-muted);
+  cursor: pointer;
+  font-size: 10px;
 }
 
 .wvp-scope-input-stale {
@@ -1769,59 +1819,6 @@ html:not(.dark) body > footer {
   box-shadow: var(--shadow-modal);
   padding: 10px 11px;
   font-size: 11px;
-}
-
-.wvp-scope-picker-popover .wvp-picker-well {
-  background-color: var(--bg-well);
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-}
-
-.wvp-scope-picker-popover .wvp-picker-seg {
-  background-color: var(--bg-well);
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  padding: 2px;
-  display: grid;
-  gap: 2px;
-}
-
-.wvp-scope-picker-popover .wvp-picker-seg-btn {
-  border-radius: 3px;
-  padding: 3px 6px;
-  font-size: 11px;
-  color: var(--text-muted);
-  cursor: pointer;
-  border: 1px solid transparent;
-  background: transparent;
-  transition: background-color 0.12s ease, color 0.12s ease;
-}
-
-.wvp-scope-picker-popover .wvp-picker-seg-btn:hover {
-  color: var(--text-primary);
-}
-
-.wvp-scope-picker-popover .wvp-picker-seg-btn[aria-pressed="true"] {
-  background-color: var(--accent);
-  color: #ffffff;
-  font-weight: 600;
-}
-
-.wvp-scope-picker-popover .wvp-picker-tool-btn {
-  border: 1px solid var(--border-strong);
-  background-color: var(--bg-elevated);
-  color: var(--text-secondary);
-  border-radius: 3px;
-  padding: 2px 7px;
-  font-size: 10px;
-  cursor: pointer;
-  transition: border-color 0.12s ease, color 0.12s ease, background-color 0.12s ease;
-}
-
-.wvp-scope-picker-popover .wvp-picker-tool-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
-  background-color: var(--accent-soft);
 }
 
 .wvp-scope-bulk-bar {

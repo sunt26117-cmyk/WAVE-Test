@@ -294,6 +294,13 @@
         <div class="flex-1 relative overflow-hidden min-h-0">
           <canvas id="waveformCanvas" class="absolute inset-0 w-full h-full cursor-crosshair"></canvas>
 
+          <div id="thermCursorPickBar" class="hidden absolute z-20 top-2 left-1/2 -translate-x-1/2 w-max max-w-[calc(100%-1rem)] flex flex-wrap items-center gap-2 rounded border border-line-strong bg-panel px-2.5 py-1.5 text-xs shadow-md">
+            <span class="text-fg">拖动 X1、X2</span>
+            <span id="thermCursorPickReadout" class="text-fg-muted font-mono tabular-nums"></span>
+            <button id="thermApplyCursorPickBtn" type="button" class="wvp-btn-primary rounded px-2 py-1 cursor-pointer disabled:opacity-40" disabled>应用并返回</button>
+            <button id="thermCancelCursorPickBtn" type="button" class="wvp-btn rounded px-2 py-1 cursor-pointer">取消</button>
+          </div>
+
           <!-- Empty State Overlay (hidden once data is loaded) -->
           <div id="emptyScopeOverlay" class="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div class="bg-panel/95 border border-line-strong p-6 max-w-md text-center rounded-sm pointer-events-auto shadow-lg">
@@ -484,6 +491,7 @@
               <div>
                 <label class="block text-[10px] text-fg-muted mb-0.5">频率跨度</label>
                 <select id="fftSpanSelect" class="w-full bg-well border border-line rounded-sm px-1.5 py-1 text-fg text-[11px] font-mono">
+                  <option value="custom" disabled>自定义跨度</option>
                   <option value="auto" selected>自动带宽</option>
                   <option value="1k">0 - 1 kHz</option>
                   <option value="5k">0 - 5 kHz</option>
@@ -513,8 +521,8 @@
               <div>
                 <label class="block text-[10px] text-fg-muted mb-0.5">幅值标尺</label>
                 <select id="fftScaleSelect" class="w-full bg-well border border-line rounded-sm px-1.5 py-1 text-fg text-[11px] font-mono">
-                  <option value="db" selected>dBV (Ref 1V)</option>
-                  <option value="magnitude">线性幅值 (V)</option>
+                  <option value="db" selected>dB</option>
+                  <option value="magnitude">线性幅值</option>
                 </select>
               </div>
             </div>
@@ -551,6 +559,10 @@
               <option value="cursors">游标 X1~X2</option>
               <option value="entire">全部数据</option>
             </select>
+          </div>
+          <div class="wvp-seg-track grid grid-cols-2 rounded-xs mb-2" role="group" aria-label="XY 配对">
+            <button type="button" data-xy-pair="0" aria-pressed="true" class="wvp-seg-btn wvp-seg-primary rounded-xs py-1 text-[11px] cursor-pointer">第 1 组</button>
+            <button type="button" data-xy-pair="1" aria-pressed="false" class="wvp-seg-btn wvp-seg-primary rounded-xs py-1 text-[11px] cursor-pointer">第 2 组</button>
           </div>
           <div class="grid grid-cols-2 gap-1.5 text-xs mb-2">
             <div>
@@ -2173,6 +2185,7 @@
                             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"></path><path d="m14.5 12.5 2-2"></path><path d="m11.5 9.5 2-2"></path><path d="m8.5 6.5 2-2"></path></svg>
                           </button>
                         </div>
+                        <div id="thermVoltSourceNote" class="wvp-scope-source mt-1" hidden></div>
                         <div id="thermConstVoltWrap" class="hidden mt-1 flex items-center gap-1">
                           <input id="thermConstVoltInput" type="number" step="any" value="24" class="w-full min-w-0 bg-[#12161c] border border-cyan-600/60 rounded-sm px-1.5 py-0.5 text-cyan-200 font-mono text-[11px]" title="输入恒定电压 V_const (V)" />
                           <span class="text-[10px] text-slate-400 font-mono shrink-0">V</span>
@@ -2186,6 +2199,7 @@
                             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"></path><path d="m14.5 12.5 2-2"></path><path d="m11.5 9.5 2-2"></path><path d="m8.5 6.5 2-2"></path></svg>
                           </button>
                         </div>
+                        <div id="thermCurrSourceNote" class="wvp-scope-source mt-1" hidden></div>
                         <div id="thermConstCurrWrap" class="hidden mt-1 flex items-center gap-1">
                           <input id="thermConstCurrInput" type="number" step="any" value="1" class="w-full min-w-0 bg-[#12161c] border border-cyan-600/60 rounded-sm px-1.5 py-0.5 text-cyan-200 font-mono text-[11px]" title="输入恒定电流 I_const (A)" />
                           <span class="text-[10px] text-slate-400 font-mono shrink-0">A</span>
@@ -2202,6 +2216,7 @@
                       <button id="thermReadPowerChBtn" type="button" class="hidden flex-1 px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 font-mono text-[10px] rounded-sm cursor-pointer whitespace-nowrap" title="读取所选 Power 通道均值">读取 P</button>
                       <button id="thermInjectViPowerBtn" type="button" class="wvp-btn px-2.5 py-1 font-mono text-[10px] rounded-sm cursor-pointer whitespace-nowrap" title="将计算的 P(t) = V(t)×I(t) 波形注入示波器">+ P(t) 到示波器</button>
                     </div>
+                    <button id="thermRestoreWavePowerBtn" type="button" class="wvp-btn rounded-sm px-2 py-1 text-[10px]" hidden>恢复波形功率</button>
                     <div id="thermViPowerMeta" class="text-[10px] font-mono text-slate-400 bg-[#12161c] border border-[#1b222c] px-2 py-1 rounded-xs tabular-nums leading-relaxed">
                       Auto V×I: 支持波形×波形、或单侧输入恒定电压/电流，自动换算 mV/mA 并剔除阶跃前待机功率。
                     </div>
@@ -2558,6 +2573,9 @@
                       </select>
                     </div>
                     <div class="flex items-center gap-1.5">
+                      <button id="thermSoaJsonTemplate" type="button" class="wvp-btn rounded-xs px-2 py-0.5 text-[10px]">JSON 模板</button>
+                      <button id="thermSoaJsonImport" type="button" class="wvp-btn rounded-xs px-2 py-0.5 text-[10px]">导入 JSON</button>
+                      <input id="thermSoaJsonFile" type="file" accept=".json,application/json" hidden />
                       <button id="thermSoaAddRowBtn" type="button" class="px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm text-[10px] cursor-pointer">+ 加一行</button>
                       <button id="thermSoaApplyTableBtn" type="button" class="px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm text-[10px] cursor-pointer">应用拐点表</button>
                     </div>
@@ -2858,9 +2876,13 @@
 
                   <!-- Shared MOSFET Electrical & Thermal Parameters -->
                   <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2.5 space-y-2">
-                    <div class="flex items-center justify-between gap-2 pb-1 border-b border-[#1b222c]">
+                    <div class="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#1b222c]">
                       <span class="text-[11px] font-semibold text-slate-200">MOSFET 电气与开关参数</span>
-                      <span class="text-[10px] text-slate-500">空白 Esw/Qrr/Rg 不计入</span>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <button id="focMosJsonTemplate" type="button" class="wvp-btn rounded-xs px-2 py-0.5 text-[10px]">JSON 模板</button>
+                        <button id="focMosJsonImport" type="button" class="wvp-btn rounded-xs px-2 py-0.5 text-[10px]">导入 JSON</button>
+                        <input id="focMosJsonFile" type="file" accept=".json,application/json" hidden />
+                      </div>
                     </div>
                     <div class="grid grid-cols-3 gap-1.5">
                       <div>
@@ -3352,17 +3374,7 @@
         </div>
       </div>
 
-      <!-- Floating Cursor-Pick Bar (shown only when #thermalModal has .wvp-thermal-minimized) -->
-      <div id="thermCursorPickBar" class="hidden pointer-events-auto bg-[#12161c] border border-cyan-500/70 rounded-sm shadow-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-3 max-w-2xl w-full">
-        <div class="min-w-0 flex-1">
-          <div class="text-[11px] font-semibold text-cyan-300">回画布选取 X1~X2 区间</div>
-          <div id="thermCursorPickReadout" class="text-[11px] font-mono text-slate-200 tabular-nums truncate">请在示波器波形区拖拽设置 X1 与 X2 竖直游标…</div>
-        </div>
-        <div class="flex items-center gap-1.5 shrink-0">
-          <button id="thermApplyCursorPickBtn" type="button" class="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-xs text-[11px] cursor-pointer">应用 X1~X2 并恢复工作台</button>
-          <button id="thermCancelCursorPickBtn" type="button" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-300 rounded-xs text-[11px] cursor-pointer">取消恢复</button>
-        </div>
-      </div>
+
     </div>
 
     <!-- Signal Filter & Circuit Conditioning Workbench Modal (Dockable) -->

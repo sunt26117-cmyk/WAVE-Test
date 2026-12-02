@@ -1,3 +1,8 @@
+import {
+  createMosfetSwitchingTemplate, createSoaCurveImportTemplate,
+  IMPORTED_SOA_ID, parseMosfetSwitchingImport, parseSoaCurveImport,
+} from './thermalInputTemplates';
+import { ScopeCursorPicker } from './scopeCursorPicker';
 import { checkBenchOperatingPoint, reconcileBenchCsv } from './focDyno/benchReconciliation';
 /**
  * Waveform Viewer Pro - MOS Electro-Thermal & Dynamic SOA Workbench (Phase 1)
@@ -15,14 +20,16 @@ import { computeChannelMean, getChannelDisplayValue } from './oscilloscopeScale'
 import { analyzeSamplingQuality } from './qualityCheck';
 import { escapeHtml } from '../utils/html';
 import {
-  SCOPE_STAT_LABELS,
-  ScopeQuickToolAction,
+  SCOPE_STAT_SHORT,
+  SCOPE_QUICK_METRICS,
   ScopeStatMetric,
   computeScopeChannelQuickStats,
-  formatQuickMeasHoverTooltip,
+  convertScopeStatToTargetUnit,
   formatQuickStatValue,
   formatTimeRangeSummary,
+  hasActiveXCursorWindow,
   pickScopeStatValue,
+  scopeChannelLabel,
 } from './scopeReadoutHelper';
 import { refreshDelayedTooltipIfVisible } from './delayedTooltip';
 import { ScopeFieldBinderDom } from './scopeFieldBinderDom';
@@ -244,10 +251,9 @@ export class ThermalWorkbenchController {
   private isSyncingGlobalMap: boolean = false;
   private lastPopulatedTabId: string | null = null;
   private scopeFieldBinder: ScopeFieldBinderDom;
-  private quickMeasOverrides: {
-    volt: { tabId: string; channelId: string; metric: ScopeStatMetric } | null;
-    curr: { tabId: string; channelId: string; metric: ScopeStatMetric } | null;
-  } = { volt: null, curr: null };
+  private quickMeasOverrides: Record<'volt' | 'curr', {
+    tabId: string; channelId: string; metric: ScopeStatMetric; value: number; source: string;
+  } | null> = { volt: null, curr: null };
 
   private static readonly GLOBAL_MAP_BINDINGS: Array<{ globalId: string; targets: string[] }> = [
     { globalId: 'thermMapVdsSelect', targets: ['thermVoltChSelect', 'thermLossVdsSelect', 'thermSoaVdsSelect', 'dptVdsSelect'] },
@@ -260,7 +266,7 @@ export class ThermalWorkbenchController {
     { globalId: 'thermMapIbSelect', targets: ['focIbSelect'] },
   ];
 
-  constructor(app: OscilloscopeApp) {
+  constructor(app: OscilloscopeApp, private readonly scopeCursorPicker: ScopeCursorPicker) {
     this.app = app;
     this.bindEvents();
     this.populateSoaPresets();
@@ -273,15 +279,7 @@ export class ThermalWorkbenchController {
 
     this.scopeFieldBinder = new ScopeFieldBinderDom({
       getActiveTab: () => this.app.getActiveTab(),
-      onOpenScopeTool: (action: ScopeQuickToolAction, channelId?: string) => {
-        const modal = document.getElementById('thermalModal');
-        if (modal && !modal.classList.contains('is-docked')) {
-          modal.classList.add('wvp-thermal-minimized');
-          this.cursorPickActive = true;
-          this.updateCursorPickReadout();
-        }
-        window.dispatchEvent(new CustomEvent('wvp-open-scope-tool', { detail: { action, channelId } }));
-      },
+      shouldRefresh: () => !this.cursorPickActive && document.getElementById("thermalModal")?.style.display === "flex",
       onNotify: (msg, level) => this.app.showToast(msg, level || 'info'),
     });
     this.attachCoreScopeFields();
@@ -294,42 +292,49 @@ export class ThermalWorkbenchController {
       kind: 'temperature',
       targetUnit: '°C',
       precision: 1,
+      gateSelectId: 'thermLossGateSelect',
     });
     this.scopeFieldBinder.attachField('thermLossInitTjInput', {
       label: '初始结温 T_j0',
       kind: 'temperature',
       targetUnit: '°C',
       precision: 1,
+      gateSelectId: 'thermLossGateSelect',
     });
     this.scopeFieldBinder.attachField('thermSoaVdsMaxInput', {
       label: '器件耐压 Vds_max',
       kind: 'voltage',
       targetUnit: 'V',
       precision: 2,
+      gateSelectId: 'thermSoaGateSelect',
     });
     this.scopeFieldBinder.attachField('focVbusConstInput', {
       label: '恒定母线 Vdc',
       kind: 'voltage',
       targetUnit: 'V',
       precision: 3,
+      gateSelectId: 'focGateSelect',
     });
     this.scopeFieldBinder.attachField('focTambInput', {
       label: 'FOC 环境温度 T_amb',
       kind: 'temperature',
       targetUnit: '°C',
       precision: 1,
+      gateSelectId: 'focGateSelect',
     });
     this.scopeFieldBinder.attachField('focStallIpkInput', {
       label: '堵转峰值电流 I_pk',
       kind: 'current',
       targetUnit: 'A',
       precision: 2,
+      gateSelectId: 'focGateSelect',
     });
     this.scopeFieldBinder.attachField('focFswKhzInput', {
       label: '开关频率 F_sw',
       kind: 'frequency',
       targetUnit: 'kHz',
       precision: 2,
+      gateSelectId: 'focGateSelect',
     });
     this.scopeFieldBinder.attachField('focTdeadNsInput', {
       label: '死区时间 t_dead',
@@ -343,7 +348,7 @@ export class ThermalWorkbenchController {
     const modal = document.getElementById('thermalModal');
     if (!modal) return;
     if (this.cursorPickActive) {
-      this.exitCursorPickMode(false);
+      this.scopeCursorPicker.cancel();
     }
     const activeTab = this.app.getActiveTab();
     const tabChanged = Boolean(activeTab && activeTab.id !== this.lastActiveTabId);
@@ -371,7 +376,7 @@ export class ThermalWorkbenchController {
     this.scopeFieldBinder.closePopover();
     const modal = document.getElementById('thermalModal');
     if (this.cursorPickActive) {
-      this.exitCursorPickMode(false);
+      this.scopeCursorPicker.cancel();
     }
     if (modal) {
       modal.classList.remove('wvp-thermal-minimized');
@@ -455,29 +460,34 @@ export class ThermalWorkbenchController {
       id: string,
       matcher: (ch: WaveformChannel) => boolean,
       fallbackIdx: number,
-      extraOption?: { value: string; label: string }
+      extraOption?: { value: string; label: string },
+      restrict = false,
+      prefer?: (channel: WaveformChannel) => boolean,
     ) => {
       const el = document.getElementById(id) as HTMLSelectElement | null;
       if (!el) return;
       const prev = el.value;
       el.innerHTML = '';
+      if (restrict) el.add(new Option(`请选择${id === 'thermVoltChSelect' ? '电压' : '电流'}通道`, ''));
       if (extraOption) {
         const ex = document.createElement('option');
         ex.value = extraOption.value;
         ex.text = extraOption.label;
         el.appendChild(ex);
       }
-      chs.forEach((ch) => {
+      const candidates = restrict ? chs.filter(matcher) : chs;
+      candidates.forEach((ch) => {
         const opt = document.createElement('option');
         opt.value = ch.id;
-        opt.text = `${ch.name} (${ch.unit || 'V'})`;
+        opt.text = scopeChannelLabel(ch);
         el.appendChild(opt);
       });
-      if (prev && ((sameTab && prev === extraOption?.value) || tab.channels[prev])) {
+      if (prev && (!restrict || sameTab) && ((sameTab && prev === extraOption?.value) || candidates.some(ch => ch.id === prev))) {
         el.value = prev;
       } else {
-        const hit = chs.find(matcher);
+        const hit = (prefer && candidates.find(prefer)) || chs.find(matcher);
         if (hit) el.value = hit.id;
+        else if (restrict) el.value = '';
         else if (extraOption) el.value = extraOption.value;
         else if (chs.length > 0) el.value = chs[Math.min(fallbackIdx, chs.length - 1)].id;
       }
@@ -499,11 +509,8 @@ export class ThermalWorkbenchController {
 
     fill('thermTempChSelect', isTempCh, 0);
     fill('thermPowerChSelect', isPowerCh, Math.min(1, Math.max(0, chs.length - 1)));
-    fill('thermVoltChSelect', isVoltCh, 0, { value: '__const__', label: '恒定值 Const (V)' });
-    fill('thermCurrChSelect', isCurrCh, Math.min(1, Math.max(0, chs.length - 1)), {
-      value: '__const__',
-      label: '恒定值 Const (A)',
-    });
+    fill('thermVoltChSelect', ch => convertScopeStatToTargetUnit(1, ch.unit, 'voltage').valid, 0, { value: '__const__', label: '恒定 V' }, true, ch => /v_?ds|v_?mos/i.test(ch.name));
+    fill('thermCurrChSelect', ch => convertScopeStatToTargetUnit(1, ch.unit, 'current').valid, 0, { value: '__const__', label: '恒定 I' }, true, ch => /i_?ds|i_?mos|drain/i.test(ch.name));
     fill('thermLossVdsSelect', isVoltCh, 0);
     fill('thermLossIdsSelect', isCurrCh, 1);
     fill('thermSoaVdsSelect', isVoltCh, 0);
@@ -636,55 +643,33 @@ export class ThermalWorkbenchController {
         : '可点击顶部“⇥ 停靠”切回右侧分屏 · 拖动标题栏可移动窗口';
   }
 
-  private updateCursorPickReadout(): void {
-    const readout = document.getElementById('thermCursorPickReadout');
-    if (!readout) return;
-    const tab = this.app.getActiveTab();
-    if (!tab || !tab.cursors.enabled || tab.cursors.x1 === null || tab.cursors.x2 === null) {
-      readout.textContent = '请在示波器波形区拖拽设置 X1 与 X2 竖直游标…';
-      return;
-    }
-    const x1 = Math.min(tab.cursors.x1, tab.cursors.x2);
-    const x2 = Math.max(tab.cursors.x1, tab.cursors.x2);
-    readout.textContent = `X1 = ${formatEng(x1, 's', 4)}  |  X2 = ${formatEng(x2, 's', 4)}  |  Δt = ${formatEng(Math.max(0, x2 - x1), 's', 4)}`;
-  }
-
   private enterCursorPickMode(): void {
     const modal = document.getElementById('thermalModal');
-    if (!modal) return;
+    if (!modal || this.cursorPickActive) return;
+    this.scopeFieldBinder.closePopover();
     this.cursorPickActive = true;
-    this.app.setCursorMode('x');
     modal.classList.add('wvp-thermal-minimized');
-    this.updateCursorPickReadout();
-  }
-
-  private exitCursorPickMode(applyCursors: boolean): void {
-    const modal = document.getElementById('thermalModal');
-    this.cursorPickActive = false;
-    if (modal) modal.classList.remove('wvp-thermal-minimized');
-    if (applyCursors) {
-      const tab = this.app.getActiveTab();
-      if (!tab || !tab.cursors.enabled || tab.cursors.x1 === null || tab.cursors.x2 === null) {
-        this.app.showToast('请先在波形区拖拽设置 X1 与 X2 游标。', 'warn');
-      } else {
-        const gateIdByTab: Record<WorkbenchTabKey, string> = {
-          deconv: 'thermGateSelect',
-          loss: 'thermLossGateSelect',
-          soa: 'thermSoaGateSelect',
-          foc: 'focGateSelect',
-          dpt: 'dptGateSelect',
+    if (!this.scopeCursorPicker.start(tab => {
+      this.cursorPickActive = false;
+      modal.classList.remove('wvp-thermal-minimized');
+      if (tab) {
+        const gateIds: Record<WorkbenchTabKey, string> = {
+          deconv: 'thermGateSelect', loss: 'thermLossGateSelect', soa: 'thermSoaGateSelect',
+          foc: 'focGateSelect', dpt: 'dptGateSelect',
         };
-        const gateSel = document.getElementById(gateIdByTab[this.activeTab]) as HTMLSelectElement | null;
-        if (gateSel) {
-          gateSel.value = 'cursors';
-          gateSel.dispatchEvent(new Event('change', { bubbles: true }));
+        const gate = document.getElementById(gateIds[this.activeTab]) as HTMLSelectElement | null;
+        if (gate) {
+          gate.value = 'cursors';
+          gate.dispatchEvent(new Event('change', { bubbles: true }));
         }
-        const xMin = Math.min(tab.cursors.x1, tab.cursors.x2);
-        const xMax = Math.max(tab.cursors.x1, tab.cursors.x2);
-        this.app.showToast(`已将时间门控锁定至游标区间 [${formatEng(xMin, 's', 3)} ~ ${formatEng(xMax, 's', 3)}]`, 'info');
       }
+      this.scopeFieldBinder.refreshAllStatuses();
+      requestAnimationFrame(() => this.redrawActivePlots());
+    })) {
+      this.cursorPickActive = false;
+      modal.classList.remove('wvp-thermal-minimized');
+      this.app.showToast('请先打开波形。', 'warn');
     }
-    requestAnimationFrame(() => this.redrawActivePlots());
   }
 
   public switchFocAnalysisMode(mode: 'steady' | 'transient' | 'stall' | 'mission' | 'derating'): void {
@@ -829,82 +814,37 @@ export class ThermalWorkbenchController {
     else if (titleEl) titleEl.title = isPad ? '焊盘到环境的等效热网络，输出为 Tpad，不是真实芯片结温。' : '基于已导入/反演热网络的结温估算；仍需器件数据与实测验证。';
   }
 
-  private resolveQuickMeasOverride(
-    slot: 'volt' | 'curr',
-    tab: TabState | null,
-    chId: string,
-    gate: 'entire' | 'view' | 'cursors'
-  ): {
-    metric: ScopeStatMetric;
-    rawVal: number | null;
-    unit: string;
-    scaledValue: number | null;
-    scale: number;
-    stats: ReturnType<typeof computeScopeChannelQuickStats>;
-    tooltip: string;
-  } | null {
-    const ov = this.quickMeasOverrides[slot];
-    if (!ov) return null;
-    if (!tab || !chId || chId === '__const__' || ov.tabId !== tab.id || ov.channelId !== chId || !tab.channels[chId]) {
+  private resolveQuickMeasOverride(slot: 'volt' | 'curr', tab: TabState | null, channelId: string) {
+    const override = this.quickMeasOverrides[slot];
+    if (override && (override.tabId !== tab?.id || override.channelId !== channelId || !tab.channels[channelId])) {
       this.quickMeasOverrides[slot] = null;
-      return null;
     }
-    const ch = tab.channels[chId];
-    const stats = computeScopeChannelQuickStats(tab, chId, gate);
-    const rawVal = stats.valid ? pickScopeStatValue(stats, ov.metric) : null;
-    const targetUnit = slot === 'volt' ? 'V' : 'A';
-    const scale = parseSiUnitScale(ch.unit, targetUnit, ch.name);
-    const scaledValue = rawVal !== null && Number.isFinite(rawVal) ? rawVal * scale : null;
-    const gateLabel = gate === 'cursors' ? '游标区间 X1–X2' : gate === 'view' ? '当前视口' : '整段记录';
-    const convertedText =
-      scaledValue !== null && Math.abs(scale - 1) > 1e-9
-        ? `${Number(scaledValue.toPrecision(5))} ${targetUnit}`
-        : undefined;
-    const tooltip = stats.valid
-      ? formatQuickMeasHoverTooltip({
-          metric: ov.metric,
-          rawValue: rawVal,
-          unit: stats.unit,
-          channelName: stats.channelName,
-          gateLabel,
-          convertedText,
-          actionHint: '点击重选或恢复逐点积分',
-        })
-      : `已选：${SCOPE_STAT_LABELS[ov.metric]}（${stats.error || '当前区间不可用'}）`;
-
-    return {
-      metric: ov.metric,
-      rawVal,
-      unit: stats.unit,
-      scaledValue,
-      scale,
-      stats,
-      tooltip,
-    };
+    return this.quickMeasOverrides[slot];
   }
 
   private syncQuickMeasButtonUI(slot: 'volt' | 'curr'): void {
+    const isVolt = slot === 'volt';
     const tab = this.app.getActiveTab();
-    const selId = slot === 'volt' ? 'thermVoltChSelect' : 'thermCurrChSelect';
-    const btnId = slot === 'volt' ? 'thermVoltQuickMeasBtn' : 'thermCurrQuickMeasBtn';
-    const chId = (document.getElementById(selId) as HTMLSelectElement | null)?.value || '';
-    const btn = document.getElementById(btnId) as HTMLButtonElement | null;
-    if (!btn) return;
-
-    const hasCh = Boolean(tab && chId && chId !== '__const__' && tab.channels[chId]);
-    btn.disabled = !hasCh;
-
-    const gate = ((document.getElementById('thermGateSelect') as HTMLSelectElement | null)?.value || 'entire') as
-      | 'entire'
-      | 'view'
-      | 'cursors';
-    const resolved = hasCh ? this.resolveQuickMeasOverride(slot, tab, chId, gate) : null;
-    btn.classList.toggle('is-selected', Boolean(resolved));
-    btn.setAttribute(
-      'data-tooltip',
-      resolved ? resolved.tooltip : '快速查看并选择该通道最大/最小/平均/平均绝对值'
-    );
-    refreshDelayedTooltipIfVisible(btn);
+    const chId = (document.getElementById(isVolt ? 'thermVoltChSelect' : 'thermCurrChSelect') as HTMLSelectElement)?.value || '';
+    const override = this.resolveQuickMeasOverride(slot, tab, chId);
+    const btn = document.getElementById(isVolt ? 'thermVoltQuickMeasBtn' : 'thermCurrQuickMeasBtn') as HTMLButtonElement | null;
+    const note = document.getElementById(isVolt ? 'thermVoltSourceNote' : 'thermCurrSourceNote');
+    if (btn) {
+      btn.disabled = !tab?.channels[chId];
+      btn.classList.toggle('is-selected', Boolean(override));
+      btn.setAttribute('data-tooltip', override?.source || '查看统计量');
+      refreshDelayedTooltipIfVisible(btn);
+    }
+    if (note) {
+      note.textContent = override
+        ? '恒定 ' + formatQuickStatValue(override.value, isVolt ? 'V' : 'A') + ' · ' + SCOPE_STAT_SHORT[override.metric]
+        : tab?.channels[chId] ? '使用波形' : '';
+      note.title = override?.source || '';
+      note.hidden = !note.textContent;
+    }
+    const restore = document.getElementById('thermRestoreWavePowerBtn');
+    const mode = (document.getElementById('thermPowerModeSelect') as HTMLSelectElement)?.value;
+    if (restore) restore.hidden = mode !== 'auto_vi' || !Object.values(this.quickMeasOverrides).some(Boolean);
   }
 
   private syncConstViInputsUI(): void {
@@ -942,62 +882,37 @@ export class ThermalWorkbenchController {
       | 'view'
       | 'cursors';
     const stats = computeScopeChannelQuickStats(tab, channelId, gate);
-    const gateLabel = gate === 'cursors' ? '游标区间 (X1–X2)' : gate === 'view' ? '当前视口' : '整段记录';
-    const activeMetric =
-      this.quickMeasOverrides[slot]?.tabId === tab.id && this.quickMeasOverrides[slot]?.channelId === channelId
-        ? this.quickMeasOverrides[slot]!.metric
-        : null;
-
+    const gateLabel = gate === 'cursors' ? '光标区间' : gate === 'view' ? '视口' : '整段';
+    const active = this.resolveQuickMeasOverride(slot, tab, channelId);
+    const quantity = slot === 'volt' ? 'V' : 'I';
+    const unit = slot === 'volt' ? 'V' : 'A';
+    const kind = slot === 'volt' ? 'voltage' : 'current';
     const pop = document.createElement('div');
     pop.id = 'wvpThermalQuickMeasPopover';
     pop.dataset.anchorId = anchorBtn.id;
     pop.className = 'wvp-quick-meas-popover';
+    pop.setAttribute('role', 'dialog');
+    pop.setAttribute('aria-label', '选择恒定 ' + quantity);
 
-    const metricKeys: ScopeStatMetric[] = ['max', 'min', 'average', 'absAverage'];
-    const bodyHtml = stats.valid
-      ? `<div class="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums my-2">
-          ${metricKeys
-            .map((m) => {
-              const val = pickScopeStatValue(stats, m);
-              const isSelected = activeMetric === m;
-              return `
-                <button type="button" data-qm-metric="${m}" aria-pressed="${isSelected}" class="wvp-quick-meas-option ${
-                isSelected ? 'is-selected' : ''
-              }">
-                  <div class="flex items-center justify-between gap-1 font-sans text-[10px] text-fg-muted">
-                    <span>${escapeHtml(SCOPE_STAT_LABELS[m])}</span>
-                    ${isSelected ? '<span class="text-accent font-semibold">✓</span>' : ''}
-                  </div>
-                  <div class="font-semibold mt-0.5 ${isSelected ? 'text-accent' : 'text-fg'}">${escapeHtml(
-                formatQuickStatValue(val, stats.unit)
-              )}</div>
-                </button>
-              `;
-            })
-            .join('')}
-        </div>`
-      : `<div class="my-2 text-[11px] text-rose-500">${escapeHtml(stats.error || '当前区间无有效数据。')}</div>`;
+    const cards = stats.valid
+      ? SCOPE_QUICK_METRICS.map(metric => {
+          const label = escapeHtml(SCOPE_STAT_SHORT[metric]);
+          const value = escapeHtml(formatQuickStatValue(pickScopeStatValue(stats, metric), stats.unit));
+          return '<button type="button" data-qm-metric="' + metric + '" aria-pressed="false" class="wvp-quick-meas-option">' +
+            '<span class="block text-fg-muted">' + label + '</span><strong class="font-mono">' + value + '</strong></button>';
+        }).join('')
+      : '<span class="text-fg-muted">' + escapeHtml(stats.error || '区间无有效数据') + '</span>';
 
-    const footerLeftHtml = activeMetric
-      ? `<button type="button" class="wvp-qm-clear text-[10px] text-accent hover:underline cursor-pointer">恢复逐点积分</button>`
-      : `<span class="text-[10px] text-fg-muted">点击数值可直接选用；默认按 V×I 积分</span>`;
-
-    pop.innerHTML = `
-      <div class="flex items-start justify-between gap-2 border-b border-line pb-1.5">
-        <div class="min-w-0">
-          <div class="font-mono font-semibold text-fg truncate" title="${escapeHtml(stats.channelName)}">${escapeHtml(stats.channelName)}</div>
-          <div class="font-mono text-[10px] text-fg-muted">${escapeHtml(gateLabel)}${
-      stats.valid ? ` · ${escapeHtml(formatTimeRangeSummary(stats.timeStart, stats.timeEnd))}` : ''
-    }</div>
-        </div>
-        <button type="button" class="wvp-qm-close text-fg-muted hover:text-fg text-xs cursor-pointer leading-none px-1" aria-label="关闭快速测量">✕</button>
-      </div>
-      ${bodyHtml}
-      <div class="flex items-center justify-between gap-2 pt-1">
-        ${footerLeftHtml}
-        <button type="button" class="wvp-qm-open-measure wvp-btn px-2 py-0.5 rounded-xs text-[10px] font-medium cursor-pointer shrink-0">在 Measure 中打开</button>
-      </div>
-    `;
+    pop.innerHTML =
+      '<div class="flex items-start justify-between gap-2 border-b border-line pb-1.5">' +
+        '<div class="min-w-0"><div class="font-semibold truncate text-fg" title="' + escapeHtml(stats.channelName) + '">' +
+        escapeHtml(stats.channelName) + '</div><div class="wvp-scope-source">' + gateLabel +
+        (stats.valid ? ' · ' + escapeHtml(formatTimeRangeSummary(stats.timeStart, stats.timeEnd)) : '') + '</div></div>' +
+        '<button type="button" class="wvp-scope-icon-btn wvp-qm-close" aria-label="关闭统计">✕</button></div>' +
+      '<div class="wvp-quick-stat-grid my-2">' + cards + '</div>' +
+      '<div class="flex flex-wrap items-center justify-end gap-2">' +
+        (active ? '<button type="button" class="wvp-btn rounded px-2 py-1 wvp-qm-clear">恢复此通道波形</button>' : '') +
+        '<button type="button" data-qm-confirm class="dyno-btn-primary rounded-xs px-2 py-1 text-[11px]" disabled>设为恒定 ' + quantity + '</button></div>';
 
     document.body.appendChild(pop);
 
@@ -1016,43 +931,35 @@ export class ThermalWorkbenchController {
     pop.style.left = `${Math.round(left)}px`;
     pop.style.top = `${Math.round(top)}px`;
 
-    pop.querySelectorAll<HTMLButtonElement>('[data-qm-metric]').forEach((optBtn) => {
-      optBtn.addEventListener('click', () => {
-        const metric = optBtn.dataset.qmMetric as ScopeStatMetric;
-        this.quickMeasOverrides[slot] = { tabId: tab.id, channelId, metric };
-        this.syncQuickMeasButtonUI(slot);
-        if ((document.getElementById('thermPowerModeSelect') as HTMLSelectElement)?.value === 'auto_vi') {
-          this.computeAndApplyViPower(false);
-        }
-        const chosenVal = pickScopeStatValue(stats, metric);
-        const slotLabel = slot === 'volt' ? '电压通道 V' : '电流通道 I';
-        this.app.showToast(
-          `${slotLabel} 已选用「${SCOPE_STAT_LABELS[metric]}」= ${formatQuickStatValue(chosenVal, stats.unit)}`,
-          'info'
-        );
-        this.hideQuickMeasurePopover();
+    let draft: { metric: ScopeStatMetric; value: number } | null = null;
+    const confirm = pop.querySelector<HTMLButtonElement>('[data-qm-confirm]')!;
+    const buttons = pop.querySelectorAll<HTMLButtonElement>('[data-qm-metric]');
+    for (const button of buttons) {
+      button.addEventListener('click', () => {
+        const metric = button.dataset.qmMetric as ScopeStatMetric;
+        const converted = convertScopeStatToTargetUnit(pickScopeStatValue(stats, metric), stats.unit, kind);
+        if (!converted.valid || converted.value === null) return;
+        draft = { metric, value: converted.value };
+        for (const card of buttons) card.setAttribute('aria-pressed', String(card === button));
+        confirm.disabled = false;
+        confirm.textContent = '设为恒定 ' + quantity + ' · ' + formatQuickStatValue(draft.value, unit);
       });
+    }
+    confirm.addEventListener('click', () => {
+      const select = document.getElementById(slot === 'volt' ? 'thermVoltChSelect' : 'thermCurrChSelect') as HTMLSelectElement;
+      if (!draft || this.app.getActiveTab()?.id !== tab.id || select.value !== channelId) return;
+      const source = [stats.channelName, SCOPE_STAT_SHORT[draft.metric], gateLabel,
+        formatTimeRangeSummary(stats.timeStart, stats.timeEnd), formatQuickStatValue(draft.value, unit)].join(' · ');
+      this.quickMeasOverrides[slot] = { tabId: tab.id, channelId, ...draft, source };
+      this.hideQuickMeasurePopover();
+      this.computeAndApplyViPower(false);
     });
-
     pop.querySelector('.wvp-qm-clear')?.addEventListener('click', () => {
       this.quickMeasOverrides[slot] = null;
-      this.syncQuickMeasButtonUI(slot);
-      if ((document.getElementById('thermPowerModeSelect') as HTMLSelectElement)?.value === 'auto_vi') {
-        this.computeAndApplyViPower(false);
-      }
-      this.app.showToast('已恢复按波形逐点积分', 'info');
       this.hideQuickMeasurePopover();
+      this.computeAndApplyViPower(false);
     });
-
     pop.querySelector('.wvp-qm-close')?.addEventListener('click', () => this.hideQuickMeasurePopover());
-    pop.querySelector('.wvp-qm-open-measure')?.addEventListener('click', () => {
-      this.hideQuickMeasurePopover();
-      const modal = document.getElementById('thermalModal');
-      if (modal && !modal.classList.contains('tool-dockable')) {
-        this.closeModal();
-      }
-      window.dispatchEvent(new CustomEvent('wvp-open-measure-channel', { detail: { channelId } }));
-    });
   }
 
   private syncPowerSourceUI(autoCompute: boolean = false): void {
@@ -1074,7 +981,7 @@ export class ThermalWorkbenchController {
     calcViBtn?.classList.toggle('hidden', !isVi);
     injectPBtn?.classList.toggle('hidden', !isVi);
     readPBtn?.classList.toggle('hidden', !isPwrCh);
-    if (powerInp) powerInp.readOnly = false;
+    if (powerInp) powerInp.readOnly = isVi;
     this.syncConstViInputsUI();
 
     if (autoCompute) {
@@ -1125,47 +1032,47 @@ export class ThermalWorkbenchController {
     const iConstVal = parseFloat((document.getElementById('thermConstCurrInput') as HTMLInputElement)?.value || '');
 
     const metaEl = document.getElementById('thermViPowerMeta');
-    if (!tab) {
-      if (metaEl) metaEl.innerText = 'Auto V×I: 请先加载波形文件。';
-      if (showToast) this.app.showToast('Load a capture tab first.', 'warn');
+    const inp = document.getElementById('thermPowerWInput') as HTMLInputElement | null;
+    this.lastViPowerResult = null;
+    const fail = (message: string) => {
+      if (metaEl) {
+        metaEl.textContent = message;
+        metaEl.title = '';
+      }
+      if (inp) inp.value = '';
+      if (showToast) this.app.showToast(message, 'warn');
       return null;
+    };
+    this.syncConstViInputsUI();
+    if (!tab) return fail('请先加载波形文件。');
+    if (!vIsConst && (!vCh || !convertScopeStatToTargetUnit(1, vCh.unit, 'voltage').valid)) {
+      return fail('请选择电压通道（V、mV 等）或恒定 V。');
     }
-    if ((!vIsConst && !vCh) || (!iIsConst && !iCh)) {
-      if (metaEl) metaEl.innerText = 'Auto V×I: 请选择有效的电压/电流波形或切换到恒定值 (Const)。';
-      if (showToast) this.app.showToast('Select valid V / I channels or switch to Const.', 'warn');
-      return null;
+    if (!iIsConst && (!iCh || !convertScopeStatToTargetUnit(1, iCh.unit, 'current').valid)) {
+      return fail('请选择电流通道（A、mA 等）或恒定 I。');
     }
-    if ((vIsConst && !isFinite(vConstVal)) || (iIsConst && !isFinite(iConstVal))) {
-      if (metaEl) metaEl.innerText = 'Auto V×I: 恒定电压/电流数值无效。';
-      if (showToast) this.app.showToast('Enter a finite constant Voltage/Current value.', 'warn');
-      return null;
+    if ((vIsConst && !Number.isFinite(vConstVal)) || (iIsConst && !Number.isFinite(iConstVal))) {
+      return fail('请输入有效的恒定电压或电流。');
     }
-
     const tId = (document.getElementById('thermTempChSelect') as HTMLSelectElement)?.value;
     const gateRefCh = vCh || iCh || (tId ? tab.channels[tId] : undefined);
     const gate = ((document.getElementById('thermGateSelect') as HTMLSelectElement)?.value || 'entire') as 'entire' | 'view' | 'cursors';
-    const vOverride = !vIsConst && vCh ? this.resolveQuickMeasOverride('volt', tab, vCh.id, gate) : null;
-    const iOverride = !iIsConst && iCh ? this.resolveQuickMeasOverride('curr', tab, iCh.id, gate) : null;
-    this.syncQuickMeasButtonUI('volt');
-    this.syncQuickMeasButtonUI('curr');
-
-    if (vOverride && (!vOverride.stats.valid || vOverride.scaledValue === null || !isFinite(vOverride.scaledValue))) {
-      if (metaEl) metaEl.innerText = `Auto V×I: 电压通道所选统计失效 (${vOverride.stats.error || '无有效数据'})。`;
-      if (showToast) this.app.showToast(vOverride.stats.error || 'Voltage stat unavailable.', 'warn');
-      return null;
-    }
-    if (iOverride && (!iOverride.stats.valid || iOverride.scaledValue === null || !isFinite(iOverride.scaledValue))) {
-      if (metaEl) metaEl.innerText = `Auto V×I: 电流通道所选统计失效 (${iOverride.stats.error || '无有效数据'})。`;
-      if (showToast) this.app.showToast(iOverride.stats.error || 'Current stat unavailable.', 'warn');
-      return null;
-    }
+    if (gate === 'cursors' && !hasActiveXCursorWindow(tab)) return fail('请先设置有效的 X1–X2 区间。');
+    const vOverride = this.resolveQuickMeasOverride('volt', tab, vId);
+    const iOverride = this.resolveQuickMeasOverride('curr', tab, iId);
+    const fixedV = vIsConst ? vConstVal : vOverride?.value;
+    const fixedI = iIsConst ? iConstVal : iOverride?.value;
+    const modeLabel = fixedV === undefined && fixedI === undefined
+      ? '逐点 V(t) × I(t)'
+      : [fixedV === undefined ? 'V(t)' : '恒定 ' + formatQuickStatValue(fixedV, 'V'),
+        fixedI === undefined ? 'I(t)' : '恒定 ' + formatQuickStatValue(fixedI, 'A')].join(' × ');
 
     const rng = gateRefCh ? getChannelGateRange(tab, gateRefCh, gate) : {};
     const stepOnset = this.getDetectedStepOnsetTime(tab);
     try {
       const res = computePowerFromVISources(
-        vIsConst ? { constantValue: vConstVal } : vOverride ? { constantValue: vOverride.scaledValue! } : { channel: vCh },
-        iIsConst ? { constantValue: iConstVal } : iOverride ? { constantValue: iOverride.scaledValue! } : { channel: iCh },
+        fixedV === undefined ? { channel: vCh } : { constantValue: fixedV },
+        fixedI === undefined ? { channel: iCh } : { constantValue: fixedI },
         {
           tStart: rng.tStart,
           tEnd: rng.tEnd,
@@ -1173,56 +1080,26 @@ export class ThermalWorkbenchController {
           useAbsPower: true,
         }
       );
-      this.lastViPowerResult = res;
-      const inp = document.getElementById('thermPowerWInput') as HTMLInputElement | null;
       const chosenPower = res.pStepActiveW > 1e-6 ? res.pStepActiveW : res.pGateMeanW;
-      const validPower = isFinite(chosenPower) && chosenPower > 1e-9;
-      if (inp) {
-        inp.value = validPower
-          ? chosenPower >= 10
-            ? chosenPower.toFixed(3)
-            : chosenPower.toPrecision(4)
-          : '0';
+      if (!Number.isFinite(chosenPower) || chosenPower <= 1e-9) {
+        return fail(modeLabel + ' · ΔP 无效，请检查通道与区间。');
       }
-      const vLabel = vIsConst
-        ? `Const ${vConstVal} V`
-        : vOverride
-        ? `${vCh!.name}[${SCOPE_STAT_LABELS[vOverride.metric].split(' ')[0]} ${formatQuickStatValue(vOverride.rawVal, vOverride.unit)}]`
-        : `${vCh!.name}(×${res.vUnitScale})`;
-      const iLabel = iIsConst
-        ? `Const ${iConstVal} A`
-        : iOverride
-        ? `${iCh!.name}[${SCOPE_STAT_LABELS[iOverride.metric].split(' ')[0]} ${formatQuickStatValue(iOverride.rawVal, iOverride.unit)}]`
-        : `${iCh!.name}(×${res.iUnitScale})`;
-      if (!validPower) {
-        if (metaEl) {
-          metaEl.innerText = `V×I 功率无效 (${vLabel} · ${iLabel} → ${isFinite(chosenPower) ? chosenPower.toFixed(4) : 'NaN'} W ≤ 0)，请检查所选通道与区间。`;
-        }
-        if (showToast) {
-          this.app.showToast('Auto V×I computed power <= 0 W; please check V / I channels.', 'warn');
-        }
-        return null;
-      }
+      this.lastViPowerResult = res;
+      if (inp) inp.value = chosenPower >= 10 ? chosenPower.toFixed(3) : chosenPower.toPrecision(4);
       if (metaEl) {
-        const idleNote =
-          res.activeFraction < 0.96
-            ? ` · 有效阶跃占比 ${(res.activeFraction * 100).toFixed(1)}% (已剔除阶跃前待机)`
-            : '';
-        metaEl.innerText = `V×I 已计算: ${vLabel} · ${iLabel} → ΔP_step = ${res.pStepActiveW.toFixed(3)} W (Gate均 ${res.pGateMeanW.toFixed(3)} W · Peak ${res.pPeakW.toFixed(2)} W · E=${formatEng(res.energyJ, 'J', 3)})${idleNote}`;
+        const details = [
+          '区间均值 ' + res.pGateMeanW.toFixed(3) + ' W',
+          '峰值 ' + res.pPeakW.toFixed(2) + ' W',
+          '能量 ' + formatEng(res.energyJ, 'J', 3),
+          '有效阶跃 ' + (res.activeFraction * 100).toFixed(1) + '%',
+        ].join(' · ');
+        metaEl.textContent = modeLabel + '  →  ΔP ' + chosenPower.toFixed(3) + ' W';
+        metaEl.title = [vOverride?.source || vCh?.name, iOverride?.source || iCh?.name, details].filter(Boolean).join(' · ');
       }
-      if (showToast) {
-        this.app.showToast(
-          `Auto V×I: ΔP_step = ${res.pStepActiveW.toFixed(3)} W (${vLabel} × ${iLabel})`,
-          'info'
-        );
-      }
+      if (showToast) this.app.showToast(modeLabel + ' · ΔP ' + chosenPower.toFixed(3) + ' W', 'info');
       return res;
-    } catch (err: any) {
-      const inp = document.getElementById('thermPowerWInput') as HTMLInputElement | null;
-      if (inp) inp.value = '0';
-      if (metaEl) metaEl.innerText = `V×I 计算失败: ${err?.message || err}`;
-      if (showToast) this.app.showToast(`V×I calculation failed: ${err?.message || err}`, 'warn');
-      return null;
+    } catch (err) {
+      return fail('V×I 计算失败 · ' + (err instanceof Error ? err.message : String(err)));
     }
   }
 
@@ -1231,6 +1108,7 @@ export class ThermalWorkbenchController {
     const chId = (document.getElementById('thermPowerChSelect') as HTMLSelectElement)?.value;
     const ch = tab?.channels[chId];
     const metaEl = document.getElementById('thermViPowerMeta');
+    if (metaEl) metaEl.title = '';
     const inp = document.getElementById('thermPowerWInput') as HTMLInputElement | null;
     if (!tab || !ch) {
       if (inp) inp.value = '0';
@@ -1267,16 +1145,77 @@ export class ThermalWorkbenchController {
     return meanDissW;
   }
 
+  private bindThermalJsonTemplates(): void {
+    const bind = (prefix: string, fileName: string, template: () => unknown, apply: (text: string) => void) => {
+      const input = document.getElementById(prefix + 'File') as HTMLInputElement | null;
+      document.getElementById(prefix + 'Template')?.addEventListener('click', () => {
+        const url = URL.createObjectURL(new Blob([JSON.stringify(template(), null, 2)], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = fileName;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      });
+      document.getElementById(prefix + 'Import')?.addEventListener('click', () => input?.click());
+      input?.addEventListener('change', async () => {
+        const file = input.files?.[0];
+        input.value = '';
+        if (!file) return;
+        try {
+          apply(await file.text());
+        } catch (error) {
+          this.app.showToast(error instanceof Error ? error.message : '导入 JSON 失败。', 'error');
+        }
+      });
+    };
+    bind('thermSoaJson', 'wave-test-soa-curves-template.json', createSoaCurveImportTemplate, text => {
+      const imported = parseSoaCurveImport(text);
+      this.soaCurveSet = imported;
+      this.scopeFieldBinder.clearBinding('thermSoaVdsMaxInput');
+      this.lastSoaResult = null;
+      this.lastSoaVdsChId = '';
+      const badge = document.getElementById('thermSoaStatusBadge');
+      if (badge) {
+        badge.className = 'wvp-alert-warn border px-2.5 py-0.5 font-mono text-xs font-semibold rounded-xs';
+        badge.textContent = '待评估';
+      }
+      for (const id of ['thermSoaMaxUtil', 'thermSoaMinMargin', 'thermSoaWorstPoint']) {
+        const field = document.getElementById(id);
+        if (field) field.textContent = '—';
+      }
+      const jump = document.getElementById('thermSoaJumpBtn') as HTMLButtonElement | null;
+      if (jump) jump.disabled = true;
+      this.populateSoaPresets();
+      this.renderSoaBreakpointTable();
+      this.drawSoaCanvas();
+      this.app.showToast('已导入 SOA 拐点 · ' + imported.name, 'info');
+    });
+    bind('focMosJson', 'wave-test-mosfet-switching-template.json', createMosfetSwitchingTemplate, text => {
+      const imported = parseMosfetSwitchingImport(text);
+      const controls = imported.map(({ id, value }) => {
+        const input = document.getElementById(id);
+        if (!(input instanceof HTMLInputElement)) throw new Error('找不到对应参数输入框。');
+        return { input, value };
+      });
+      for (const { input, value } of controls) {
+        if (typeof value === 'boolean') input.checked = value;
+        else input.value = value === null ? '' : String(value);
+      }
+      const ids = imported.map(field => field.id);
+      this.scopeFieldBinder.clearBindings(ids);
+      this.onFocParametersChanged(ids);
+      this.app.showToast('已导入 ' + imported.length + ' 项 MOSFET 参数', 'info');
+    });
+  }
+
   private bindEvents(): void {
+    this.bindThermalJsonTemplates();
     document.getElementById('thermCloseTopBtn')?.addEventListener('click', () => this.closeModal());
     document.getElementById('thermCloseBottomBtn')?.addEventListener('click', () => this.closeModal());
 
     // Floating Cursor-Pick & Viewport Resize Sync
     document.getElementById('thermPickCursorsHeaderBtn')?.addEventListener('click', () => this.enterCursorPickMode());
-    document.getElementById('thermApplyCursorPickBtn')?.addEventListener('click', () => this.exitCursorPickMode(true));
-    document.getElementById('thermCancelCursorPickBtn')?.addEventListener('click', () => this.exitCursorPickMode(false));
     window.addEventListener('wvp-scope-hud-sync', () => {
-      if (this.cursorPickActive) this.updateCursorPickReadout();
       if (this.quickMeasOverrides.volt) this.syncQuickMeasButtonUI('volt');
       if (this.quickMeasOverrides.curr) this.syncQuickMeasButtonUI('curr');
     });
@@ -1383,6 +1322,12 @@ export class ThermalWorkbenchController {
       const chId = (document.getElementById('thermCurrChSelect') as HTMLSelectElement | null)?.value || '';
       this.openChannelQuickMeasurePopover(e.currentTarget as HTMLElement, chId, 'curr');
     });
+    document.getElementById('thermRestoreWavePowerBtn')?.addEventListener('click', () => {
+      this.quickMeasOverrides.volt = null;
+      this.quickMeasOverrides.curr = null;
+      this.hideQuickMeasurePopover();
+      this.computeAndApplyViPower(false);
+    });
     document.addEventListener('mousedown', (e) => {
       const pop = document.getElementById('wvpThermalQuickMeasPopover');
       if (!pop) return;
@@ -1460,7 +1405,10 @@ export class ThermalWorkbenchController {
         this.enterCursorPickMode();
         return;
       }
-      if (gateSel) gateSel.value = 'cursors';
+      if (gateSel) {
+        gateSel.value = 'cursors';
+        gateSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
       const xMin = Math.min(tab.cursors.x1, tab.cursors.x2);
       const xMax = Math.max(tab.cursors.x1, tab.cursors.x2);
       this.app.showToast(`热门控已锁定至 X1~X2 游标 [${formatEng(xMin, 's', 3)} ~ ${formatEng(xMax, 's', 3)}]`, 'info');
@@ -2190,36 +2138,12 @@ export class ThermalWorkbenchController {
       'focStallRsInput',
       'focStallDutyModeSelect',
     ]);
-    const manualEswIds = new Set(['focEswInput', 'focQrrInput', 'focVrefInput', 'focIrefInput', 'focQrrIrefInput', 'focQrrReferenceVdsInput', 'focQrrReferenceDiDtInput', 'focQrrReferenceTjInput', 'focQrrReferenceVgsInput']);
     const handleFocPanelMutation = (ev: Event) => {
       const target = ev.target as HTMLElement | null;
-      if (!target || !target.id || target === benchFile) return;
-      if (manualEswIds.has(target.id) && this.useDptMatrixInFoc) {
-        this.useDptMatrixInFoc = false;
-        this.activeFocHandoffNote = '已手动修改单点 Esw/Qrr 参数，当前切换回单点标量 V/I 缩放模式。';
-      }
-      if (target.id === 'focRdsInput' || target.id === 'focRdsOperatingVgsInput' || target.id === 'focRds25ReferenceVgsInput' || target.id === 'focRdsTempCurveJsonInput') {
-        const confirmed = document.getElementById('focRdsConfirmedChk') as HTMLInputElement | null;
-        if (confirmed) confirmed.checked = false;
-      }
-      if (target.id === 'focRgonInput' || target.id === 'focRgoffInput') {
-        const confirmed = document.getElementById('focRgDesignConfirmedChk') as HTMLInputElement | null;
-        if (confirmed) confirmed.checked = false;
-      }
-      if (
-        target.closest('#focMissionProfileCard') ||
-        target.closest('#focDeratingCurveCard') ||
-        target.id.startsWith('focMission') ||
-        target.id.startsWith('focDerate')
-      ) {
-        return;
-      }
-      if (stallOnlyInputIds.has(target.id)) {
-        this.invalidateFocCaches(false);
-      } else {
-        this.invalidateFocCaches(true);
-      }
-      this.renderFocSteadyOperatingPoint();
+      if (!target?.id || target === benchFile || target.id === 'focMosJsonFile' ||
+          target.closest('#focMissionProfileCard, #focDeratingCurveCard') ||
+          target.id.startsWith('focMission') || target.id.startsWith('focDerate')) return;
+      this.onFocParametersChanged([target.id], stallOnlyInputIds.has(target.id));
     };
     const focPanel = document.getElementById('thermalPanelFoc');
     focPanel?.addEventListener('input', handleFocPanelMutation);
@@ -2381,6 +2305,8 @@ export class ThermalWorkbenchController {
     const thermalPathMode = ((document.getElementById('thermPathModeSelect') as HTMLSelectElement)?.value || 'junction_ambient') as ThermalPathMode;
     const rawPadSpread = parseFloat((document.getElementById('thermPadSpreadInput') as HTMLInputElement)?.value ?? '0');
     const padSpreadRthCPerW = Number.isFinite(rawPadSpread) ? Math.max(0, rawPadSpread) : 0;
+    if ((document.getElementById('thermPowerModeSelect') as HTMLSelectElement)?.value === 'auto_vi' &&
+        !this.computeAndApplyViPower(true)) return;
     const powerW = parseFloat((document.getElementById('thermPowerWInput') as HTMLInputElement)?.value || '');
     const gate = ((document.getElementById('thermGateSelect') as HTMLSelectElement)?.value || 'entire') as 'entire' | 'view' | 'cursors';
     const autoT0 = (document.getElementById('thermAutoT0Chk') as HTMLInputElement)?.checked ?? true;
@@ -3352,7 +3278,9 @@ export class ThermalWorkbenchController {
       opt.text = p.isCustom ? `[Custom] ${p.name}` : p.name;
       sel.appendChild(opt);
     });
-    if (this.allSoaPresets.some((p) => p.id === this.soaCurveSet.id)) {
+    if (this.soaCurveSet.id === IMPORTED_SOA_ID) {
+      sel.add(new Option(this.soaCurveSet.name + ' · 已导入', IMPORTED_SOA_ID, true, true));
+    } else if (this.allSoaPresets.some((p) => p.id === this.soaCurveSet.id)) {
       sel.value = this.soaCurveSet.id;
     } else if (this.allSoaPresets.length > 0) {
       this.soaCurveSet = cloneSoaPreset(this.allSoaPresets[0]);
@@ -4121,6 +4049,25 @@ export class ThermalWorkbenchController {
     if (mode === 'custom_qoss') return integrateQossToEossCurve(pts, '自定义 Qoss(V) 曲线');
     if (mode === 'custom_coss') return integrateCossToEossCurve(pts, '自定义 Coss(V) 曲线');
     return { kind: 'eoss_uj', points: pts, label: '自定义 Eoss(V) 曲线' };
+  }
+
+  private onFocParametersChanged(ids: string[], stallOnly = false): void {
+    const manualEsw = ['focEswInput', 'focQrrInput', 'focVrefInput', 'focIrefInput', 'focQrrIrefInput',
+      'focQrrReferenceVdsInput', 'focQrrReferenceDiDtInput', 'focQrrReferenceTjInput', 'focQrrReferenceVgsInput'];
+    if (this.useDptMatrixInFoc && ids.some(id => manualEsw.includes(id))) {
+      this.useDptMatrixInFoc = false;
+      this.activeFocHandoffNote = '已修改单点 Esw/Qrr 参数，当前切换回单点标量 V/I 缩放模式。';
+    }
+    const uncheck = (id: string) => {
+      const input = document.getElementById(id) as HTMLInputElement | null;
+      if (input) input.checked = false;
+    };
+    if (ids.some(id => ['focRdsInput', 'focRdsOperatingVgsInput', 'focRds25ReferenceVgsInput', 'focRdsTempCurveJsonInput'].includes(id))) {
+      uncheck('focRdsConfirmedChk');
+    }
+    if (ids.includes('focRgonInput') || ids.includes('focRgoffInput')) uncheck('focRgDesignConfirmedChk');
+    this.invalidateFocCaches(!stallOnly);
+    this.renderFocSteadyOperatingPoint();
   }
 
   private readFocParams(): { mos: FocMosParams; ctrl: FocControlParams; model: FocThermalModel } {
@@ -6282,9 +6229,10 @@ export class ThermalWorkbenchController {
 
 export function initThermalWorkbench(
   app: OscilloscopeApp,
-  bindOpenButton: boolean = true
+  bindOpenButton: boolean = true,
+  cursorPicker = new ScopeCursorPicker(app)
 ): ThermalWorkbenchController {
-  const ctrl = new ThermalWorkbenchController(app);
+  const ctrl = new ThermalWorkbenchController(app, cursorPicker);
   if (bindOpenButton) {
     document.getElementById('openThermalModalBtn')?.addEventListener('click', () => ctrl.openModal());
   }
