@@ -16,6 +16,7 @@ import {
 import { MotorParams } from '../../modules/focDyno/motorPhysics';
 import { TabState } from '../../types/models';
 import { SmoothNumberInput } from './SmoothNumberInput';
+import { ScopeBoundNumberField, useScopeFieldBindings } from './ScopeBoundNumberField';
 
 interface Tab4DynamicPmsmProps {
   baseParams: MotorParams;
@@ -28,6 +29,7 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
   onSendTabToScope,
   onNotify,
 }) => {
+  const { clearBindings } = useScopeFieldBindings();
   const [ldMh, setLdMh] = useState<number>(() => Math.max(0.02, baseParams.lLLmH * 0.5));
   const [lqMh, setLqMh] = useState<number>(() => Math.max(0.02, baseParams.lLLmH * 0.5));
   const [jKgM2, setJKgM2] = useState<number>(6.5e-5);
@@ -122,6 +124,7 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
     if (p.paramsPatch.tCoulombNm !== undefined) setTCoulomb(p.paramsPatch.tCoulombNm);
     if (p.paramsPatch.vBusV !== undefined) setVBusV(p.paramsPatch.vBusV);
     if (p.paramsPatch.iMaxA !== undefined) setIMaxA(p.paramsPatch.iMaxA);
+    clearBindings(['tab4.vBusV', 'tab4.iMaxA']);
     if (p.paramsPatch.controlMode !== undefined) setControlMode(p.paramsPatch.controlMode);
     setDurationSec(p.config.durationSec);
     setScenario(p.config.scenario);
@@ -234,9 +237,35 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
             <div className="font-mono dyno-text-secondary">{fluxMapFileName} · {fluxMap.idAxisA.length}×{fluxMap.iqAxisA.length} 网格 · {fluxMap.provenance} · Id [{fluxMap.idAxisA[0]}, {fluxMap.idAxisA[fluxMap.idAxisA.length - 1]}] A · Iq [{fluxMap.iqAxisA[0]}, {fluxMap.iqAxisA[fluxMap.iqAxisA.length - 1]}] A · 参考温度 {fluxMap.referenceTemperatureC ?? '未指定'}°C</div>
           ) : <div className="dyno-text-muted">未导入时使用线性 ψd=ψf+Ld·Id、ψq=Lq·Iq 参数模型。模板中的数值仅用于验证导入流程，不是实际电机数据。</div>}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <label className="block"><span className="mb-1 block text-[11px] dyno-text-muted">绕组温度 (°C)</span><SmoothNumberInput value={windingTempC} step={5} precision={1} onChange={setWindingTempC} className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs" /></label>
+            <label className="block">
+              <span className="mb-1 block text-[11px] dyno-text-muted">绕组温度 (°C)</span>
+              <ScopeBoundNumberField
+                fieldId="tab4.windingTempC"
+                label="绕组温度"
+                kind="temperature"
+                targetUnit="°C"
+                value={windingTempC}
+                step={5}
+                precision={1}
+                onChange={setWindingTempC}
+                className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs"
+              />
+            </label>
             <label className="block"><span className="mb-1 block text-[11px] dyno-text-muted">Rs 温度系数 (ppm/°C)</span><SmoothNumberInput value={rsTempCoeffPpmPerC} min={0} step={100} precision={0} onChange={setRsTempCoeffPpmPerC} className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs" /></label>
-            <label className="block"><span className="mb-1 block text-[11px] dyno-text-muted">磁体温度 (°C)</span><SmoothNumberInput value={magnetTempC} step={5} precision={1} onChange={setMagnetTempC} className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs" /></label>
+            <label className="block">
+              <span className="mb-1 block text-[11px] dyno-text-muted">磁体温度 (°C)</span>
+              <ScopeBoundNumberField
+                fieldId="tab4.magnetTempC"
+                label="磁体温度"
+                kind="temperature"
+                targetUnit="°C"
+                value={magnetTempC}
+                step={5}
+                precision={1}
+                onChange={setMagnetTempC}
+                className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs"
+              />
+            </label>
             <label className="block"><span className="mb-1 block text-[11px] dyno-text-muted">ψf 温度系数 (ppm/°C，线性模型)</span><SmoothNumberInput value={psiTempCoeffPpmPerC} step={100} precision={0} onChange={setPsiTempCoeffPpmPerC} disabled={!!fluxMap} className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs disabled:opacity-40" /></label>
           </div>
           <div className="dyno-text-muted">3930 ppm/°C 仅为铜绕组常用起始假设，可按实际导线材料修正；非线性磁链 Map 温度不匹配时拒绝运行，不做温度外推。</div>
@@ -262,11 +291,33 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
           </label>
           <label className="block">
             <span className="mb-1 block text-[11px] dyno-text-muted">母线 Vbus (V)</span>
-            <SmoothNumberInput value={vBusV} min={2} step={1} precision={1} onChange={setVBusV} className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs" />
+            <ScopeBoundNumberField
+              fieldId="tab4.vBusV"
+              label="母线 Vbus"
+              kind="voltage"
+              targetUnit="V"
+              value={vBusV}
+              min={2}
+              step={1}
+              precision={1}
+              onChange={setVBusV}
+              className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs"
+            />
           </label>
           <label className="block">
             <span className="mb-1 block text-[11px] dyno-text-muted">电流上限 Imax (A)</span>
-            <SmoothNumberInput value={iMaxA} min={0.5} step={1} precision={1} onChange={setIMaxA} className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs" />
+            <ScopeBoundNumberField
+              fieldId="tab4.iMaxA"
+              label="电流上限 Imax"
+              kind="current"
+              targetUnit="A"
+              value={iMaxA}
+              min={0.5}
+              step={1}
+              precision={1}
+              onChange={setIMaxA}
+              className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs"
+            />
           </label>
           <label className="block">
             <span className="mb-1 block text-[11px] dyno-text-muted">控制律</span>

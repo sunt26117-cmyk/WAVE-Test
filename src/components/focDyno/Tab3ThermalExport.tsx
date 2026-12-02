@@ -13,6 +13,7 @@ import { FocMissionStage } from '../../modules/focThermal';
 import { TabState } from '../../types/models';
 import { MultiChannelWaveChart } from './Charts';
 import { SmoothNumberInput } from './SmoothNumberInput';
+import { ScopeBoundNumberField, useScopeFieldBindings } from './ScopeBoundNumberField';
 
 interface Tab3Props {
   params: MotorParams;
@@ -39,6 +40,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   onHandoffSuccess,
   onNotify,
 }) => {
+  const { clearBindings } = useScopeFieldBindings();
   const [branch, setBranch] = useState<{ key: string; iq: number }>();
   const branchKey = JSON.stringify([exportPoint, params]);
   const confirmedIqA = branch?.key === branchKey ? branch.iq : undefined;
@@ -373,42 +375,58 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-7">
           <label className="block text-xs">
             <span className="mb-1 block dyno-text-muted">实测 V_meas (V)</span>
-            <SmoothNumberInput
+            <ScopeBoundNumberField
+              fieldId="tab3.vMeas"
+              label="导出工况 V_meas"
+              kind="voltage"
+              targetUnit="V"
               step={0.1}
               value={exportPoint.vMeasV}
               ariaLabel="导出工况 V_meas"
               onChange={(v) => onChangeExportPoint({ ...exportPoint, vMeasV: v })}
-              className="dyno-input w-full rounded-sm border px-2.5 py-1.5 font-mono text-xs tabular-nums focus:outline-none"
+              className="dyno-input w-full rounded-sm border px-2 py-1.5 font-mono text-xs tabular-nums focus:outline-none"
             />
           </label>
           <label className="block text-xs">
             <span className="mb-1 block dyno-text-muted">母线 I_bus (A)</span>
-            <SmoothNumberInput
+            <ScopeBoundNumberField
+              fieldId="tab3.iBus"
+              label="导出工况 I_bus"
+              kind="current"
+              targetUnit="A"
               step={0.01}
               value={exportPoint.iBusA}
               ariaLabel="导出工况 I_bus"
               onChange={(v) => onChangeExportPoint({ ...exportPoint, iBusA: v })}
-              className="dyno-input w-full rounded-sm border px-2.5 py-1.5 font-mono text-xs tabular-nums focus:outline-none"
+              className="dyno-input w-full rounded-sm border px-2 py-1.5 font-mono text-xs tabular-nums focus:outline-none"
             />
           </label>
           <label className="block text-xs">
             <span className="mb-1 block dyno-text-muted">转速 n (RPM, 0=堵转)</span>
-            <SmoothNumberInput
+            <ScopeBoundNumberField
+              fieldId="tab3.nRpm"
+              label="导出工况转速 n"
+              kind="speed"
+              targetUnit="RPM"
               step={50}
               value={exportPoint.nRpm}
               ariaLabel="导出工况转速 n"
               onChange={(v) => onChangeExportPoint({ ...exportPoint, nRpm: v })}
-              className="dyno-input w-full rounded-sm border px-2.5 py-1.5 font-mono text-xs tabular-nums focus:outline-none"
+              className="dyno-input w-full rounded-sm border px-2 py-1.5 font-mono text-xs tabular-nums focus:outline-none"
             />
           </label>
           <label className="block text-xs">
             <span className="mb-1 block dyno-text-muted">环境温度 T_amb (°C)</span>
-            <SmoothNumberInput
+            <ScopeBoundNumberField
+              fieldId="tab3.tAmb"
+              label="环境温度 T_amb"
+              kind="temperature"
+              targetUnit="°C"
               step={1}
               value={tAmbC}
               ariaLabel="环境温度 T_amb"
               onChange={setTAmbC}
-              className="dyno-input w-full rounded-sm border px-2.5 py-1.5 font-mono text-xs tabular-nums focus:outline-none"
+              className="dyno-input w-full rounded-sm border px-2 py-1.5 font-mono text-xs tabular-nums focus:outline-none"
             />
           </label>
           <label className="block text-xs">
@@ -483,14 +501,20 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
             <span className="mx-1 dyno-text-muted">|</span>
             <button
               type="button"
-              onClick={() => onChangeExportPoint({ vMeasV: 13.5, iBusA: 1.06, nRpm: 1000 })}
+              onClick={() => {
+                clearBindings(['tab3.vMeas', 'tab3.iBus', 'tab3.nRpm']);
+                onChangeExportPoint({ vMeasV: 13.5, iBusA: 1.06, nRpm: 1000 });
+              }}
               className="dyno-btn-ghost rounded-xs border px-2 py-0.5 text-[11px] cursor-pointer"
             >
               1000 RPM 额定点
             </button>
             <button
               type="button"
-              onClick={() => onChangeExportPoint({ vMeasV: 13.5, iBusA: 0.65, nRpm: 0 })}
+              onClick={() => {
+                clearBindings(['tab3.vMeas', 'tab3.iBus', 'tab3.nRpm']);
+                onChangeExportPoint({ vMeasV: 13.5, iBusA: 0.65, nRpm: 0 });
+              }}
               className="dyno-btn-ghost rounded-xs border px-2 py-0.5 text-[11px] text-amber-400 cursor-pointer"
             >
               n=0 堵转直流偏相
@@ -533,7 +557,10 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
               <button
                 key={t}
                 type="button"
-                onClick={() => setRdsRefTempC(t)}
+                onClick={() => {
+                  clearBindings(['tab3.rdsRefTempC']);
+                  setRdsRefTempC(t);
+                }}
                 className={`rounded-xs border px-2 py-0.5 font-mono text-[11px] cursor-pointer ${
                   rdsRefTempC === t ? 'dyno-seg-active border-transparent' : 'dyno-btn-ghost'
                 }`}
@@ -541,14 +568,19 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
                 {t}°C{t === 25 ? ' (Rds25)' : ' (热态)'}
               </button>
             ))}
-            <SmoothNumberInput
+            <ScopeBoundNumberField
+              fieldId="tab3.rdsRefTempC"
+              label="Rds 参考结温"
+              kind="temperature"
+              targetUnit="°C"
               value={rdsRefTempC}
               min={-40}
               max={175}
               step={5}
               ariaLabel="Rds 参考结温"
               onChange={(v) => setRdsRefTempC(Math.max(-40, Math.min(175, v)))}
-              className="dyno-input w-16 rounded-sm border px-2 py-0.5 font-mono text-[11px] text-right tabular-nums"
+              wrapClassName="!w-auto"
+              className="dyno-input !w-16 rounded-sm border px-2 py-0.5 font-mono text-[11px] text-right tabular-nums"
             />
             <span className="font-mono text-[11px] dyno-accent-text">
               → 估算 Rds25 = {convertedRds25MOhm.toFixed(2)} mΩ

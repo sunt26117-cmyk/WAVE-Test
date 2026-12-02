@@ -499,6 +499,8 @@ class CaptureImportModalController {
       const rateStr = opt.nativeRateHz ? formatEng(opt.nativeRateHz, 'Sa/s', 2) : 'N/A';
       const durStr = formatEng(opt.durationSec, 's', 3);
       const rangeStr = `${formatEng(opt.vMin, '', 2)} ~ ${formatEng(opt.vMax, '', 2)}`;
+      const nameVal = opt.channel.name || '';
+      const unitVal = opt.channel.unit ?? 'V';
       html += `<tr class="cap-ch-row border-b border-line hover:bg-hover/60 cursor-pointer ${
         opt.selected ? '' : 'opacity-55'
       }" data-idx="${opt.index}">
@@ -507,8 +509,12 @@ class CaptureImportModalController {
         opt.selected ? 'checked' : ''
       } />
         </td>
-        <td class="p-2 text-left font-medium text-fg">${escapeHtml(opt.channel.name)}</td>
-        <td class="p-2 text-left text-fg-secondary">${escapeHtml(opt.channel.unit || 'V')}</td>
+        <td class="p-1.5 text-left font-medium text-fg min-w-[180px]">
+          <input type="text" class="cap-ch-name-inp w-full bg-input border border-line rounded-xs px-1.5 py-0.5 font-mono text-xs text-fg focus:outline-none focus:border-accent" data-idx="${opt.index}" value="${escapeHtml(nameVal)}" placeholder="通道名称" aria-label="通道 ${opt.index + 1} 名称" title="${escapeHtml(nameVal || '导入前的通道名称')}" />
+        </td>
+        <td class="p-1.5 text-left text-fg-secondary w-20">
+          <input type="text" class="cap-ch-unit-inp w-16 bg-input border border-line rounded-xs px-1.5 py-0.5 font-mono text-xs text-fg focus:outline-none focus:border-accent" data-idx="${opt.index}" list="wvpCommonUnitOptions" value="${escapeHtml(unitVal)}" placeholder="单位" aria-label="通道 ${opt.index + 1} 物理单位" title="${escapeHtml(unitVal ? `物理单位: ${unitVal}` : '原始数据的物理单位（如 V / mV / A / mA / W / RPM）')}" />
+        </td>
         <td class="p-2 text-right text-fg">${opt.sampleCount.toLocaleString()}</td>
         <td class="p-2 text-right text-accent">${rateStr}</td>
         <td class="p-2 text-right text-fg-secondary">${durStr}</td>
@@ -528,6 +534,42 @@ class CaptureImportModalController {
         if (target) {
           target.selected = chk.checked;
           this.render();
+        }
+      });
+    });
+
+    wrap.querySelectorAll('.cap-ch-name-inp').forEach((node) => {
+      const inp = node as HTMLInputElement;
+      inp.addEventListener('click', (e) => e.stopPropagation());
+      inp.addEventListener('input', () => {
+        const idx = parseInt(inp.dataset.idx || '-1', 10);
+        const target = s.channels.find((c) => c.index === idx);
+        const trimmed = inp.value.trim();
+        inp.title = trimmed || '导入前的通道名称';
+        if (target && trimmed) {
+          target.channel.name = trimmed;
+        }
+      });
+      inp.addEventListener('blur', () => {
+        const idx = parseInt(inp.dataset.idx || '-1', 10);
+        const target = s.channels.find((c) => c.index === idx);
+        if (target && !inp.value.trim()) {
+          inp.value = target.channel.name;
+          inp.title = target.channel.name || '导入前的通道名称';
+        }
+      });
+    });
+
+    wrap.querySelectorAll('.cap-ch-unit-inp').forEach((node) => {
+      const inp = node as HTMLInputElement;
+      inp.addEventListener('click', (e) => e.stopPropagation());
+      inp.addEventListener('input', () => {
+        const idx = parseInt(inp.dataset.idx || '-1', 10);
+        const target = s.channels.find((c) => c.index === idx);
+        const trimmed = inp.value.trim();
+        inp.title = trimmed ? `物理单位: ${trimmed}` : '原始数据的物理单位（如 V / mV / A / mA / W / RPM）';
+        if (target) {
+          target.channel.unit = trimmed;
         }
       });
     });

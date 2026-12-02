@@ -648,9 +648,17 @@ class ExcelImportModalController {
       const textBadge = col.isTextColumn
         ? '<span class="ml-1 px-1 bg-well border border-line text-fg-muted text-[10px] rounded-xs">文本</span>'
         : '';
-      html += `<th class="p-1.5 border border-line text-left align-top min-w-[132px] ${thCls}">
+      const xlsInitName = col.channelName ?? col.header;
+      const chMetaHtml =
+        col.role === 'channel'
+          ? `<div class="wvp-import-col-meta">
+              <input type="text" class="xls-col-name-inp flex-1" data-col="${cIdx}" value="${escapeHtml(xlsInitName)}" placeholder="通道名称" aria-label="${escapeHtml(col.colLetter)} 列通道名称" title="${escapeHtml(xlsInitName || '导入前的通道名称（留空则使用默认列名）')}" />
+              <input type="text" class="xls-col-unit-inp w-12 shrink-0" data-col="${cIdx}" list="wvpCommonUnitOptions" value="${escapeHtml(col.unit ?? '')}" placeholder="单位" aria-label="${escapeHtml(col.colLetter)} 列物理单位" title="原始数据的物理单位（如 V / mV / A / mA / W / RPM）" />
+            </div>`
+          : '';
+      html += `<th class="p-1.5 border border-line text-left align-top min-w-[164px] ${thCls}">
         <div class="flex items-center justify-between gap-1 mb-1">
-          <span class="truncate max-w-[110px]" title="${escapeHtml(col.header)}">${escapeHtml(col.colLetter)}: ${escapeHtml(col.header)}</span>${textBadge}
+          <span class="truncate max-w-[130px]" title="${escapeHtml(col.header)}">${escapeHtml(col.colLetter)}: ${escapeHtml(col.header)}</span>${textBadge}
         </div>
         <div class="flex items-center gap-1">
           <select class="xls-col-role-sel flex-1 min-w-0 text-[10px] bg-input border border-line rounded-xs px-1 py-0.5 text-fg cursor-pointer" data-col="${cIdx}">
@@ -660,6 +668,7 @@ class ExcelImportModalController {
           </select>
           <button type="button" class="xls-col-ignore-all wvp-btn-danger-ghost px-1.5 py-0.5 text-[10px] border border-line shrink-0" data-col="${cIdx}" title="在所有已选工作表中忽略此列">⊘全表</button>
         </div>
+        ${chMetaHtml}
       </th>`;
     });
     html += '</tr></thead><tbody class="text-fg">';
@@ -737,6 +746,49 @@ class ExcelImportModalController {
           });
         }
         this.render();
+      });
+    });
+
+    wrap.querySelectorAll('.xls-col-name-inp').forEach((inp) => {
+      inp.addEventListener('input', (e: Event) => {
+        const el = e.target as HTMLInputElement;
+        const colIdx = parseInt(el.dataset.col || '-1', 10);
+        el.title = el.value.trim() || '导入前的通道名称（留空则使用默认列名）';
+        if (colIdx >= 0 && sh.columnMappings[colIdx]) {
+          sh.columnMappings[colIdx].channelName = el.value;
+        }
+      });
+      inp.addEventListener('change', (e: Event) => {
+        const el = e.target as HTMLInputElement;
+        const colIdx = parseInt(el.dataset.col || '-1', 10);
+        const autoSync = (document.getElementById('xlsSyncColsAllSheetsChk') as HTMLInputElement | null)?.checked;
+        if (autoSync && colIdx >= 0) {
+          syncExcelColumnRuleAcrossSheets(this.sessions, this.activeSessionIndex, sh.sheetIndex, {
+            columnIndex: colIdx,
+            checkedOnly: true,
+          });
+        }
+      });
+    });
+
+    wrap.querySelectorAll('.xls-col-unit-inp').forEach((inp) => {
+      inp.addEventListener('input', (e: Event) => {
+        const el = e.target as HTMLInputElement;
+        const colIdx = parseInt(el.dataset.col || '-1', 10);
+        if (colIdx >= 0 && sh.columnMappings[colIdx]) {
+          sh.columnMappings[colIdx].unit = el.value;
+        }
+      });
+      inp.addEventListener('change', (e: Event) => {
+        const el = e.target as HTMLInputElement;
+        const colIdx = parseInt(el.dataset.col || '-1', 10);
+        const autoSync = (document.getElementById('xlsSyncColsAllSheetsChk') as HTMLInputElement | null)?.checked;
+        if (autoSync && colIdx >= 0) {
+          syncExcelColumnRuleAcrossSheets(this.sessions, this.activeSessionIndex, sh.sheetIndex, {
+            columnIndex: colIdx,
+            checkedOnly: true,
+          });
+        }
       });
     });
 

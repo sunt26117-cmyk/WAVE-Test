@@ -359,6 +359,10 @@ export interface AnnotationItem {
   text?: string;
   channelId?: string;
   color?: string;
+  fontSize?: number;
+  placement?: 'free' | 'callout';
+  labelDx?: number;
+  labelDy?: number;
 }
 
 export type ActiveTool = 'pan' | 'areaZoom' | 'pointAnnotate' | 'textAnnotate' | 'areaAnnotate';

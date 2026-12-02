@@ -39,6 +39,7 @@ import { computeXYAlignedTrajectory, computeXYMetrics } from '../modules/xyAnaly
 import { GoldenEvaluationResult } from '../modules/anomalyScanner';
 import { resolveChannelTextColor } from '../modules/themeManager';
 import { buildScopeAxis, formatScopeCoordinate, type ScopeAxis, type ScopeAxisAnchor } from '../modules/scopeAxis';
+import { getTextAnnotationLayout } from '../modules/annotationHitTest';
 
 export type { PlotArea, SubplotRect };
 
@@ -1708,28 +1709,45 @@ export function drawAnnotations(
       ctx.textAlign = 'left';
       ctx.fillText(label, lx, ly);
     } else if (ann.type === 'text') {
-      const pt = dataToScreen({ time: ann.x, voltage: ann.y }, tab, ch.id, area);
-      if (pt.x < area.x || pt.x > area.x + area.width || pt.y < area.y || pt.y > area.y + area.height) {
-        continue;
-      }
-      const label = ann.text || 'Note';
-      const tw = ctx.measureText(label).width;
-      const lx = Math.min(pt.x + 10, area.x + area.width - tw - 10);
-      const ly = Math.max(area.y + 20, pt.y - 16);
+      const layout = getTextAnnotationLayout(ann, tab, p, (txt, fs = 11) => {
+        ctx.font = `${fs}px "JetBrains Mono", monospace`;
+        return ctx.measureText(txt).width;
+      });
+      if (!layout) continue;
 
-      ctx.strokeStyle = theme.isLight ? '#d97706' : '#fbbf24';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(pt.x, pt.y);
-      ctx.lineTo(lx, ly - 3);
-      ctx.stroke();
+      const chColor = ch.color;
+      const textColor = resolveChannelTextColor(chColor, Boolean(theme.isLight));
+
+      if (layout.placement === 'callout') {
+        ctx.strokeStyle = textColor;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(layout.anchorX, layout.anchorY);
+        ctx.lineTo(layout.leaderEndX, layout.leaderEndY);
+        ctx.stroke();
+
+        ctx.fillStyle = chColor;
+        ctx.beginPath();
+        ctx.arc(layout.anchorX, layout.anchorY, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = theme.text;
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
+      }
 
       ctx.fillStyle = theme.hudBg;
-      ctx.fillRect(lx - 4, ly - 12, tw + 8, 16);
-      ctx.strokeRect(lx - 4, ly - 12, tw + 8, 16);
-      ctx.fillStyle = theme.isLight ? '#92400e' : '#fde68a';
+      ctx.fillRect(layout.boxX, layout.boxY, layout.boxWidth, layout.boxHeight);
+      ctx.strokeStyle = textColor;
+      ctx.lineWidth = 1.2;
+      ctx.strokeRect(layout.boxX, layout.boxY, layout.boxWidth, layout.boxHeight);
+
+      ctx.font = `${layout.fontSize}px "JetBrains Mono", monospace`;
+      ctx.fillStyle = textColor;
       ctx.textAlign = 'left';
-      ctx.fillText(label, lx, ly);
+      ctx.textBaseline = 'middle';
+      ctx.fillText(layout.label, layout.boxX + layout.padX, layout.boxY + layout.boxHeight / 2);
+      ctx.textBaseline = 'alphabetic';
+      ctx.font = '11px "JetBrains Mono", monospace';
     } else if (ann.type === 'area' && ann.x2 !== undefined && ann.y2 !== undefined) {
       const p1 = dataToScreen({ time: ann.x, voltage: ann.y }, tab, ch.id, area);
       const p2 = dataToScreen({ time: ann.x2, voltage: ann.y2 }, tab, ch.id, area);
@@ -1992,7 +2010,8 @@ export function drawOverlapTraceLegend(
     return { ch, computed, lbl };
   });
 
-  const boxW = Math.min(280, maxW + 8);
+  const maxAllowedW = Math.min(400, Math.max(240, Math.floor(p.width * 0.44)));
+  const boxW = Math.min(maxAllowedW, maxW + 8);
   const lineH = 14;
   const totalLines = entries.length + (hiddenMore > 0 ? 1 : 0);
   const boxH = 8 + totalLines * lineH;
@@ -2106,7 +2125,8 @@ export function drawCompareGroupLegend(
       return { ch, lbl };
     });
 
-    const boxW = Math.min(260, Math.max(150, maxW + 10));
+    const maxAllowedCmpW = Math.min(360, Math.max(220, Math.floor(p.width * 0.40)));
+    const boxW = Math.min(maxAllowedCmpW, Math.max(150, maxW + 10));
     const lineH = 14;
     const totalLines = 1 + rowLabels.length + (hiddenMore > 0 ? 1 : 0);
     const boxH = 8 + totalLines * lineH;
@@ -2344,6 +2364,51 @@ export function generateWaveformSVG(
     }
 
     if (overlapYAxis && activeCh) drawYAxis(overlapYAxis, p, activeCh, false);
+
+    if (tab.annotationsVisible && tab.annotations.length > 0 && tab.plotMode === 'time') {
+      for (const ann of tab.annotations) {
+        const chId = ann.channelId || tab.activeChannelId || tab.drawOrder[0];
+        const ch = tab.channels[chId];
+        if (!ch) continue;
+        const area = getChannelPlotArea(tab, ch.id, p);
+        if (ann.type === 'point') {
+          const pt = dataToScreen({ time: ann.x, voltage: ann.y }, tab, ch.id, area);
+          if (pt.x < area.x || pt.x > area.x + area.width || pt.y < area.y || pt.y > area.y + area.height) continue;
+          const ptCol = ann.color || ch.color;
+          parts.push(`<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="4" fill="${ptCol}" stroke="${theme.text}" stroke-width="1"/>`);
+          const label = `${formatEng(ann.x, 's', 3)}, ${formatEng(ann.y, ch.unit, 2)}`;
+          const tw = label.length * 6.8;
+          const lx = Math.min(pt.x + 8, area.x + area.width - tw - 8);
+          const ly = Math.max(area.y + 18, pt.y - 8);
+          parts.push(`<rect x="${(lx - 3).toFixed(1)}" y="${(ly - 11).toFixed(1)}" width="${(tw + 6).toFixed(1)}" height="14" fill="${theme.hudBg}" stroke="${ptCol}" stroke-width="1"/>`);
+          parts.push(`<text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" fill="${theme.text}" style="${textStyle}">${escapeSvgText(label)}</text>`);
+        } else if (ann.type === 'text') {
+          const layout = getTextAnnotationLayout(ann, tab, p);
+          if (!layout) continue;
+          const textColor = resolveChannelTextColor(ch.color, Boolean(theme.isLight));
+          if (layout.placement === 'callout') {
+            parts.push(`<line x1="${layout.anchorX.toFixed(1)}" y1="${layout.anchorY.toFixed(1)}" x2="${layout.leaderEndX.toFixed(1)}" y2="${layout.leaderEndY.toFixed(1)}" stroke="${textColor}" stroke-width="1.2"/>`);
+            parts.push(`<circle cx="${layout.anchorX.toFixed(1)}" cy="${layout.anchorY.toFixed(1)}" r="3" fill="${ch.color}" stroke="${theme.text}" stroke-width="0.9"/>`);
+          }
+          parts.push(`<rect x="${layout.boxX.toFixed(1)}" y="${layout.boxY.toFixed(1)}" width="${layout.boxWidth.toFixed(1)}" height="${layout.boxHeight.toFixed(1)}" fill="${theme.hudBg}" stroke="${textColor}" stroke-width="1.2"/>`);
+          const annTextStyle = `font-family:${fontStack};font-size:${layout.fontSize}px;font-variant-numeric:tabular-nums;`;
+          parts.push(`<text x="${(layout.boxX + layout.padX).toFixed(1)}" y="${(layout.boxY + layout.boxHeight / 2).toFixed(1)}" fill="${textColor}" dominant-baseline="central" style="${annTextStyle}">${escapeSvgText(layout.label)}</text>`);
+        } else if (ann.type === 'area' && ann.x2 !== undefined && ann.y2 !== undefined) {
+          const p1 = dataToScreen({ time: ann.x, voltage: ann.y }, tab, ch.id, area);
+          const p2 = dataToScreen({ time: ann.x2, voltage: ann.y2 }, tab, ch.id, area);
+          const rx = Math.max(area.x, Math.min(p1.x, p2.x));
+          const ry = Math.max(area.y, Math.min(p1.y, p2.y));
+          const rw = Math.min(area.x + area.width, Math.max(p1.x, p2.x)) - rx;
+          const rh = Math.min(area.y + area.height, Math.max(p1.y, p2.y)) - ry;
+          if (rw <= 2 || rh <= 2) continue;
+          parts.push(`<rect x="${rx.toFixed(1)}" y="${ry.toFixed(1)}" width="${rw.toFixed(1)}" height="${rh.toFixed(1)}" fill="rgba(52,211,153,0.12)" stroke="${theme.peak}" stroke-dasharray="4,3" stroke-width="1"/>`);
+          const lbl = `ΔT:${formatEng(Math.abs(ann.x2 - ann.x), 's', 2)} ΔV:${formatEng(Math.abs(ann.y2 - ann.y), ch.unit, 2)}`;
+          const lx = Math.min(rx + 4, area.x + area.width - lbl.length * 6.8 - 6);
+          const ly = Math.max(area.y + 14, ry + 14);
+          parts.push(`<text x="${(lx + 1).toFixed(1)}" y="${ly.toFixed(1)}" fill="${theme.peak}" style="${textStyle}">${escapeSvgText(lbl)}</text>`);
+        }
+      }
+    }
   }
 
   parts.push('</svg>');

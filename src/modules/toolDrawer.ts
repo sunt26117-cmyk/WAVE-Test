@@ -43,6 +43,47 @@ const PREFERRED_TOOL_WIDTHS: Record<string, number> = {
 
 const COMPACT_RIGHT_PANEL_BREAKPOINT_PX = 1680;
 const DOCK_CHANNEL_BELOW_BREAKPOINT_PX = 1366;
+export const RIGHT_PANEL_COLLAPSED_STORAGE_KEY = 'wvp_panel_collapsed_v1';
+
+const DBLCLICK_INTERACTIVE_SELECTOR =
+  'input, textarea, select, button, a, label, option, canvas, svg, table, tr, td, th, li, summary, [role="button"], [role="checkbox"], [role="tab"], [contenteditable="true"], .wvp-no-dblclick-close';
+
+export function getUserRightPanelCollapsed(): boolean {
+  try {
+    return localStorage.getItem(RIGHT_PANEL_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setUserRightPanelCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(RIGHT_PANEL_COLLAPSED_STORAGE_KEY, collapsed ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function syncRightPanelToggleUi(): void {
+  const rightPanel = document.getElementById('rightControlPanel');
+  const toggleBtn = document.getElementById('togglePanelBtn');
+  const edgeBtn = document.getElementById('rightPanelEdgeToggleBtn');
+  if (!rightPanel) return;
+
+  const isCollapsed = rightPanel.classList.contains('hidden');
+  if (toggleBtn) {
+    toggleBtn.innerText = isCollapsed ? '展开面板' : '收起面板';
+  }
+  if (edgeBtn) {
+    edgeBtn.setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+    edgeBtn.setAttribute('aria-label', isCollapsed ? '展开右侧控制面板' : '收起右侧控制面板');
+    edgeBtn.setAttribute(
+      'data-tooltip',
+      isCollapsed ? '展开右侧控制面板' : '收起右侧控制面板（也可双击面板空白处）'
+    );
+    edgeBtn.classList.toggle('is-collapsed', isCollapsed);
+  }
+}
 
 class ToolDrawerController {
   private container: HTMLElement | null = null;
@@ -62,6 +103,7 @@ class ToolDrawerController {
   private panelWidthsPx: Record<string, number> = {};
   private isSyncing: boolean = false;
   private autoCollapsedRightPanel: boolean = false;
+  private userExpandedOverride: boolean = false;
   private relocatedChannelInspector: boolean = false;
   private observedIds = new Set<string>();
   private onLayoutChange?: () => void;
@@ -104,6 +146,18 @@ class ToolDrawerController {
       this.closeAll();
     });
 
+    // Item 3: Double-clicking blank background inside a docked tool closes only that tool
+    this.bodyEl.addEventListener('dblclick', (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest(DBLCLICK_INTERACTIVE_SELECTOR)) return;
+      const panelEl = target.closest('#toolDrawerBody > .modal-overlay') as HTMLElement | null;
+      if (!panelEl || !panelEl.id) return;
+      if (this.openIds.includes(panelEl.id)) {
+        this.closePanel(panelEl.id);
+      }
+    });
+
     window.addEventListener('resize', () => {
       if (this.openIds.length > 0) {
         this.syncRightPanelAutoCollapse(true);
@@ -112,11 +166,39 @@ class ToolDrawerController {
         this.onLayoutChange?.();
       } else if (this.relocatedChannelInspector) {
         this.restoreChannelInspectorToRightPanel();
+        syncRightPanelToggleUi();
       }
     });
 
     this.bindResizeHandle();
     this.observeAllManagedModals();
+    syncRightPanelToggleUi();
+  }
+
+  public applyUserRightPanelPreference(collapsed: boolean): void {
+    setUserRightPanelCollapsed(collapsed);
+    const rightPanel = document.getElementById('rightControlPanel');
+    if (!rightPanel) return;
+
+    if (collapsed) {
+      this.userExpandedOverride = false;
+      this.autoCollapsedRightPanel = false;
+      this.restoreChannelInspectorToRightPanel();
+      rightPanel.classList.remove('is-compact-channel-only');
+      rightPanel.classList.add('hidden');
+    } else {
+      this.autoCollapsedRightPanel = false;
+      this.userExpandedOverride = this.openIds.length > 0 && window.innerWidth < DOCK_CHANNEL_BELOW_BREAKPOINT_PX;
+      this.restoreChannelInspectorToRightPanel();
+      rightPanel.classList.remove('hidden');
+      if (this.openIds.length > 0 && window.innerWidth < COMPACT_RIGHT_PANEL_BREAKPOINT_PX) {
+        rightPanel.classList.add('is-compact-channel-only');
+      } else {
+        rightPanel.classList.remove('is-compact-channel-only');
+      }
+    }
+    syncRightPanelToggleUi();
+    this.onLayoutChange?.();
   }
 
   public isPanelVisible(id: string): boolean {
@@ -256,61 +338,84 @@ class ToolDrawerController {
   private restoreChannelInspectorToRightPanel(): void {
     const rightPanel = document.getElementById('rightControlPanel');
     const chSec = document.getElementById('channelInspectorSection');
-    if (rightPanel && chSec && chSec.parentElement !== rightPanel) {
-      rightPanel.insertBefore(chSec, rightPanel.firstChild);
+    const cursorSec = document.getElementById('cursorInspectorSection');
+    if (rightPanel) {
+      if (chSec && chSec.parentElement !== rightPanel) {
+        rightPanel.insertBefore(chSec, rightPanel.firstChild);
+      }
+      if (cursorSec && cursorSec.parentElement !== rightPanel) {
+        const afterCh = chSec && chSec.parentElement === rightPanel ? chSec.nextSibling : rightPanel.firstChild;
+        rightPanel.insertBefore(cursorSec, afterCh);
+      }
     }
     this.relocatedChannelInspector = false;
   }
 
   private syncRightPanelAutoCollapse(drawerOpen: boolean): void {
     const rightPanel = document.getElementById('rightControlPanel');
-    const toggleBtn = document.getElementById('togglePanelBtn');
     const chSec = document.getElementById('channelInspectorSection');
+    const cursorSec = document.getElementById('cursorInspectorSection');
     const compactSlot = document.getElementById('compactChannelDockSlot');
     if (!rightPanel) return;
 
+    const userCollapsed = getUserRightPanelCollapsed();
+    if (userCollapsed) {
+      // Honor explicit user collapse across docking, undocking, and resizing
+      this.restoreChannelInspectorToRightPanel();
+      rightPanel.classList.remove('is-compact-channel-only');
+      rightPanel.classList.add('hidden');
+      this.autoCollapsedRightPanel = false;
+      syncRightPanelToggleUi();
+      return;
+    }
+
     if (drawerOpen) {
       const vw = window.innerWidth;
-      if (vw < DOCK_CHANNEL_BELOW_BREAKPOINT_PX) {
-        // <1366px: Relocate live channel inspector (same DOM node, all IDs/listeners intact) under softkeys
+      if (vw < DOCK_CHANNEL_BELOW_BREAKPOINT_PX && !this.userExpandedOverride) {
+        // <1366px: Relocate BOTH live channel inspector and cursor inspector (same DOM nodes, all state/IDs intact)
         rightPanel.classList.remove('is-compact-channel-only');
-        if (chSec && compactSlot && chSec.parentElement !== compactSlot) {
-          compactSlot.appendChild(chSec);
+        if (compactSlot) {
+          if (chSec && chSec.parentElement !== compactSlot) {
+            compactSlot.appendChild(chSec);
+          }
+          if (cursorSec && cursorSec.parentElement !== compactSlot) {
+            compactSlot.appendChild(cursorSec);
+          }
           this.relocatedChannelInspector = true;
         }
         if (!rightPanel.classList.contains('hidden')) {
           rightPanel.classList.add('hidden');
           this.autoCollapsedRightPanel = true;
-          if (toggleBtn) toggleBtn.innerText = '展开面板';
         }
       } else if (vw < COMPACT_RIGHT_PANEL_BREAKPOINT_PX) {
-        // 1366..1679px: Keep right panel visible in compact channel-only mode (preserves V/div, Offset, Δt)
+        // 1366..1679px (or explicit user expand on <1366px): Keep both Vertical Control & Cursors visible in right panel
         this.restoreChannelInspectorToRightPanel();
-        if (this.autoCollapsedRightPanel) {
+        if (this.autoCollapsedRightPanel || rightPanel.classList.contains('hidden')) {
           rightPanel.classList.remove('hidden');
           this.autoCollapsedRightPanel = false;
-          if (toggleBtn) toggleBtn.innerText = '收起面板';
         }
         rightPanel.classList.add('is-compact-channel-only');
       } else {
         // >=1680px: Full right panel + drawer side by side
+        this.userExpandedOverride = false;
         this.restoreChannelInspectorToRightPanel();
         rightPanel.classList.remove('is-compact-channel-only');
-        if (this.autoCollapsedRightPanel) {
+        if (this.autoCollapsedRightPanel || rightPanel.classList.contains('hidden')) {
           rightPanel.classList.remove('hidden');
           this.autoCollapsedRightPanel = false;
-          if (toggleBtn) toggleBtn.innerText = '收起面板';
         }
       }
     } else {
+      this.userExpandedOverride = false;
       this.restoreChannelInspectorToRightPanel();
       rightPanel.classList.remove('is-compact-channel-only');
-      if (this.autoCollapsedRightPanel) {
+      if (this.autoCollapsedRightPanel || rightPanel.classList.contains('hidden')) {
         rightPanel.classList.remove('hidden');
         this.autoCollapsedRightPanel = false;
-        if (toggleBtn) toggleBtn.innerText = '收起面板';
       }
     }
+
+    syncRightPanelToggleUi();
   }
 
   public dockPanel(id: string): void {
@@ -473,12 +578,14 @@ class ToolDrawerController {
     if (this.splitBtn) {
       this.splitBtn.classList.toggle('is-active', this.splitMode);
       this.splitBtn.disabled = this.openIds.length < 2;
-      this.splitBtn.title =
+      const splitTip =
         this.openIds.length < 2
           ? '打开 2 个及以上工具时可上下分屏显示'
           : this.splitMode
           ? '切换回单工具标签显示'
           : '上下分屏同时显示 2 个工具';
+      this.splitBtn.removeAttribute('title');
+      this.splitBtn.setAttribute('data-tooltip', splitTip);
     }
 
     // Evacuate ANY child currently in bodyEl that is not in visibleIds
@@ -562,6 +669,10 @@ export function isToolPanelVisible(id: string): boolean {
 
 export function closeActiveToolDrawerItem(): boolean {
   return drawerController.closeActive();
+}
+
+export function applyUserRightPanelPreference(collapsed: boolean): void {
+  drawerController.applyUserRightPanelPreference(collapsed);
 }
 
 export function closeAllToolDrawerItems(): void {

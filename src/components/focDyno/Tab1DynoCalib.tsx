@@ -17,6 +17,7 @@ import {
 import { MotorParams } from '../../modules/focDyno/motorPhysics';
 import { DynoFitComparisonChart, EfficiencyHeatmap2D } from './Charts';
 import { SmoothNumberInput } from './SmoothNumberInput';
+import { ScopeBoundNumberField } from './ScopeBoundNumberField';
 
 interface Tab1Props {
   params: MotorParams;
@@ -336,27 +337,37 @@ export const Tab1DynoCalib: React.FC<Tab1Props> = ({
                 )}
 
                 {keSource === 'manual_n0_vtest' && (
-                  <div className="flex items-center gap-2 font-mono text-xs">
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
                     <span className="dyno-text-muted">n0:</span>
-                    <SmoothNumberInput
+                    <ScopeBoundNumberField
+                      fieldId="tab1.manualN0Rpm"
+                      label="空载转速 n0"
+                      kind="speed"
+                      targetUnit="RPM"
                       value={manualN0Rpm}
                       min={10}
                       step={50}
                       ariaLabel="空载转速 n0"
                       onChange={(v) => onChangeManualKe(v, manualVTestV, manualKv)}
-                      className="dyno-input w-20 rounded-sm border px-2 py-1 text-right tabular-nums"
+                      wrapClassName="!w-auto"
+                      className="dyno-input !w-20 rounded-sm border px-2 py-1 text-right tabular-nums"
                     />
                     <span
                       className="dyno-text-muted"
                       title="这里输入 Vdc×m_norm 等效电压，不是任意相电压或线电压 RMS。软件按线性 SVPWM 近似 E_phase,peak = V_test/√3。"
                     >Vdc×m_norm:</span>
-                    <SmoothNumberInput
+                    <ScopeBoundNumberField
+                      fieldId="tab1.manualVTestV"
+                      label="空载测试电压 V_test"
+                      kind="voltage"
+                      targetUnit="V"
                       value={manualVTestV}
                       min={0.5}
                       step={0.1}
                       ariaLabel="空载测试电压 V_test"
                       onChange={(v) => onChangeManualKe(manualN0Rpm, v, manualKv)}
-                      className="dyno-input w-16 rounded-sm border px-2 py-1 text-right tabular-nums"
+                      wrapClassName="!w-auto"
+                      className="dyno-input !w-16 rounded-sm border px-2 py-1 text-right tabular-nums"
                     />
                   </div>
                 )}

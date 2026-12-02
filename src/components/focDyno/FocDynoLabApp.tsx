@@ -29,12 +29,16 @@ import { Tab2RuntimeEst } from './Tab2RuntimeEst';
 import { Tab3ThermalExport } from './Tab3ThermalExport';
 import { Tab4DynamicPmsm } from './Tab4DynamicPmsm';
 import { PwmProtectionPanel } from './PwmProtectionPanel';
+import { ScopeBindingsToolbar, ScopeFieldBindingsProvider } from './ScopeBoundNumberField';
+import type { ScopeQuickToolAction } from '../../modules/scopeReadoutHelper';
 
 export interface FocDynoLabAppProps {
   getActiveScopeTab: () => TabState | null;
   onSendTabToScope: (tab: TabState) => void;
   onSendToSixMosThermal: (payload: FocThermalHandoffPayload) => void;
   onAppendMissionStage?: (stage: FocMissionStage) => void;
+  onOpenScopeMeasure?: (channelId: string) => void;
+  onOpenScopeTool?: (action: ScopeQuickToolAction, channelId?: string) => void;
   onNotify: (msg: string, level?: 'info' | 'warn' | 'error') => void;
 }
 
@@ -43,6 +47,8 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
   onSendTabToScope,
   onSendToSixMosThermal,
   onAppendMissionStage,
+  onOpenScopeMeasure,
+  onOpenScopeTool,
   onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<'tab1' | 'tab2' | 'tab3' | 'tab4' | 'protection'>('tab1');
@@ -98,17 +104,40 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
   const [logRows, setLogRows] = useState<RawRuntimeLogEntry[]>(() => buildDemoRuntimeLog());
   const [logFileName, setLogFileName] = useState<string>('demo_runtime_log_13V5_30W.csv');
 
-  // Re-read active scope snapshot whenever entering Tab 2 or theme flips
+  // Re-read active scope snapshot when entering FOC Dyno, or on Scope HUD sync while FOC Dyno is visible
   const [scopeTick, setScopeTick] = useState(0);
   useEffect(() => {
     const bump = () => setScopeTick((n) => n + 1);
+    const bumpIfVisible = () => {
+      if ((document.body.dataset.workspace || 'scope') === 'focDyno') {
+        setScopeTick((n) => n + 1);
+      }
+    };
     window.addEventListener('wvp-workspace-shown', bump);
-    return () => window.removeEventListener('wvp-workspace-shown', bump);
+    window.addEventListener('wvp-scope-hud-sync', bumpIfVisible);
+    window.addEventListener('wvp-scope-cursor-sync', bumpIfVisible);
+    return () => {
+      window.removeEventListener('wvp-workspace-shown', bump);
+      window.removeEventListener('wvp-scope-hud-sync', bumpIfVisible);
+      window.removeEventListener('wvp-scope-cursor-sync', bumpIfVisible);
+    };
   }, []);
 
   const activeScopeTab = useMemo(() => {
     void scopeTick;
-    return getActiveScopeTab();
+    const raw = getActiveScopeTab();
+    if (!raw) return null;
+    const clonedChannels: Record<string, (typeof raw.channels)[string]> = {};
+    for (const [id, ch] of Object.entries(raw.channels)) {
+      clonedChannels[id] = { ...ch };
+    }
+    return {
+      ...raw,
+      drawOrder: [...raw.drawOrder],
+      view: { ...raw.view },
+      cursors: { ...raw.cursors },
+      channels: clonedChannels,
+    };
   }, [getActiveScopeTab, scopeTick, activeTab]);
 
   // Tab 3 Thermal export point & handoff sync fingerprint
@@ -243,6 +272,12 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
     (activeTab === 'tab2' && !isLogDemo && !isParamsDemo);
 
   return (
+    <ScopeFieldBindingsProvider
+      activeScopeTab={activeScopeTab}
+      polePairs={params.polePairs}
+      onOpenScopeTool={onOpenScopeTool}
+      onNotify={showToast}
+    >
     <div className="dyno-chassis flex min-h-full flex-col">
       {/* Sub-workspace Ribbon (compressed density matching Scope) */}
       <div className="dyno-panel sticky top-0 z-20 flex flex-wrap items-center justify-between gap-3 border-b px-3 py-1">
@@ -277,7 +312,7 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
               >
                 <span>{lbl}</span>
                 {hasDemo && (k === 'tab2' || k === 'tab3') && (
-                  <span className="text-[10px] text-amber-400 leading-none" aria-label="包含演示基准">
+                  <span className="text-[10px] leading-none" style={{ color: 'var(--warn)' }} aria-label="包含演示基准">
                     ▲
                   </span>
                 )}
@@ -294,7 +329,7 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
           </nav>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {isAllMeasuredOnActiveTab && (
             <span
               className="inline-flex items-center gap-1 rounded-xs border px-2 py-0.5 font-mono text-[11px] dyno-alert-ok whitespace-nowrap"
@@ -307,9 +342,10 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
               ✓ 实测数据
             </span>
           )}
-          <span className="hidden xl:inline font-mono text-[11px] tabular-nums dyno-text-muted">
+          <span className="hidden 2xl:inline font-mono text-[11px] tabular-nums dyno-text-muted">
             p={params.polePairs} · Ke&apos;={params.kePrime.toFixed(5)} · Rs_eff={rsEff.toFixed(4)} Ω · β={params.betaSat.toFixed(5)}
           </span>
+          <ScopeBindingsToolbar />
           <button
             type="button"
             onClick={handleLoadDemo}
@@ -475,6 +511,7 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
                 onSendTabToScope(tab);
                 showToast(`已推送 ${tab.fileName} 到主示波器画布`);
               }}
+              onOpenScopeMeasure={onOpenScopeMeasure}
               onNotify={showToast}
             />
           )}
@@ -578,5 +615,6 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
         </div>
       )}
     </div>
+    </ScopeFieldBindingsProvider>
   );
 };

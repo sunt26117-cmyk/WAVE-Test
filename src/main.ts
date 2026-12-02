@@ -13,6 +13,7 @@ import { formatScopeCoordinate } from './modules/scopeAxis';
 import { getSavedThemeId, resolveChannelTextColor, THEME_PRESETS } from './modules/themeManager';
 import { LtspiceFileWatcher } from './modules/ltspiceWatcher';
 import { setupToolDrawer, isToolPanelVisible } from './modules/toolDrawer';
+import { initDelayedTooltips, installGlobalSelectTooltipSync, syncSelectTooltip } from './modules/delayedTooltip';
 import { fitChannelTo125, getTimebaseInfo } from './modules/oscilloscopeScale';
 import { MEASUREMENT_DEFINITIONS, CUSTOM_MEASUREMENT_PRESETS } from './modules/measurements';
 import { estimateSpeedFromSignal, computeTwoChannelPhaseDiff } from './modules/motorAnalysis';
@@ -130,6 +131,61 @@ function ensureThermalWorkbench(): Promise<ThermalWorkbenchController> {
   return thermalCtrlPromise;
 }
 
+function openScopeQuickTool(
+  action: 'measure' | 'math' | 'cursor_x' | 'cursor_y' | 'cursor_xy' | 'cursor_track',
+  channelId?: string
+): void {
+  if (activeWorkspace !== 'scope') {
+    switchWorkspace('scope');
+  }
+  requestAnimationFrame(() => {
+    const tab = app.getActiveTab();
+    if (!tab) {
+      app.showToast('请先在示波器中加载波形文件。', 'warn');
+      return;
+    }
+    if (channelId && tab.channels[channelId]) {
+      tab.cursors.trackingChannel = channelId;
+    }
+    if (action === 'measure') {
+      openMeasureModal(tab, channelId);
+      return;
+    }
+    if (action === 'math') {
+      document.getElementById('addMathBtn')?.click();
+      return;
+    }
+    const modeMap: Record<'cursor_x' | 'cursor_y' | 'cursor_xy' | 'cursor_track', 'x' | 'y' | 'xy' | 'track'> = {
+      cursor_x: 'x',
+      cursor_y: 'y',
+      cursor_xy: 'xy',
+      cursor_track: 'track',
+    };
+    const nextMode = modeMap[action];
+    app.setCursorMode(nextMode);
+    app.showToast(
+      nextMode === 'x'
+        ? '已开启 X 游标（拖动 X1 / X2 后可返回点击 ↻ 刷新参数）'
+        : nextMode === 'y'
+        ? '已开启 Y 游标（拖动 Y1 / Y2 后可返回点击 ↻ 刷新参数）'
+        : nextMode === 'xy'
+        ? '已开启 X+Y 游标（拖动光标后可返回点击 ↻ 刷新参数）'
+        : '已开启波形追踪游标（拖动 X1 / X2 后可返回点击 ↻ 刷新参数）',
+      'info'
+    );
+  });
+}
+
+window.addEventListener('wvp-open-scope-tool', (e: Event) => {
+  const detail = (e as CustomEvent<{
+    action?: 'measure' | 'math' | 'cursor_x' | 'cursor_y' | 'cursor_xy' | 'cursor_track';
+    channelId?: string;
+  }>).detail;
+  if (detail?.action) {
+    openScopeQuickTool(detail.action, detail.channelId);
+  }
+});
+
 function ensureFocDynoMounted(): Promise<void> {
   if (focDynoMounted) return Promise.resolve();
   if (!focDynoMountPromise) {
@@ -164,6 +220,8 @@ function ensureFocDynoMounted(): Promise<void> {
                 void ensureThermalWorkbench().then((ctrl) => ctrl.appendMissionStageFromDyno(stage, true));
               });
             },
+            onOpenScopeMeasure: (channelId: string) => openScopeQuickTool('measure', channelId),
+            onOpenScopeTool: (action, channelId) => openScopeQuickTool(action, channelId),
             onNotify: (msg, level = 'info') => app.showToast(msg, level),
           })
         );
@@ -297,6 +355,20 @@ window.addEventListener('DOMContentLoaded', () => {
       switchWorkspace(target);
     }
   });
+
+  window.addEventListener('wvp-open-measure-channel', (ev: Event) => {
+    const channelId = (ev as CustomEvent<{ channelId?: string }>).detail?.channelId;
+    if (activeWorkspace !== 'scope') {
+      switchWorkspace('scope');
+    }
+    requestAnimationFrame(() => {
+      const tab = app.getActiveTab();
+      if (tab) openMeasureModal(tab, channelId);
+    });
+  });
+
+  initDelayedTooltips(400);
+  installGlobalSelectTooltipSync();
 
   // Right-panel collapsible accordions with localStorage persistence
   const accordionStorageKey = 'wvp_right_accordions_v1';
@@ -507,6 +579,11 @@ function bindToolbarActions() {
     const tab = app.getActiveTab();
     if (tab) openCropExportModal(tab);
   });
+  document.getElementById('headerCropExportBtn')?.addEventListener('click', () => {
+    const tab = app.getActiveTab();
+    if (tab) openCropExportModal(tab);
+    else app.showToast('请先打开波形文件后再导出区间切片。', 'warn');
+  });
 
   // Dynamic Measurement Strip Actions
   document.getElementById('stripMeasStatsToggleBtn')?.addEventListener('click', () => {
@@ -588,6 +665,7 @@ function bindToolbarActions() {
 
   // Exports, Test Report, Panel Toggle, Session, Demo & Tests
   document.getElementById('exportPngBtn')?.addEventListener('click', () => app.exportPNG());
+  document.getElementById('headerExportPngBtn')?.addEventListener('click', () => app.exportPNG());
   document.getElementById('exportReportHtmlBtn')?.addEventListener('click', () => app.exportEngineeringReport());
   document.getElementById('togglePanelBtn')?.addEventListener('click', () => app.toggleRightPanel());
   document.getElementById('exportSvgBtn')?.addEventListener('click', () => app.exportSVG());
@@ -1080,20 +1158,105 @@ function bindModals() {
   });
 
   // Text Annotation Modal
-  document.getElementById('textAnnApplyBtn')?.addEventListener('click', () => {
-    const input = document.getElementById('textAnnInput') as HTMLInputElement;
-    app.submitPendingTextAnnotation(input?.value || '');
-    document.getElementById('textAnnotationModal')!.style.display = 'none';
+  const closeTextAnnModal = () => {
+    app.cancelPendingTextAnnotation();
+    const modal = document.getElementById('textAnnotationModal');
+    if (modal) modal.style.display = 'none';
+  };
+  const submitTextAnnModal = () => {
+    const input = document.getElementById('textAnnInput') as HTMLInputElement | null;
+    const chSel = document.getElementById('textAnnChannelSelect') as HTMLSelectElement | null;
+    const fsInput = document.getElementById('textAnnFontSizeInput') as HTMLInputElement | null;
+    const calloutBtn = document.getElementById('textAnnPlacementCalloutBtn');
+    const timeInp = document.getElementById('textAnnTimeInput') as HTMLInputElement | null;
+    const valInp = document.getElementById('textAnnValueInput') as HTMLInputElement | null;
+
+    const parsedFs = fsInput ? parseInt(fsInput.value, 10) : NaN;
+    const parsedTime = timeInp ? parseFloat(timeInp.value) : NaN;
+    const parsedVal = valInp ? parseFloat(valInp.value) : NaN;
+
+    app.submitPendingTextAnnotation({
+      text: input?.value || '',
+      channelId: chSel?.value || undefined,
+      fontSize: Number.isFinite(parsedFs) ? parsedFs : undefined,
+      placement: calloutBtn?.getAttribute('aria-pressed') === 'true' ? 'callout' : 'free',
+      time: Number.isFinite(parsedTime) ? parsedTime : undefined,
+      voltage: Number.isFinite(parsedVal) ? parsedVal : undefined,
+    });
+    const modal = document.getElementById('textAnnotationModal');
+    if (modal) modal.style.display = 'none';
+  };
+  const syncTextAnnFontSizeControls = (rawVal: number) => {
+    const clamped = Math.max(9, Math.min(48, Math.round(Number.isFinite(rawVal) ? rawVal : 12)));
+    const rangeEl = document.getElementById('textAnnFontSizeRange') as HTMLInputElement | null;
+    const inputEl = document.getElementById('textAnnFontSizeInput') as HTMLInputElement | null;
+    if (rangeEl) rangeEl.value = String(clamped);
+    if (inputEl) inputEl.value = String(clamped);
+    document.querySelectorAll('#textAnnotationModal [data-text-size]').forEach((btn) => {
+      const sz = parseInt((btn as HTMLElement).dataset.textSize || '', 10);
+      btn.setAttribute('aria-pressed', sz === clamped ? 'true' : 'false');
+    });
+    app.syncTextAnnotationLivePreview();
+  };
+
+  const textAnnModalEl = document.getElementById('textAnnotationModal');
+  textAnnModalEl?.addEventListener('click', (e) => {
+    if (e.target === textAnnModalEl) closeTextAnnModal();
   });
-  document.getElementById('textAnnCancelBtn')?.addEventListener('click', () => {
-    document.getElementById('textAnnotationModal')!.style.display = 'none';
-  });
-  document.getElementById('textAnnInput')?.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') {
-      const input = document.getElementById('textAnnInput') as HTMLInputElement;
-      app.submitPendingTextAnnotation(input?.value || '');
-      document.getElementById('textAnnotationModal')!.style.display = 'none';
+  textAnnModalEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeTextAnnModal();
     }
+  });
+  document.getElementById('textAnnApplyBtn')?.addEventListener('click', submitTextAnnModal);
+  document.getElementById('textAnnCancelBtn')?.addEventListener('click', closeTextAnnModal);
+  document.getElementById('textAnnCloseTopBtn')?.addEventListener('click', closeTextAnnModal);
+  document.getElementById('textAnnInput')?.addEventListener('input', () => {
+    app.syncTextAnnotationLivePreview();
+  });
+  ['textAnnInput', 'textAnnFontSizeInput', 'textAnnTimeInput', 'textAnnValueInput'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitTextAnnModal();
+      }
+    });
+  });
+  document.getElementById('textAnnChannelSelect')?.addEventListener('change', (e) => {
+    const sel = e.currentTarget as HTMLSelectElement;
+    app.syncTextAnnotationChannelSwitch(sel.value);
+  });
+  document.getElementById('textAnnFontSizeRange')?.addEventListener('input', (e) => {
+    const val = parseInt((e.currentTarget as HTMLInputElement).value, 10);
+    if (Number.isFinite(val)) syncTextAnnFontSizeControls(val);
+  });
+  document.getElementById('textAnnFontSizeInput')?.addEventListener('input', (e) => {
+    const val = parseInt((e.currentTarget as HTMLInputElement).value, 10);
+    if (Number.isFinite(val) && val >= 9) syncTextAnnFontSizeControls(val);
+  });
+  document.getElementById('textAnnFontSizeInput')?.addEventListener('change', (e) => {
+    const val = parseInt((e.currentTarget as HTMLInputElement).value, 10);
+    syncTextAnnFontSizeControls(val);
+  });
+  document.querySelectorAll('#textAnnotationModal [data-text-size]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const sz = parseInt((btn as HTMLElement).dataset.textSize || '12', 10);
+      syncTextAnnFontSizeControls(sz);
+    });
+  });
+  document.getElementById('textAnnPlacementFreeBtn')?.addEventListener('click', () => {
+    app.syncTextAnnotationPlacementSwitch('free');
+  });
+  document.getElementById('textAnnPlacementCalloutBtn')?.addEventListener('click', () => {
+    app.syncTextAnnotationPlacementSwitch('callout');
+  });
+  document.getElementById('textAnnTimeInput')?.addEventListener('input', () => {
+    app.setTextAnnotationModalCoordsEdited();
+  });
+  document.getElementById('textAnnValueInput')?.addEventListener('input', () => {
+    app.setTextAnnotationModalCoordsEdited();
   });
 
   // Test Suite Close Buttons
@@ -2642,13 +2805,15 @@ function applyMeasurementGate(tab: TabState, gate: MeasurementGate) {
   syncMeasureModalIfOpen(tab, true);
 }
 
-function populateMeasureModalChannelSelect(tab: TabState, forceSelectActive: boolean) {
+function populateMeasureModalChannelSelect(tab: TabState, forceSelectActive: boolean, explicitChannelId?: string) {
   const chSel = document.getElementById('measureModalChannelSelect') as HTMLSelectElement | null;
   if (!chSel) return;
   const prevVal = chSel.value;
   chSel.innerHTML = '';
   const preferredId =
-    !forceSelectActive && prevVal && tab.channels[prevVal]
+    explicitChannelId && tab.channels[explicitChannelId]
+      ? explicitChannelId
+      : !forceSelectActive && prevVal && tab.channels[prevVal]
       ? prevVal
       : tab.activeChannelId && tab.channels[tab.activeChannelId]
       ? tab.activeChannelId
@@ -2658,13 +2823,16 @@ function populateMeasureModalChannelSelect(tab: TabState, forceSelectActive: boo
     if (!ch) return;
     const opt = document.createElement('option');
     opt.value = id;
-    opt.innerText = ch.isMath ? `[M] ${ch.name}` : `CH${idx + 1}: ${ch.name}`;
+    const fullLabel = ch.isMath ? `[M] ${ch.name}` : `CH${idx + 1}: ${ch.name}`;
+    opt.innerText = fullLabel;
+    opt.title = fullLabel;
     if (id === preferredId) opt.selected = true;
     chSel.appendChild(opt);
   });
   if (preferredId && tab.channels[preferredId]) {
     chSel.value = preferredId;
   }
+  syncSelectTooltip(chSel);
 }
 
 function syncMeasureModalIfOpen(tab: TabState | null, force: boolean = false) {
@@ -2722,13 +2890,13 @@ function syncMeasureModalIfOpen(tab: TabState | null, force: boolean = false) {
   renderMeasureModalCheckboxes(tab);
 }
 
-function openMeasureModal(tab: TabState) {
+function openMeasureModal(tab: TabState, preselectChannelId?: string) {
   const modal = document.getElementById('measureModal');
   if (!modal) return;
 
   lastMeasureModalTabId = tab.id;
   lastMeasureModalChannelsKey = `${tab.id}::${tab.drawOrder.map((id) => `${id}:${tab.channels[id]?.name || ''}`).join('|')}`;
-  populateMeasureModalChannelSelect(tab, true);
+  populateMeasureModalChannelSelect(tab, true, preselectChannelId);
 
   const gateSel = document.getElementById('measureModalGateSelect') as HTMLSelectElement;
   if (gateSel) gateSel.value = tab.measurementGate;
@@ -2788,12 +2956,13 @@ function renderMeasureModalCheckboxes(tab: TabState) {
           : '--';
       const label = document.createElement('label');
       label.className = 'flex items-center justify-between gap-2 px-2 py-1 bg-well hover:bg-hover border border-line rounded-sm cursor-pointer';
+      label.title = def.label;
       label.innerHTML = `
         <span class="flex items-center gap-2 text-fg min-w-0">
           <input type="checkbox" class="accent-cyan-400 cursor-pointer shrink-0" ${selectedSet.has(id) ? 'checked' : ''} />
-          <span class="truncate">${escapeHtml(def.label)}</span>
+          <span class="truncate" title="${escapeHtml(def.label)}">${escapeHtml(def.label)}</span>
         </span>
-        <span class="font-mono text-[11px] font-semibold tabular-nums shrink-0" style="color:${chTextColor}">${escapeHtml(previewVal)}</span>
+        <span class="font-mono text-[11px] font-semibold tabular-nums shrink-0" style="color:${chTextColor}" title="${escapeHtml(previewVal)}">${escapeHtml(previewVal)}</span>
       `;
       label.querySelector('input')?.addEventListener('change', (e: any) => {
         app.toggleMeasurementSelection(chId, def.key, !!e.target.checked);
@@ -2848,8 +3017,8 @@ function renderMeasureModalCheckboxes(tab: TabState) {
         row.innerHTML = `
           <label class="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
             <input type="checkbox" class="measure-custom-chk accent-emerald-400 cursor-pointer shrink-0" ${selectedSet.has(selId) ? 'checked' : ''} />
-            <span class="text-slate-100 truncate">${escapeHtml(cm.label)}</span>
-            <span class="font-mono text-[10px] text-cyan-300 truncate">= ${escapeHtml(cm.expression)}</span>
+            <span class="text-slate-100 truncate" title="${escapeHtml(cm.label)}">${escapeHtml(cm.label)}</span>
+            <span class="font-mono text-[10px] text-cyan-300 truncate" title="${escapeHtml(cm.expression)}">= ${escapeHtml(cm.expression)}</span>
             <span class="font-mono text-[10px] text-slate-500 shrink-0">[${escapeHtml(unitDesc)}]</span>
           </label>
           <button type="button" class="measure-custom-del px-1.5 py-0.5 text-[10px] font-mono text-slate-400 hover:text-red-300 cursor-pointer" title="Delete custom metric">✕</button>

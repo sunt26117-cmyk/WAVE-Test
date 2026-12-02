@@ -786,10 +786,13 @@ export function parseFullCsv(
     const chId = `csv_ch_${chMap.index}_${c}`;
     const chColor = options.colors[c % options.colors.length] || '#00e5ff';
 
+    const trimmedName = (chMap.channelName ?? '').trim();
+    const trimmedUnit = chMap.unit !== undefined ? chMap.unit.trim() : 'V';
+
     channels[chId] = {
       id: chId,
-      name: chMap.channelName || `CH ${c + 1}`,
-      unit: chMap.unit || 'V',
+      name: trimmedName || chMap.header || `CH ${c + 1}`,
+      unit: trimmedUnit,
       color: chColor,
       visible: true,
       t: finalT,

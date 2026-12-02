@@ -38,6 +38,7 @@ import {
   findTimeIndexRange,
   resolveCursorMode,
   getChannelPlotArea,
+  dataToScreen,
   screenToData,
   sampleChannelValueAtTime,
   drawGrid,
@@ -97,6 +98,7 @@ import {
   MEASUREMENT_DEFINITIONS,
 } from '../modules/measurements';
 import { clampCursorsToViewport, centerCursorsInViewport, captureCursorViewportRatios } from '../modules/cursorEngine';
+import { refreshDelayedTooltipIfVisible } from '../modules/delayedTooltip';
 import {
   applyGlobalEdit,
   applyLocalEdit,
@@ -118,6 +120,13 @@ import {
   exportCroppedWaveformCSV,
   exportCroppedWaveformJSON,
 } from '../modules/exporter';
+import { hitTestAnnotation, getTextAnnotationLayout, clampTextAnnotationFontSize } from '../modules/annotationHitTest';
+import {
+  applyUserRightPanelPreference,
+  getUserRightPanelCollapsed,
+  syncRightPanelToggleUi,
+} from '../modules/toolDrawer';
+import { inferCsvChannelUnit } from '../parsers/csvParser';
 import { buildEngineeringReportHTML, downloadEngineeringReportHTML } from '../modules/reportExporter';
 import { performAutoSet } from '../modules/autoSet';
 import { findTriggerPoint, alignViewToTrigger } from '../modules/trigger';
@@ -222,7 +231,24 @@ type DragMode =
       clientX?: number;
       clientY?: number;
     }
-  | { type: 'areaAnnotate'; channelId: string; area: PlotArea; start: { x: number; y: number }; end: { x: number; y: number } };
+  | { type: 'areaAnnotate'; channelId: string; area: PlotArea; start: { x: number; y: number }; end: { x: number; y: number } }
+  | {
+      type: 'moveTextAnnotation';
+      annotationId: string;
+      channelId: string;
+      area: PlotArea;
+      placement: 'free' | 'callout';
+      dragTarget: 'box' | 'anchor';
+      startX: number;
+      startY: number;
+      initialAnnX: number;
+      initialAnnY: number;
+      initialLabelDx: number;
+      initialLabelDy: number;
+      boxWidth: number;
+      boxHeight: number;
+      undoPushed?: boolean;
+    };
 
 export class OscilloscopeApp {
   private canvas: HTMLCanvasElement;
@@ -266,10 +292,24 @@ export class OscilloscopeApp {
   // Per-tab anti-jitter dynamic Y-axis margin cache
   private tabLeftMarginCache: Map<string, { margin: number; layoutKey: string; heldForVerticalZoom?: boolean }> = new Map();
 
-  // Pending text annotation coordinate
-  private pendingAnnotationCoord: { time: number; voltage: number; channelId: string } | null = null;
+  // Pending text annotation create/edit modal state
+  private pendingTextModalState: {
+    mode: 'create' | 'edit';
+    annotationId?: string;
+    channelId: string;
+    time: number;
+    voltage: number;
+    snappedVoltage: number;
+    screenX: number;
+    screenY: number;
+    area: PlotArea;
+    coordsManuallyEdited: boolean;
+  } | null = null;
+  private defaultTextAnnotationFontSize: number = 12;
+  private defaultTextAnnotationPlacement: 'free' | 'callout' = 'free';
   private toastTimer: number | null = null;
   private contextMenuPoint: { x: number; y: number } | null = null;
+  private contextMenuAnnotationId: string | null = null;
   private soloPrevVisibility: Record<string, boolean> | null = null;
   private soloChannelId: string | null = null;
 
@@ -318,6 +358,7 @@ export class OscilloscopeApp {
     if (!ctx) throw new Error('Could not get 2D canvas context.');
     this.ctx = ctx;
 
+    this.loadTextAnnotationPrefs();
     this.populateScaleDropdown();
     this.initEvents();
     this.handleResize();
@@ -941,17 +982,12 @@ export class OscilloscopeApp {
     this.draw();
   }
 
-  public toggleRightPanel(): void {
+  public toggleRightPanel(forceCollapsed?: boolean): void {
     const panel = document.getElementById('rightControlPanel');
-    const btn = document.getElementById('togglePanelBtn');
     if (!panel) return;
-    const isNowHidden = panel.classList.toggle('hidden');
-    if (btn) btn.innerText = isNowHidden ? '展开右侧控制面板' : '收起右侧控制面板';
-    try {
-      localStorage.setItem('wvp_panel_collapsed_v1', isNowHidden ? '1' : '0');
-    } catch {
-      // ignore storage error
-    }
+    const isCurrentlyHidden = panel.classList.contains('hidden');
+    const nextCollapsed = typeof forceCollapsed === 'boolean' ? forceCollapsed : !isCurrentlyHidden;
+    applyUserRightPanelPreference(nextCollapsed);
     this.handleResize();
   }
 
@@ -1965,22 +2001,329 @@ export class OscilloscopeApp {
     }
   }
 
-  public submitPendingTextAnnotation(text: string): void {
+  private loadTextAnnotationPrefs(): void {
+    try {
+      const savedSize = localStorage.getItem('wvp_text_ann_font_size_v1');
+      if (savedSize !== null) {
+        const parsed = parseInt(savedSize, 10);
+        if (Number.isFinite(parsed)) {
+          this.defaultTextAnnotationFontSize = clampTextAnnotationFontSize(parsed);
+        }
+      }
+      const savedPlacement = localStorage.getItem('wvp_text_ann_placement_v1');
+      if (savedPlacement === 'free' || savedPlacement === 'callout') {
+        this.defaultTextAnnotationPlacement = savedPlacement;
+      }
+    } catch {
+      // ignore storage error
+    }
+  }
+
+  private saveTextAnnotationPrefs(fontSize: number, placement: 'free' | 'callout'): void {
+    this.defaultTextAnnotationFontSize = clampTextAnnotationFontSize(fontSize);
+    this.defaultTextAnnotationPlacement = placement;
+    try {
+      localStorage.setItem('wvp_text_ann_font_size_v1', String(this.defaultTextAnnotationFontSize));
+      localStorage.setItem('wvp_text_ann_placement_v1', this.defaultTextAnnotationPlacement);
+    } catch {
+      // ignore storage error
+    }
+  }
+
+  private formatModalCoordNumber(val: number): string {
+    if (!Number.isFinite(val)) return '0';
+    if (Math.abs(val) < 1e-18) return '0';
+    return Number(val.toPrecision(8)).toString();
+  }
+
+  private getCurrentModalPlacement(): 'free' | 'callout' {
+    const calloutBtn = document.getElementById('textAnnPlacementCalloutBtn');
+    return calloutBtn?.getAttribute('aria-pressed') === 'true' ? 'callout' : 'free';
+  }
+
+  private applyTextModalPlacementUi(placement: 'free' | 'callout'): void {
+    document.getElementById('textAnnPlacementFreeBtn')?.setAttribute('aria-pressed', placement === 'free' ? 'true' : 'false');
+    document
+      .getElementById('textAnnPlacementCalloutBtn')
+      ?.setAttribute('aria-pressed', placement === 'callout' ? 'true' : 'false');
+  }
+
+  private applyTextModalFontSizeUi(fontSize: number): void {
+    const clamped = clampTextAnnotationFontSize(fontSize);
+    const rangeEl = document.getElementById('textAnnFontSizeRange') as HTMLInputElement | null;
+    const inputEl = document.getElementById('textAnnFontSizeInput') as HTMLInputElement | null;
+    if (rangeEl) rangeEl.value = String(clamped);
+    if (inputEl) inputEl.value = String(clamped);
+    document.querySelectorAll('#textAnnotationModal [data-text-size]').forEach((btn) => {
+      const sz = parseInt((btn as HTMLElement).dataset.textSize || '', 10);
+      btn.setAttribute('aria-pressed', sz === clamped ? 'true' : 'false');
+    });
+    this.syncTextAnnotationLivePreview();
+  }
+
+  public syncTextAnnotationLivePreview(): void {
+    const boxEl = document.getElementById('textAnnLivePreviewBox') as HTMLElement | null;
+    const metaEl = document.getElementById('textAnnLivePreviewMeta') as HTMLElement | null;
+    if (!boxEl) return;
+
     const tab = this.getActiveTab();
-    if (!tab || !this.pendingAnnotationCoord) return;
-    const trimmed = text.trim();
-    if (trimmed) {
+    const chSel = document.getElementById('textAnnChannelSelect') as HTMLSelectElement | null;
+    const inputEl = document.getElementById('textAnnInput') as HTMLInputElement | null;
+    const fsInput = document.getElementById('textAnnFontSizeInput') as HTMLInputElement | null;
+    const chId = chSel?.value || this.pendingTextModalState?.channelId || tab?.activeChannelId || '';
+    const ch = tab?.channels[chId] || (tab ? tab.channels[tab.drawOrder[0]] : null);
+    const fs = clampTextAnnotationFontSize(fsInput ? parseInt(fsInput.value, 10) : this.defaultTextAnnotationFontSize);
+    const rawColor = ch?.color || '#0284c7';
+    const textColor = resolveChannelTextColor(rawColor, Boolean(this.theme.isLight));
+    const previewText = (inputEl?.value || '').trim() || '开关尖峰';
+
+    boxEl.textContent = previewText;
+    boxEl.style.fontSize = `${fs}px`;
+    boxEl.style.color = textColor;
+    boxEl.style.borderColor = textColor;
+    if (metaEl) {
+      metaEl.textContent = `${fs}px · ${ch ? ch.name : '颜色随通道'}`;
+      metaEl.title = ch ? `字号 ${fs}px · 颜色自动同步通道 ${ch.name}` : `字号 ${fs}px`;
+    }
+  }
+
+  private syncTextModalCoordInputs(tab: TabState, ch: WaveformChannel, placement: 'free' | 'callout'): void {
+    const state = this.pendingTextModalState;
+    if (!state) return;
+    const swatchEl = document.getElementById('textAnnColorSwatch') as HTMLElement | null;
+    if (swatchEl) swatchEl.style.backgroundColor = ch.color;
+    const unitEl = document.getElementById('textAnnValueUnit');
+    if (unitEl) unitEl.textContent = ch.unit ? `(${ch.unit})` : '(无单位)';
+
+    if (!state.coordsManuallyEdited) {
+      const timeInp = document.getElementById('textAnnTimeInput') as HTMLInputElement | null;
+      const valInp = document.getElementById('textAnnValueInput') as HTMLInputElement | null;
+      if (timeInp) timeInp.value = this.formatModalCoordNumber(state.time);
+      const displayV = placement === 'callout' ? state.snappedVoltage : state.voltage;
+      if (valInp) valInp.value = this.formatModalCoordNumber(displayV);
+    }
+    this.syncTextAnnotationLivePreview();
+  }
+
+  private populateAndOpenTextAnnotationModal(opts: {
+    mode: 'create' | 'edit';
+    text: string;
+    channelId: string;
+    fontSize: number;
+    placement: 'free' | 'callout';
+  }): void {
+    const tab = this.getActiveTab();
+    const modal = document.getElementById('textAnnotationModal');
+    const input = document.getElementById('textAnnInput') as HTMLInputElement | null;
+    const titleEl = document.getElementById('textAnnModalTitle');
+    const applyBtn = document.getElementById('textAnnApplyBtn');
+    const chSel = document.getElementById('textAnnChannelSelect') as HTMLSelectElement | null;
+    if (!tab || !modal || !input) return;
+
+    if (titleEl) {
+      titleEl.textContent = opts.mode === 'edit' ? '编辑波形文字标注' : '添加波形文字标注';
+    }
+    if (applyBtn) {
+      applyBtn.textContent = opts.mode === 'edit' ? '保存修改' : '放置标注';
+    }
+
+    if (chSel) {
+      chSel.innerHTML = '';
+      for (const id of tab.drawOrder) {
+        const ch = tab.channels[id];
+        if (!ch) continue;
+        const opt = document.createElement('option');
+        opt.value = ch.id;
+        opt.textContent = `${ch.name}${ch.unit ? ` (${ch.unit})` : ''}`;
+        opt.dataset.color = ch.color;
+        chSel.appendChild(opt);
+      }
+      if (tab.channels[opts.channelId]) {
+        chSel.value = opts.channelId;
+      }
+    }
+
+    const ch = tab.channels[opts.channelId] || tab.channels[tab.drawOrder[0]];
+    input.value = opts.text;
+    this.applyTextModalFontSizeUi(opts.fontSize);
+    this.applyTextModalPlacementUi(opts.placement);
+    if (ch) {
+      this.syncTextModalCoordInputs(tab, ch, opts.placement);
+    }
+
+    modal.style.display = 'flex';
+    setTimeout(() => {
+      input.focus();
+      if (opts.mode === 'edit') input.select();
+    }, 30);
+  }
+
+  public setTextAnnotationModalCoordsEdited(): void {
+    if (this.pendingTextModalState) {
+      this.pendingTextModalState.coordsManuallyEdited = true;
+    }
+  }
+
+  public cancelPendingTextAnnotation(): void {
+    this.pendingTextModalState = null;
+  }
+
+  public syncTextAnnotationChannelSwitch(nextChId: string): void {
+    const tab = this.getActiveTab();
+    const state = this.pendingTextModalState;
+    if (!tab || !state) return;
+    const nextCh = tab.channels[nextChId];
+    if (!nextCh) return;
+
+    const oldChId = state.channelId;
+    const dpr = window.devicePixelRatio || 1;
+    const fullPlot = this.getTabPlotArea(tab, this.canvas.width / dpr || 900, this.canvas.height / dpr || 500, false);
+    const nextArea = getChannelPlotArea(tab, nextCh.id, fullPlot);
+
+    if (!state.coordsManuallyEdited) {
+      let targetScreenX = state.screenX;
+      let targetScreenY = state.screenY;
+
+      if (state.mode === 'edit' && tab.channels[oldChId]) {
+        const oldPt = dataToScreen({ time: state.time, voltage: state.voltage }, tab, oldChId, state.area);
+        targetScreenX = oldPt.x;
+        targetScreenY = oldPt.y;
+      }
+
+      if (tab.separateView && state.area.height > 0) {
+        const fracY = (state.area.y + state.area.height - targetScreenY) / state.area.height;
+        targetScreenY = nextArea.y + nextArea.height - fracY * nextArea.height;
+      }
+
+      const dataPt = screenToData({ x: targetScreenX, y: targetScreenY }, tab, nextCh.id, nextArea);
+      const sampledV = sampleChannelValueAtTime(nextCh, dataPt.time);
+      state.time = dataPt.time;
+      state.voltage = dataPt.voltage;
+      state.snappedVoltage = sampledV !== null ? sampledV : dataPt.voltage;
+      state.screenX = targetScreenX;
+      state.screenY = targetScreenY;
+    }
+
+    state.channelId = nextCh.id;
+    state.area = nextArea;
+    this.syncTextModalCoordInputs(tab, nextCh, this.getCurrentModalPlacement());
+  }
+
+  public syncTextAnnotationPlacementSwitch(nextPlacement: 'free' | 'callout'): void {
+    this.applyTextModalPlacementUi(nextPlacement);
+    const tab = this.getActiveTab();
+    const state = this.pendingTextModalState;
+    if (!tab || !state) return;
+    const ch = tab.channels[state.channelId];
+    if (ch) {
+      this.syncTextModalCoordInputs(tab, ch, nextPlacement);
+    }
+  }
+
+  public openTextAnnotationModalForEdit(annId: string): void {
+    const tab = this.getActiveTab();
+    if (!tab) return;
+    const ann = tab.annotations.find((a) => a.id === annId && a.type === 'text');
+    if (!ann) return;
+
+    const chId = ann.channelId && tab.channels[ann.channelId] ? ann.channelId : tab.activeChannelId || tab.drawOrder[0];
+    const ch = tab.channels[chId];
+    if (!ch) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const fullPlot = this.getTabPlotArea(tab, this.canvas.width / dpr || 900, this.canvas.height / dpr || 500, false);
+    const area = getChannelPlotArea(tab, ch.id, fullPlot);
+    const pt = dataToScreen({ time: ann.x, voltage: ann.y }, tab, ch.id, area);
+    const sampledV = sampleChannelValueAtTime(ch, ann.x);
+    const placement: 'free' | 'callout' = ann.placement === 'free' ? 'free' : 'callout';
+    const fontSize = clampTextAnnotationFontSize(ann.fontSize);
+
+    this.pendingTextModalState = {
+      mode: 'edit',
+      annotationId: ann.id,
+      channelId: ch.id,
+      time: ann.x,
+      voltage: ann.y,
+      snappedVoltage: sampledV !== null ? sampledV : ann.y,
+      screenX: pt.x,
+      screenY: pt.y,
+      area,
+      coordsManuallyEdited: false,
+    };
+
+    this.populateAndOpenTextAnnotationModal({
+      mode: 'edit',
+      text: ann.text || '',
+      channelId: ch.id,
+      fontSize,
+      placement,
+    });
+  }
+
+  public submitPendingTextAnnotation(
+    textOrOptions:
+      | string
+      | {
+          text: string;
+          channelId?: string;
+          fontSize?: number;
+          placement?: 'free' | 'callout';
+          time?: number;
+          voltage?: number;
+        }
+  ): void {
+    const tab = this.getActiveTab();
+    const state = this.pendingTextModalState;
+    if (!tab || !state) return;
+
+    const opts = typeof textOrOptions === 'string' ? { text: textOrOptions } : textOrOptions;
+    const trimmed = (opts.text || '').trim();
+    const chId = opts.channelId && tab.channels[opts.channelId] ? opts.channelId : state.channelId;
+    const placement: 'free' | 'callout' =
+      opts.placement === 'free' || opts.placement === 'callout'
+        ? opts.placement
+        : this.getCurrentModalPlacement();
+    const fontSize = clampTextAnnotationFontSize(
+      opts.fontSize !== undefined ? opts.fontSize : this.defaultTextAnnotationFontSize
+    );
+    const x = typeof opts.time === 'number' && Number.isFinite(opts.time) ? opts.time : state.time;
+    const defaultY = placement === 'callout' ? state.snappedVoltage : state.voltage;
+    const y = typeof opts.voltage === 'number' && Number.isFinite(opts.voltage) ? opts.voltage : defaultY;
+
+    if (state.mode === 'edit' && state.annotationId) {
+      const targetAnn = tab.annotations.find((a) => a.id === state.annotationId && a.type === 'text');
+      if (targetAnn && trimmed) {
+        this.pushUndoSnapshot('编辑文字批注');
+        targetAnn.text = trimmed;
+        targetAnn.channelId = chId;
+        targetAnn.fontSize = fontSize;
+        targetAnn.placement = placement;
+        targetAnn.x = x;
+        targetAnn.y = y;
+        delete targetAnn.color;
+        if (placement === 'free') {
+          delete targetAnn.labelDx;
+          delete targetAnn.labelDy;
+        }
+        tab.annotationsVisible = true;
+      }
+    } else if (trimmed) {
+      this.pushUndoSnapshot('添加文字批注');
       tab.annotations.push({
-        id: `ann_${Date.now()}`,
+        id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         type: 'text',
-        x: this.pendingAnnotationCoord.time,
-        y: this.pendingAnnotationCoord.voltage,
-        channelId: this.pendingAnnotationCoord.channelId,
+        x,
+        y,
+        channelId: chId,
         text: trimmed,
+        fontSize,
+        placement,
       });
       tab.annotationsVisible = true;
+      this.saveTextAnnotationPrefs(fontSize, placement);
     }
-    this.pendingAnnotationCoord = null;
+
+    this.pendingTextModalState = null;
     tab.activeTool = 'pan';
     this.renderSidebar();
     this.draw();
@@ -2022,11 +2365,77 @@ export class OscilloscopeApp {
     });
   }
 
+  private updateDynamicIntervalTooltips(tab: TabState | null): void {
+    const cropBtn = document.getElementById('headerCropExportBtn');
+    const gateSel = document.getElementById('stripMeasGateSelect') as HTMLSelectElement | null;
+    if (!tab || tab.drawOrder.length === 0) {
+      if (cropBtn) {
+        cropBtn.setAttribute('data-tooltip', '区间切片导出 (CSV / JSON)');
+        refreshDelayedTooltipIfVisible(cropBtn);
+      }
+      if (gateSel) {
+        gateSel.setAttribute('data-tooltip', '测量统计区间（当前视口 / 游标区间 / 全部数据）');
+        refreshDelayedTooltipIfVisible(gateSel);
+      }
+      return;
+    }
+
+    const { tStart, tEnd } = getTimeBoundsForView(tab);
+    const viewRangeStr = `${formatEng(tStart, 's', 3)} ~ ${formatEng(tEnd, 's', 3)}`;
+    const cursorMode = resolveCursorMode(tab);
+    const hasXCursor =
+      tab.cursors.enabled &&
+      (cursorMode === 'x' || cursorMode === 'xy' || cursorMode === 'track') &&
+      tab.cursors.x1 !== null &&
+      tab.cursors.x2 !== null;
+    const curMin = hasXCursor ? Math.min(tab.cursors.x1!, tab.cursors.x2!) : null;
+    const curMax = hasXCursor ? Math.max(tab.cursors.x1!, tab.cursors.x2!) : null;
+    const cursorRangeStr =
+      curMin !== null && curMax !== null
+        ? `${formatEng(curMin, 's', 3)} ~ ${formatEng(curMax, 's', 3)}`
+        : null;
+
+    let entireStart = Infinity;
+    let entireEnd = -Infinity;
+    for (const id of tab.drawOrder) {
+      const ch = tab.channels[id];
+      if (!ch || ch.t.length === 0) continue;
+      if (ch.t[0] < entireStart) entireStart = ch.t[0];
+      if (ch.t[ch.t.length - 1] > entireEnd) entireEnd = ch.t[ch.t.length - 1];
+    }
+    const entireRangeStr =
+      Number.isFinite(entireStart) && Number.isFinite(entireEnd)
+        ? `${formatEng(entireStart, 's', 3)} ~ ${formatEng(entireEnd, 's', 3)}`
+        : viewRangeStr;
+
+    if (cropBtn) {
+      const cropTip = cursorRangeStr
+        ? `区间切片导出 (CSV / JSON) · 游标 ${cursorRangeStr} / 视口 ${viewRangeStr}`
+        : `区间切片导出 (CSV / JSON) · 视口 ${viewRangeStr}`;
+      cropBtn.setAttribute('data-tooltip', cropTip);
+      refreshDelayedTooltipIfVisible(cropBtn);
+    }
+
+    if (gateSel) {
+      let gateTip = `测量区间：当前视口 (${viewRangeStr})`;
+      if (tab.measurementGate === 'cursors') {
+        gateTip = cursorRangeStr
+          ? `测量区间：游标 X1–X2 (${cursorRangeStr})`
+          : `测量区间：游标区间（未开启 X 游标，回退视口 ${viewRangeStr}）`;
+      } else if (tab.measurementGate === 'entire') {
+        gateTip = `测量区间：全部数据 (${entireRangeStr})`;
+      }
+      gateSel.setAttribute('data-tooltip', gateTip);
+      refreshDelayedTooltipIfVisible(gateSel);
+    }
+  }
+
   private syncHud(tab: TabState | null, immediate: boolean): void {
     const runSync = (): void => {
       this.lastHudSyncAt = performance.now();
       this.updateStatusBar();
       this.updateScreenTelemetry();
+      this.updateDynamicIntervalTooltips(tab);
       if (tab) {
         this.renderMeasurementStrip(tab);
       }
@@ -2055,6 +2464,7 @@ export class OscilloscopeApp {
       this.lastHudSyncAt = performance.now();
       this.updateStatusBar();
       this.updateScreenTelemetry();
+      this.updateDynamicIntervalTooltips(latestTab);
       if (latestTab && latestTab.drawOrder.length > 0) {
         this.renderMeasurementStrip(latestTab);
       }
@@ -2277,6 +2687,7 @@ export class OscilloscopeApp {
     const menu = document.getElementById('scopeContextMenu');
     if (menu) menu.classList.add('hidden');
     this.contextMenuPoint = null;
+    this.contextMenuAnnotationId = null;
   }
 
   private openScopeContextMenu(clientX: number, clientY: number, canvasX: number, canvasY: number): void {
@@ -2284,6 +2695,28 @@ export class OscilloscopeApp {
     const stage = this.canvas.parentElement;
     if (!menu || !stage) return;
     this.contextMenuPoint = { x: canvasX, y: canvasY };
+
+    // Hit-test existing annotations (topmost first) so right-clicking a marker offers "删除此标记"
+    const tab = this.getActiveTab();
+    let hitAnnId: string | null = null;
+    let isTextAnn = false;
+    if (tab) {
+      const dpr = window.devicePixelRatio || 1;
+      const p = this.getTabPlotArea(tab, this.canvas.width / dpr, this.canvas.height / dpr, false);
+      this.ctx.save();
+      const hitAnn = hitTestAnnotation(tab, p, canvasX, canvasY, (txt, fs = 11) => {
+        this.ctx.font = `${fs}px "JetBrains Mono", monospace`;
+        return this.ctx.measureText(txt).width;
+      });
+      this.ctx.restore();
+      hitAnnId = hitAnn ? hitAnn.id : null;
+      isTextAnn = Boolean(hitAnn && hitAnn.type === 'text');
+    }
+    this.contextMenuAnnotationId = hitAnnId;
+    document.getElementById('ctxEditAnnotationBtn')?.classList.toggle('hidden', !isTextAnn);
+    document.getElementById('ctxDeleteAnnotationBtn')?.classList.toggle('hidden', !hitAnnId);
+    document.getElementById('ctxDeleteAnnotationSep')?.classList.toggle('hidden', !hitAnnId);
+
     menu.classList.remove('hidden');
     const stageRect = stage.getBoundingClientRect();
     const menuRect = menu.getBoundingClientRect();
@@ -2311,17 +2744,28 @@ export class OscilloscopeApp {
   }
 
   private initEvents(): void {
-    // Restore right panel collapsed state from localStorage
-    try {
-      if (localStorage.getItem('wvp_panel_collapsed_v1') === '1') {
-        const panel = document.getElementById('rightControlPanel');
-        const btn = document.getElementById('togglePanelBtn');
-        panel?.classList.add('hidden');
-        if (btn) btn.innerText = '展开右侧控制面板';
-      }
-    } catch {
-      // ignore
+    // Restore right panel collapsed state from localStorage & bind edge toggle + blank-space dblclick
+    if (getUserRightPanelCollapsed()) {
+      document.getElementById('rightControlPanel')?.classList.add('hidden');
     }
+    syncRightPanelToggleUi();
+
+    document.getElementById('rightPanelEdgeToggleBtn')?.addEventListener('click', () => {
+      this.toggleRightPanel();
+    });
+
+    document.getElementById('rightControlPanel')?.addEventListener('dblclick', (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (
+        target.closest(
+          'input, textarea, select, button, a, label, option, canvas, svg, table, tr, td, th, li, summary, .wvp-accordion-header, [role="button"], [role="checkbox"], [contenteditable="true"]'
+        )
+      ) {
+        return;
+      }
+      this.toggleRightPanel(true);
+    });
 
     // Inline Toast Undo button
     document.getElementById('scopeToastUndoBtn')?.addEventListener('click', () => {
@@ -2346,6 +2790,7 @@ export class OscilloscopeApp {
       if (!btn) return;
       const action = btn.dataset.ctxAction;
       const pt = this.contextMenuPoint;
+      const targetAnnId = this.contextMenuAnnotationId;
       this.hideScopeContextMenu();
       const tab = this.getActiveTab();
       if (!tab) return;
@@ -2355,7 +2800,17 @@ export class OscilloscopeApp {
       const hit = pt ? this.findSubplotAtPoint(tab, p, pt.y) : null;
       const activeCh = tab.channels[tab.activeChannelId || ''] || hit?.channel || tab.channels[tab.drawOrder[0]];
 
-      if (action === 'fit') {
+      if (action === 'editAnnotation' && targetAnnId) {
+        this.openTextAnnotationModalForEdit(targetAnnId);
+      } else if (action === 'deleteAnnotation' && targetAnnId) {
+        const idx = tab.annotations.findIndex((a) => a.id === targetAnnId);
+        if (idx >= 0) {
+          this.pushUndoSnapshot('删除波形标注');
+          tab.annotations.splice(idx, 1);
+          this.draw();
+          this.showToast('已删除该波形标记。', 'info', { undoable: true });
+        }
+      } else if (action === 'fit') {
         this.fitView();
       } else if (action === 'autoset') {
         this.executeAutoSet();
@@ -2436,6 +2891,18 @@ export class OscilloscopeApp {
           if (targetCh) {
             this.zeroChannelOffset(targetCh.id);
             this.showToast(`已归零垂直偏移（${targetCh.name} = 0 ${targetCh.unit}）`, 'info', { undoable: true });
+            return;
+          }
+        }
+        if (x >= p.x && x <= p.x + p.width && y >= p.y && y <= p.y + p.height) {
+          this.ctx.save();
+          const hitAnn = hitTestAnnotation(tab, p, x, y, (txt, fs = 11) => {
+            this.ctx.font = `${fs}px "JetBrains Mono", monospace`;
+            return this.ctx.measureText(txt).width;
+          });
+          this.ctx.restore();
+          if (hitAnn?.type === 'text') {
+            this.openTextAnnotationModalForEdit(hitAnn.id);
             return;
           }
         }
@@ -2818,8 +3285,9 @@ export class OscilloscopeApp {
       if (tab.activeTool === 'pointAnnotate') {
         const dataPt = screenToData({ x, y }, tab, subHit.channel.id, subHit.area);
         const sampledV = sampleChannelValueAtTime(subHit.channel, dataPt.time);
+        this.pushUndoSnapshot('添加单点标注');
         tab.annotations.push({
-          id: `ann_${Date.now()}`,
+          id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           type: 'point',
           x: dataPt.time,
           y: sampledV !== null ? sampledV : dataPt.voltage,
@@ -2834,18 +3302,24 @@ export class OscilloscopeApp {
       if (tab.activeTool === 'textAnnotate') {
         const dataPt = screenToData({ x, y }, tab, subHit.channel.id, subHit.area);
         const sampledV = sampleChannelValueAtTime(subHit.channel, dataPt.time);
-        this.pendingAnnotationCoord = {
-          time: dataPt.time,
-          voltage: sampledV !== null ? sampledV : dataPt.voltage,
+        this.pendingTextModalState = {
+          mode: 'create',
           channelId: subHit.channel.id,
+          time: dataPt.time,
+          voltage: dataPt.voltage,
+          snappedVoltage: sampledV !== null ? sampledV : dataPt.voltage,
+          screenX: x,
+          screenY: y,
+          area: subHit.area,
+          coordsManuallyEdited: false,
         };
-        const modal = document.getElementById('textAnnotationModal');
-        const input = document.getElementById('textAnnInput') as HTMLInputElement;
-        if (modal && input) {
-          input.value = '';
-          modal.style.display = 'flex';
-          setTimeout(() => input.focus(), 30);
-        }
+        this.populateAndOpenTextAnnotationModal({
+          mode: 'create',
+          text: '',
+          channelId: subHit.channel.id,
+          fontSize: this.defaultTextAnnotationFontSize,
+          placement: this.defaultTextAnnotationPlacement,
+        });
         return;
       }
 
@@ -2856,6 +3330,43 @@ export class OscilloscopeApp {
           area: subHit.area,
           start: { x, y },
           end: { x, y },
+        };
+        return;
+      }
+    }
+
+    // 4b. Drag existing text annotation in Pan mode
+    if (tab.plotMode === 'time' && (!tab.activeTool || tab.activeTool === 'pan') && !e.shiftKey && !e.altKey) {
+      this.ctx.save();
+      const measureTxt = (txt: string, fs: number = 11) => {
+        this.ctx.font = `${fs}px "JetBrains Mono", monospace`;
+        return this.ctx.measureText(txt).width;
+      };
+      const hitAnn = hitTestAnnotation(tab, p, x, y, measureTxt);
+      const layout = hitAnn?.type === 'text' ? getTextAnnotationLayout(hitAnn, tab, p, measureTxt) : null;
+      this.ctx.restore();
+      if (hitAnn?.type === 'text' && layout) {
+        const isCalloutAnchorHit =
+          layout.placement === 'callout' && Math.hypot(x - layout.anchorX, y - layout.anchorY) <= 8;
+        this.dragState = {
+          type: 'moveTextAnnotation',
+          annotationId: hitAnn.id,
+          channelId: layout.channelId,
+          area: layout.area,
+          placement: layout.placement,
+          dragTarget: isCalloutAnchorHit ? 'anchor' : 'box',
+          startX: x,
+          startY: y,
+          initialAnnX: hitAnn.x,
+          initialAnnY: hitAnn.y,
+          initialLabelDx: typeof hitAnn.labelDx === 'number' && Number.isFinite(hitAnn.labelDx) ? hitAnn.labelDx : 6,
+          initialLabelDy:
+            typeof hitAnn.labelDy === 'number' && Number.isFinite(hitAnn.labelDy)
+              ? hitAnn.labelDy
+              : -(layout.boxHeight + 11),
+          boxWidth: layout.boxWidth,
+          boxHeight: layout.boxHeight,
+          undoPushed: false,
         };
         return;
       }
@@ -3044,6 +3555,64 @@ export class OscilloscopeApp {
         return;
       }
 
+      if (this.dragState.type === 'moveTextAnnotation') {
+        const dragAnnId = this.dragState.annotationId;
+        const ann = tab.annotations.find((a) => a.id === dragAnnId);
+        const dx = x - this.dragState.startX;
+        const dy = y - this.dragState.startY;
+        if (ann && (this.dragState.undoPushed || Math.hypot(dx, dy) > 2)) {
+          if (!this.dragState.undoPushed) {
+            this.pushUndoSnapshot('移动文字标注');
+            this.dragState.undoPushed = true;
+          }
+          const {
+            area,
+            channelId,
+            placement,
+            dragTarget,
+            initialAnnX,
+            initialAnnY,
+            initialLabelDx,
+            initialLabelDy,
+            boxWidth,
+            boxHeight,
+          } = this.dragState;
+          if (placement === 'free') {
+            const initPt = dataToScreen({ time: initialAnnX, voltage: initialAnnY }, tab, channelId, area);
+            const minCx = area.x + 2 + boxWidth / 2;
+            const maxCx = Math.max(minCx, area.x + area.width - boxWidth / 2 - 2);
+            const minCy = area.y + 2 + boxHeight / 2;
+            const maxCy = Math.max(minCy, area.y + area.height - boxHeight / 2 - 2);
+            const clampedX = Math.max(minCx, Math.min(maxCx, initPt.x + dx));
+            const clampedY = Math.max(minCy, Math.min(maxCy, initPt.y + dy));
+            const dataPt = screenToData({ x: clampedX, y: clampedY }, tab, channelId, area);
+            ann.x = dataPt.time;
+            ann.y = dataPt.voltage;
+          } else if (dragTarget === 'anchor') {
+            const anchorPt = dataToScreen({ time: initialAnnX, voltage: initialAnnY }, tab, channelId, area);
+            const clampedX = Math.max(area.x + 2, Math.min(area.x + area.width - 2, anchorPt.x + dx));
+            const clampedY = Math.max(area.y + 2, Math.min(area.y + area.height - 2, anchorPt.y + dy));
+            const dataPt = screenToData({ x: clampedX, y: clampedY }, tab, channelId, area);
+            const ch = tab.channels[channelId];
+            const snappedV = ch ? sampleChannelValueAtTime(ch, dataPt.time) : null;
+            ann.x = dataPt.time;
+            ann.y = snappedV !== null ? snappedV : dataPt.voltage;
+          } else {
+            const anchorPt = dataToScreen({ time: initialAnnX, voltage: initialAnnY }, tab, channelId, area);
+            const minBx = area.x + 4;
+            const maxBx = Math.max(minBx, area.x + area.width - boxWidth - 4);
+            const minBy = area.y + 4;
+            const maxBy = Math.max(minBy, area.y + area.height - boxHeight - 4);
+            const nextBoxX = Math.max(minBx, Math.min(maxBx, anchorPt.x + initialLabelDx + dx));
+            const nextBoxY = Math.max(minBy, Math.min(maxBy, anchorPt.y + initialLabelDy + dy));
+            ann.labelDx = nextBoxX - anchorPt.x;
+            ann.labelDy = nextBoxY - anchorPt.y;
+          }
+          this.scheduleDraw();
+        }
+        return;
+      }
+
       if (this.dragState.type === 'pan') {
         const dx = x - this.dragState.startX;
         if (tab.plotMode === 'frequency') {
@@ -3148,6 +3717,27 @@ export class OscilloscopeApp {
 
       if (nextCursor === 'crosshair' && e.altKey && tab.plotMode === 'time') {
         nextCursor = 'ew-resize';
+      }
+
+      if (
+        nextCursor === 'crosshair' &&
+        tab.plotMode === 'time' &&
+        (!tab.activeTool || tab.activeTool === 'pan') &&
+        !e.shiftKey &&
+        x >= p.x &&
+        x <= p.x + p.width &&
+        y >= p.y &&
+        y <= p.y + p.height
+      ) {
+        this.ctx.save();
+        const hitAnn = hitTestAnnotation(tab, p, x, y, (txt, fs = 11) => {
+          this.ctx.font = `${fs}px "JetBrains Mono", monospace`;
+          return this.ctx.measureText(txt).width;
+        });
+        this.ctx.restore();
+        if (hitAnn?.type === 'text') {
+          nextCursor = 'move';
+        }
       }
 
       this.canvas.style.cursor = nextCursor;
@@ -3256,8 +3846,9 @@ export class OscilloscopeApp {
       if (Math.abs(end.x - start.x) > 8 && Math.abs(end.y - start.y) > 8) {
         const d1 = screenToData(start, tab, channelId, area);
         const d2 = screenToData(end, tab, channelId, area);
+        this.pushUndoSnapshot('添加框测标注');
         tab.annotations.push({
-          id: `ann_${Date.now()}`,
+          id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           type: 'area',
           x: d1.time,
           y: d1.voltage,
@@ -3270,6 +3861,13 @@ export class OscilloscopeApp {
       tab.activeTool = 'pan';
       this.renderSidebar();
       this.draw();
+      return;
+    }
+
+    if (currentDrag.type === 'moveTextAnnotation') {
+      if (currentDrag.undoPushed) {
+        this.draw();
+      }
       return;
     }
 
@@ -4024,10 +4622,15 @@ export class OscilloscopeApp {
         tgt.explicitTimeConfig = true;
       }
 
-      // Sync matching column roles by index if count matches, or by header name
+      // Sync matching column roles, names & units by index if count matches, or by header name
       if (tp.columnMappings.length === srcP.columnMappings.length) {
         tp.columnMappings.forEach((m, idx) => {
-          m.role = srcP.columnMappings[idx].role;
+          const srcM = srcP.columnMappings[idx];
+          m.role = srcM.role;
+          if (srcM.role === 'channel') {
+            m.channelName = srcM.channelName;
+            m.unit = srcM.unit;
+          }
         });
         tp.timeColIndex = srcP.timeColIndex;
       } else {
@@ -4038,6 +4641,10 @@ export class OscilloscopeApp {
           );
           if (matchByName) {
             m.role = matchByName.role;
+            if (matchByName.role === 'channel') {
+              m.channelName = matchByName.channelName;
+              m.unit = matchByName.unit;
+            }
             if (m.role === 'time' && nextTimeCol === -1) nextTimeCol = idx;
           }
         });
@@ -4148,21 +4755,31 @@ export class OscilloscopeApp {
       tableHtml += '<thead class="bg-elevated text-fg sticky top-0 z-10"><tr>';
       p.headers.forEach((h: string, idx: number) => {
         const isTime = idx === p.timeColIndex;
-        const role = p.columnMappings[idx]?.role || (isTime ? 'time' : 'channel');
+        const colMap = p.columnMappings[idx];
+        const role = colMap?.role || (isTime ? 'time' : 'channel');
         const isIgnored = role === 'ignore';
         const thCls = isTime
           ? 'wvp-alert-warn font-semibold'
           : isIgnored
           ? 'text-fg-muted bg-well'
           : 'text-accent font-medium';
-        tableHtml += `<th class="p-2 border border-line text-left ${thCls}">
+        const csvInitName = colMap?.channelName ?? h;
+        const chMetaHtml =
+          role === 'channel'
+            ? `<div class="wvp-import-col-meta">
+                <input type="text" class="csv-col-name-inp flex-1" data-col="${idx}" value="${escapeHtml(csvInitName)}" placeholder="通道名称" aria-label="第 ${idx + 1} 列通道名称" title="${escapeHtml(csvInitName || '导入前的通道名称（留空则使用默认列名）')}" />
+                <input type="text" class="csv-col-unit-inp w-14 shrink-0" data-col="${idx}" list="wvpCommonUnitOptions" value="${escapeHtml(colMap?.unit ?? '')}" placeholder="单位" aria-label="第 ${idx + 1} 列物理单位" title="原始数据的物理单位（如 V / mV / A / mA / W / RPM）" />
+              </div>`
+            : '';
+        tableHtml += `<th class="p-2 border border-line text-left align-top min-w-[168px] ${thCls}">
           <div class="flex flex-col gap-1">
-            <span>${escapeHtml(h)}</span>
+            <span class="truncate max-w-[200px]" title="${escapeHtml(h)}">${escapeHtml(h)}</span>
             <select class="col-role-select text-xs bg-input border border-line-strong rounded-xs px-1 py-0.5 text-fg cursor-pointer" data-col="${idx}">
               <option value="time" ${role === 'time' ? 'selected' : ''}>时间</option>
               <option value="channel" ${role === 'channel' ? 'selected' : ''}>通道</option>
               <option value="ignore" ${role === 'ignore' ? 'selected' : ''}>忽略</option>
             </select>
+            ${chMetaHtml}
           </div>
         </th>`;
       });
@@ -4186,15 +4803,51 @@ export class OscilloscopeApp {
           if (role === 'time') {
             p.timeColIndex = colIdx;
             p.columnMappings.forEach((m, i) => {
-              if (i === colIdx) m.role = 'time';
-              else if (m.role === 'time') m.role = 'channel';
+              if (i === colIdx) {
+                m.role = 'time';
+              } else if (m.role === 'time') {
+                m.role = 'channel';
+                if (!m.channelName || m.channelName === 'Time') {
+                  m.channelName = m.header || `CH ${i + 1}`;
+                }
+                if (!m.unit || m.unit === p.timeUnit) {
+                  m.unit = inferCsvChannelUnit(m.header);
+                }
+              }
             });
           } else {
-            p.columnMappings[colIdx].role = role;
+            const targetMap = p.columnMappings[colIdx];
+            const wasTime = targetMap.role === 'time';
+            targetMap.role = role;
             if (colIdx === p.timeColIndex) p.timeColIndex = -1;
+            if (wasTime && role === 'channel') {
+              targetMap.channelName = targetMap.header || `CH ${colIdx + 1}`;
+              targetMap.unit = inferCsvChannelUnit(targetMap.header);
+            }
           }
           p.quality = computeCsvPreviewQuality(activeItem.text, p, p.timeUnit, p.sampleRateOverrideHz);
           this.renderCsvModalContent();
+        });
+      });
+
+      previewContainer.querySelectorAll('.csv-col-name-inp').forEach((inp) => {
+        inp.addEventListener('input', (e: Event) => {
+          const el = e.target as HTMLInputElement;
+          const colIdx = parseInt(el.dataset.col || '-1', 10);
+          el.title = el.value.trim() || '导入前的通道名称（留空则使用默认列名）';
+          if (colIdx >= 0 && p.columnMappings[colIdx]) {
+            p.columnMappings[colIdx].channelName = el.value;
+          }
+        });
+      });
+
+      previewContainer.querySelectorAll('.csv-col-unit-inp').forEach((inp) => {
+        inp.addEventListener('input', (e: Event) => {
+          const el = e.target as HTMLInputElement;
+          const colIdx = parseInt(el.dataset.col || '-1', 10);
+          if (colIdx >= 0 && p.columnMappings[colIdx]) {
+            p.columnMappings[colIdx].unit = el.value;
+          }
         });
       });
     }
@@ -5303,8 +5956,6 @@ export class OscilloscopeApp {
   private updateScreenTelemetry(): void {
     const tab = this.getActiveTab();
     const tbEl = document.getElementById('timebaseReadout');
-    const yReferenceRow = document.getElementById('scopeYAxisReferenceRow');
-    const yReferenceReadout = document.getElementById('scopeYAxisReference');
     const srEl = document.getElementById('acqSampleRateReadout');
     const depthEl = document.getElementById('acqDepthReadout');
     const timeBtn = document.getElementById('timeModeBtn');
@@ -5324,16 +5975,6 @@ export class OscilloscopeApp {
       btn.setAttribute('aria-pressed', (tab?.scopeAxisMode ?? 'auto') === mode ? 'true' : 'false');
     }
     this.updateUndoRedoButtons();
-
-    if (yReferenceRow && yReferenceReadout) {
-      const channel = tab?.plotMode === 'time' ? resolveVisibleYAxisChannel(tab) : null;
-      yReferenceRow.classList.toggle('hidden', !channel);
-      if (tab && channel) {
-        const axis = getScopeYAxis(tab, channel);
-        const text = axis.offset === null ? '绝对刻度' : `${axis.offsetText} · 相对刻度`;
-        if (yReferenceReadout.textContent !== text) yReferenceReadout.textContent = text;
-      }
-    }
 
     if (!tab) {
       if (tbEl) tbEl.innerText = '-- /div';
@@ -5603,6 +6244,7 @@ export class OscilloscopeApp {
 
     if (mode === 'off') {
       grid.innerHTML = '<div class="text-slate-500">游标已关闭，请选择 X、Y、X+Y 或追踪模式。</div>';
+      window.dispatchEvent(new CustomEvent('wvp-scope-cursor-sync', { detail: { tab } }));
       return;
     }
 
@@ -5657,6 +6299,7 @@ export class OscilloscopeApp {
     }
     html += '</div>';
     grid.innerHTML = html;
+    window.dispatchEvent(new CustomEvent('wvp-scope-cursor-sync', { detail: { tab } }));
   }
 
   public renderSidebar(): void {
@@ -5930,7 +6573,7 @@ export class OscilloscopeApp {
                 <button type="button" class="cmp-sb-del text-red-400 hover:text-red-300 px-1 py-0.5 cursor-pointer" title="移除比较组">✕</button>
               </div>
             </div>
-            ${grp.targetName ? `<div class="text-[10px] font-mono text-slate-400 truncate">基准: <span class="text-slate-200">${escapeHtml(grp.targetName)}</span></div>` : ''}
+            ${grp.targetName ? `<div class="text-[10px] font-mono text-slate-400 truncate" title="基准: ${escapeHtml(grp.targetName)}">基准: <span class="text-slate-200">${escapeHtml(grp.targetName)}</span></div>` : ''}
           `;
           card.innerHTML = headerHtml;
 
@@ -6230,9 +6873,7 @@ export class OscilloscopeApp {
     if (!bar || !container) return;
 
     if (statsBtn) {
-      statsBtn.className = this.showMeasurementStats
-        ? 'px-2 py-0.5 bg-cyan-600/25 border border-cyan-500/70 text-cyan-200 rounded-sm cursor-pointer whitespace-nowrap font-semibold'
-        : 'px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-300 rounded-sm cursor-pointer whitespace-nowrap';
+      statsBtn.setAttribute('aria-pressed', this.showMeasurementStats ? 'true' : 'false');
     }
 
     const items = tab.selectedMeasurements || [];
@@ -6258,6 +6899,7 @@ export class OscilloscopeApp {
 
     bar.classList.remove('hidden');
     if (gateSel) gateSel.value = tab.measurementGate;
+    this.updateDynamicIntervalTooltips(tab);
 
     const isLight = Boolean(this.theme.isLight);
     container.innerHTML = '';
@@ -6323,9 +6965,8 @@ export class OscilloscopeApp {
       card.style.borderTopWidth = '2px';
       card.style.borderTopStyle = isComputed ? 'dashed' : 'solid';
       card.style.borderTopColor = ch.color;
-      if (statusTip) {
-        card.title = statusTip;
-      }
+      const fullCardTitle = `${ch.name} · ${shortLabel}${statusTip ? ` (${statusTip})` : ''}`;
+      card.title = fullCardTitle;
 
       const fxTag = isComputed ? `<span class="text-[9px] font-mono text-purple-300 mr-1">[${escapeHtml(ch.derivedBadge || 'fx')}]</span>` : '';
       const warnTag =
@@ -6337,10 +6978,10 @@ export class OscilloscopeApp {
       const valStyle = cardInvalid ? '' : `style="color:${chTextColor}"`;
       card.innerHTML = `
         <div class="flex flex-col leading-tight">
-          <span class="flex items-center gap-1 text-[10px] text-slate-400 truncate max-w-[175px]">
+          <span class="flex items-center gap-1 text-[10px] text-slate-400 truncate max-w-[175px]" title="${escapeHtml(fullCardTitle)}">
             <span class="w-1.5 h-1.5 rounded-xs shrink-0" style="background:${ch.color}"></span>
-            ${fxTag}<span class="font-medium" style="color:${chTextColor}">${escapeHtml(ch.name)}</span>
-            <span>· ${escapeHtml(shortLabel)}</span>${warnTag}
+            ${fxTag}<span class="font-medium truncate" style="color:${chTextColor}" title="${escapeHtml(ch.name)}">${escapeHtml(ch.name)}</span>
+            <span class="shrink-0" title="${escapeHtml(shortLabel)}">· ${escapeHtml(shortLabel)}</span>${warnTag}
           </span>
           <span class="font-mono font-bold text-[12px] ${cardInvalid ? 'text-amber-300' : ''} tabular-nums" ${valStyle}>${escapeHtml(valStr)}</span>
           ${statsLineHtml}

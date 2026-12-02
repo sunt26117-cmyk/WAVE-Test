@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 import { MotorParams, calcLqH, calcRsAnchorOhm, getEffectiveRsOhm } from '../../modules/focDyno/motorPhysics';
+import { ScopeReadTargetKind } from '../../modules/scopeReadoutHelper';
 import { SmoothNumberInput } from './SmoothNumberInput';
+import { ScopeBoundNumberField } from './ScopeBoundNumberField';
 
 interface SidebarParamsProps {
   params: MotorParams;
@@ -34,22 +36,45 @@ const NumberField: React.FC<{
   max?: number;
   precision?: number;
   onChange: (v: number) => void;
-}> = ({ label, unit, value, step = 0.01, min, max, precision, onChange }) => (
+  scopeField?: {
+    fieldId: string;
+    kind: ScopeReadTargetKind;
+    targetUnit?: string;
+  };
+}> = ({ label, unit, value, step = 0.01, min, max, precision, onChange, scopeField }) => (
   <label className="flex items-center justify-between gap-2 py-1 text-xs">
     <span className="truncate dyno-text-secondary" title={label}>
       {label}
       {unit && <span className="ml-1 font-mono text-[10px] dyno-text-muted">({unit})</span>}
     </span>
-    <SmoothNumberInput
-      value={value}
-      step={step}
-      min={min}
-      max={max}
-      precision={precision}
-      onChange={onChange}
-      ariaLabel={label}
-      className="dyno-input w-24 shrink-0 rounded-sm border px-2 py-1 text-right font-mono text-xs tabular-nums focus:outline-none"
-    />
+    {scopeField ? (
+      <ScopeBoundNumberField
+        fieldId={scopeField.fieldId}
+        label={label}
+        kind={scopeField.kind}
+        targetUnit={scopeField.targetUnit}
+        value={value}
+        step={step}
+        min={min}
+        max={max}
+        precision={precision}
+        onChange={onChange}
+        ariaLabel={label}
+        wrapClassName="!w-auto shrink-0"
+        className="dyno-input !w-[74px] shrink-0 rounded-sm border px-1.5 py-1 text-right font-mono text-xs tabular-nums focus:outline-none"
+      />
+    ) : (
+      <SmoothNumberInput
+        value={value}
+        step={step}
+        min={min}
+        max={max}
+        precision={precision}
+        onChange={onChange}
+        ariaLabel={label}
+        className="dyno-input w-24 shrink-0 rounded-sm border px-2 py-1 text-right font-mono text-xs tabular-nums focus:outline-none"
+      />
+    )}
   </label>
 );
 
@@ -172,6 +197,7 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 max={200}
                 precision={1}
                 onChange={(v) => update({ tCoilC: v })}
+                scopeField={{ fieldId: 'sidebar.tCoilC', kind: 'temperature', targetUnit: '°C' }}
               />
               <NumberField
                 label="线电感 L_LL（电机专属；0 会使电压裕量偏乐观）"
@@ -208,6 +234,7 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 min={50}
                 precision={0}
                 onChange={(v) => update({ n0Rpm: Math.max(10, v) })}
+                scopeField={{ fieldId: 'sidebar.n0Rpm', kind: 'speed', targetUnit: 'RPM' }}
               />
               <NumberField
                 label="磁饱和系数 β（0=不计饱和修正）"
@@ -263,6 +290,7 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 min={0}
                 precision={3}
                 onChange={(v) => update({ iIdleA: Math.max(0, v) })}
+                scopeField={{ fieldId: 'sidebar.iIdleA', kind: 'current', targetUnit: 'A' }}
               />
               <NumberField
                 label="逆变器级效率 η_inv（选填，0<η≤1；1=不修正）"
@@ -330,6 +358,7 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 min={0}
                 precision={1}
                 onChange={(v) => update({ fSwKhz: Math.max(0, v) })}
+                scopeField={{ fieldId: 'sidebar.fSwKhz', kind: 'frequency', targetUnit: 'kHz' }}
               />
               <NumberField
                 label="体二极管压降 V_sd（选填）"

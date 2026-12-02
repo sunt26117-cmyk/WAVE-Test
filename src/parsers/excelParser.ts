@@ -518,13 +518,19 @@ function buildColumnMappingsAndTime(
       role = stat.isTextColumn ? 'ignore' : 'channel';
     }
 
+    const isTimeCol = c === sheet.timeColIndex;
+    const reusePrevMeta = Boolean(prev && prev.role !== 'time' && !isTimeCol);
     return {
       index: c,
       colLetter: colLetters[c],
       header,
-      unit: c === sheet.timeColIndex ? sheet.timeUnit : prev?.unit || inferredUnit,
+      unit: isTimeCol ? sheet.timeUnit : reusePrevMeta && prev?.unit !== undefined ? prev.unit : inferredUnit,
       role,
-      channelName: prev?.channelName || (c === sheet.timeColIndex ? 'Time' : header),
+      channelName: isTimeCol
+        ? 'Time'
+        : reusePrevMeta && prev?.channelName !== undefined
+        ? prev.channelName
+        : header,
       isTextColumn: stat.isTextColumn,
       numericRatio: stat.numericRatio,
       selected: role === 'channel',
@@ -881,6 +887,8 @@ export function applyExcelRulesToTargetSession(
       } else if (srcCol.role === 'channel' && !col.isTextColumn) {
         col.role = 'channel';
         col.selected = true;
+        col.channelName = srcCol.channelName;
+        col.unit = srcCol.unit;
       }
     });
   });
@@ -968,9 +976,16 @@ export function syncExcelColumnRuleAcrossSheets(
             needsRecompute = true;
             sheetTouched = true;
           }
-          if (tgtCol.role !== 'channel' || !tgtCol.selected) {
+          if (
+            tgtCol.role !== 'channel' ||
+            !tgtCol.selected ||
+            tgtCol.channelName !== srcCol.channelName ||
+            tgtCol.unit !== srcCol.unit
+          ) {
             tgtCol.role = 'channel';
             tgtCol.selected = true;
+            tgtCol.channelName = srcCol.channelName;
+            tgtCol.unit = srcCol.unit;
             sheetTouched = true;
           }
         }
@@ -1328,10 +1343,13 @@ export function parseExcelSheetToChannels(
     const chId = `${idPrefix}_c${chMap.index}_${chIdx}`;
     const color = options.colors[chIdx % options.colors.length] || '#22d3ee';
 
+    const trimmedName = (chMap.channelName ?? '').trim();
+    const trimmedUnit = chMap.unit !== undefined ? chMap.unit.trim() : 'V';
+
     channels[chId] = {
       id: chId,
-      name: chMap.channelName || chMap.header || `Col ${chMap.colLetter}`,
-      unit: chMap.unit || 'V',
+      name: trimmedName || chMap.header || `Col ${chMap.colLetter}`,
+      unit: trimmedUnit,
       color,
       visible: true,
       t: finalT,
