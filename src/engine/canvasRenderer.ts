@@ -253,6 +253,23 @@ export function applyLeftMarginHysteresis(
 }
 
 /**
+ * Returns a shallow copy of items with the active channel moved to the end so it
+ * is painted last (always on top in overlap mode) without mutating tab.drawOrder.
+ */
+export function orderChannelsActiveLast<T>(
+  items: readonly T[],
+  activeChannelId: string | null | undefined,
+  getId: (item: T) => string = (item) => (item as { id: string }).id
+): T[] {
+  if (!activeChannelId || items.length <= 1) return [...items];
+  const activeIdx = items.findIndex((item) => getId(item) === activeChannelId);
+  if (activeIdx < 0 || activeIdx === items.length - 1) return [...items];
+  const ordered = items.filter((_, idx) => idx !== activeIdx);
+  ordered.push(items[activeIdx]);
+  return ordered;
+}
+
+/**
  * Resolves the single Y-axis channel to display in Time-domain Overlap mode
  * (or Separate mode when only one visible channel remains).
  * - Never returns a hidden channel (returns null when all channels are hidden).
@@ -1014,10 +1031,14 @@ export function drawGndMarkers(
   ctx.textBaseline = 'middle';
 
   const yAxisCh = resolveVisibleYAxisChannel(tab);
+  const topGndId =
+    tab.separateView && handles.length > 1
+      ? tab.activeChannelId
+      : tab.activeChannelId ?? yAxisCh?.id;
+  const orderedHandles = orderChannelsActiveLast(handles, topGndId, (h) => h.channelId);
 
-  for (const h of handles) {
-    const isActive =
-      h.channelId === (tab.separateView && handles.length > 1 ? tab.activeChannelId : yAxisCh?.id ?? tab.activeChannelId);
+  for (const h of orderedHandles) {
+    const isActive = h.channelId === topGndId;
     const w = 15;
     const halfH = 6.5;
 
@@ -2312,7 +2333,11 @@ export function generateWaveformSVG(
     const overlapYAxis = !separate && activeCh ? getScopeYAxis(tab, activeCh) : undefined;
     if (!separate && tab.plotMode === 'time') drawSvgGrid(p, xAxis, overlapYAxis);
 
-    rects.forEach((rect) => {
+    const orderedRects = separate
+      ? rects
+      : orderChannelsActiveLast(rects, tab.activeChannelId, (r) => r.channel.id);
+
+    orderedRects.forEach((rect) => {
       const ch = rect.channel;
       const area = rect.area;
       const yAxis = separate ? getScopeYAxis(tab, ch) : undefined;

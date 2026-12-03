@@ -31,6 +31,7 @@ import { SmoothNumberInput } from './SmoothNumberInput';
 import { ScopeBoundNumberField, useScopeFieldBindings } from './ScopeBoundNumberField';
 import { ScopeAppliedSinglePoint, ScopeSinglePointReader } from './ScopeSinglePointReader';
 import { evaluateScopeBindingStatus, scopeBindingLabel } from '../../modules/scopeReadoutHelper';
+import { useFocChartPalette } from './chartTheme';
 
 interface Tab2Props {
   params: MotorParams;
@@ -61,6 +62,7 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
   onSendTabToScope,
   onNotify,
 }) => {
+  const chartPalette = useFocChartPalette();
   const { bindings, setBinding, clearBinding, clearBindings, registerFieldHandler, unregisterFieldHandler, syncAll } = useScopeFieldBindings();
   const [subMode, setSubMode] = useState<'reverse' | 'forward' | 'batch'>('reverse');
 
@@ -864,7 +866,7 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
                   step={1}
                   value={filterMs}
                   onChange={(e) => setFilterMs(Number(e.target.value))}
-                  className="w-28 accent-cyan-500 cursor-pointer"
+                  className="w-28 accent-accent cursor-pointer"
                 />
                 <span className="w-12 font-mono tabular-nums dyno-accent-text">{filterMs} ms</span>
               </label>
@@ -1149,9 +1151,9 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
               times={logProcessed.map((r) => r.timeS)}
               yLabel="电流 (A)"
               series={[
-                { label: 'I_bus_raw (A)', color: '#94A3B8', values: logProcessed.map((r) => r.iBusRawA), dashed: true },
-                { label: 'I_bus_filt (A)', color: '#D97706', values: logProcessed.map((r) => r.iBusFilteredA) },
-                { label: 'Iq_est (A)', color: '#06B6D4', values: logProcessed.map((r) => r.result.iqA) },
+                { label: 'I_bus_raw (A)', color: chartPalette.neutral, values: logProcessed.map((r) => r.iBusRawA), dashed: true },
+                { label: 'I_bus_filt (A)', color: chartPalette.secondary, values: logProcessed.map((r) => r.iBusFilteredA) },
+                { label: 'Iq_est (A)', color: chartPalette.primary, values: logProcessed.map((r) => r.result.iqA) },
               ]}
             />
           )}
@@ -1160,10 +1162,10 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
             <MultiChannelWaveChart
               times={logProcessed.map((r) => r.timeS)}
               yLabel="调制比 m"
-              referenceLine={{ value: SVPWM_LINEAR_LIMIT, label: 'SVPWM 线性极限', color: '#D97706' }}
+              referenceLine={{ value: SVPWM_LINEAR_LIMIT, label: 'SVPWM 线性极限', color: chartPalette.secondary }}
               series={[
-                { label: 'm_motor', color: '#06B6D4', values: logProcessed.map((r) => r.result.mMotor) },
-                { label: 'm_cmd', color: '#E11D48', values: logProcessed.map((r) => r.result.mCmd) },
+                { label: 'm_motor', color: chartPalette.primary, values: logProcessed.map((r) => r.result.mMotor) },
+                { label: 'm_cmd', color: chartPalette.danger, values: logProcessed.map((r) => r.result.mCmd) },
               ]}
             />
           )}
@@ -1173,8 +1175,8 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
               times={logProcessed.map((r) => r.timeS)}
               yLabel="q轴电压 (V)"
               series={[
-                { label: 'Vq_motor (V)', color: '#06B6D4', values: logProcessed.map((r) => r.result.vqMotorV) },
-                { label: 'Vq_cmd (V)', color: '#D97706', values: logProcessed.map((r) => r.result.vqCmdV) },
+                { label: 'Vq_motor (V)', color: chartPalette.primary, values: logProcessed.map((r) => r.result.vqMotorV) },
+                { label: 'Vq_cmd (V)', color: chartPalette.secondary, values: logProcessed.map((r) => r.result.vqCmdV) },
               ]}
             />
           )}

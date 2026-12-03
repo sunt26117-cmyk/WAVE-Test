@@ -42,8 +42,8 @@ const NumberField: React.FC<{
     targetUnit?: string;
   };
 }> = ({ label, unit, value, step = 0.01, min, max, precision, onChange, scopeField }) => (
-  <label className="flex items-center justify-between gap-2 py-1 text-xs">
-    <span className="truncate dyno-text-secondary" title={label}>
+  <label className="flex items-start justify-between gap-2 py-1 text-xs">
+    <span className="min-w-0 flex-1 truncate leading-[26px] dyno-text-secondary" title={label}>
       {label}
       {unit && <span className="ml-1 font-mono text-[10px] dyno-text-muted">({unit})</span>}
     </span>
@@ -60,8 +60,8 @@ const NumberField: React.FC<{
         precision={precision}
         onChange={onChange}
         ariaLabel={label}
-        wrapClassName="!w-auto shrink-0"
-        className="dyno-input !w-[74px] shrink-0 rounded-sm border px-1.5 py-1 text-right font-mono text-xs tabular-nums focus:outline-none"
+        wrapClassName="wvp-scope-field-leading shrink-0"
+        className="dyno-input w-24 shrink-0 rounded-sm border px-2 py-1 text-right font-mono text-xs tabular-nums focus:outline-none"
       />
     ) : (
       <SmoothNumberInput

@@ -21,11 +21,20 @@ import { selectFFTChannel, selectXYPair } from './scopeAnalysisViews';
 import { createMosfetSwitchingTemplate, createSoaCurveImportTemplate, parseMosfetSwitchingImport, parseSoaCurveImport } from './thermalInputTemplates';
 import { computeXYView, getXYViewInput } from './xyViewData';
 import { hitTestAnnotation, getTextAnnotationLayout } from './annotationHitTest';
-import { dataToScreen, type PlotArea } from '../engine/canvasRenderer';
+import { dataToScreen, orderChannelsActiveLast, type PlotArea } from '../engine/canvasRenderer';
 import { previewCsv, parseFullCsv } from '../parsers/csvParser';
 import { evaluateMathExpression } from './mathParser';
 import { serializeSession, deserializeSession } from '../engine/session';
 import { applyExcelRulesToTargetSession, type ExcelWorkbookSession } from '../parsers/excelParser';
+import {
+  SHARED_SAMPLE_RATE_PRESETS,
+  loadImportPrefs,
+  saveImportPrefs,
+  shouldTriggerImportEnterConfirm,
+} from './importPrefs';
+import { pickTopmostModal } from './modalManager';
+import { filterCommandItems } from './commandPalette';
+import { getFocChartPalette } from '../components/focDyno/chartTheme';
 
 function makeMockChannel(
   id: string,
@@ -864,3 +873,96 @@ test('XY view trims drawing points while keeping the full measurement sample cou
   tab.xyConfig.range = 'cursors';
   assert.match(String(getXYViewInput(tab)), /光标区间/);
 });
+
+test('orderChannelsActiveLast moves active channel to top render layer without mutating source order', () => {
+  const chs = [{ id: 'ch1' }, { id: 'ch2' }, { id: 'ch3' }];
+  const reordered = orderChannelsActiveLast(chs, 'ch1');
+  assert.deepEqual(reordered.map((c) => c.id), ['ch2', 'ch3', 'ch1']);
+  assert.deepEqual(chs.map((c) => c.id), ['ch1', 'ch2', 'ch3']); // source unchanged
+
+  const alreadyLast = orderChannelsActiveLast(chs, 'ch3');
+  assert.deepEqual(alreadyLast.map((c) => c.id), ['ch1', 'ch2', 'ch3']);
+
+  const unknown = orderChannelsActiveLast(chs, 'ch_missing');
+  assert.deepEqual(unknown.map((c) => c.id), ['ch1', 'ch2', 'ch3']);
+
+  const customGetter = orderChannelsActiveLast(
+    [{ channelId: 'a' }, { channelId: 'b' }, { channelId: 'c' }],
+    'b',
+    (item) => item.channelId
+  );
+  assert.deepEqual(customGetter.map((x) => x.channelId), ['a', 'c', 'b']);
+});
+
+test('importPrefs persists remembered wizard settings and Enter guard avoids interfering with inputs', () => {
+  assert.ok(SHARED_SAMPLE_RATE_PRESETS.length >= 9);
+
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+
+  assert.deepEqual(loadImportPrefs(storage), { remember: false });
+
+  saveImportPrefs(
+    {
+      remember: true,
+      timeUnit: 'ms',
+      sampleRateOverrideHz: 1e6,
+      disposition: 'merge',
+      mergeTimeMode: 'align-start',
+    },
+    storage
+  );
+  const loaded = loadImportPrefs(storage);
+  assert.equal(loaded.remember, true);
+  assert.equal(loaded.timeUnit, 'ms');
+  assert.equal(loaded.sampleRateOverrideHz, 1e6);
+  assert.equal(loaded.disposition, 'merge');
+  assert.equal(loaded.mergeTimeMode, 'align-start');
+
+  saveImportPrefs({ remember: false }, storage);
+  assert.deepEqual(loadImportPrefs(storage), { remember: false });
+
+  // Enter quick-confirm guard
+  assert.equal(shouldTriggerImportEnterConfirm({ key: 'Enter', target: { tagName: 'DIV' } }), true);
+  assert.equal(shouldTriggerImportEnterConfirm({ key: 'Enter', target: { tagName: 'INPUT' } }), false);
+  assert.equal(shouldTriggerImportEnterConfirm({ key: 'Enter', target: { tagName: 'SELECT' } }), false);
+  assert.equal(shouldTriggerImportEnterConfirm({ key: 'Enter', target: { tagName: 'BUTTON' } }), false);
+  assert.equal(shouldTriggerImportEnterConfirm({ key: 'Enter', ctrlKey: true, target: { tagName: 'INPUT' } }), true);
+  assert.equal(shouldTriggerImportEnterConfirm({ key: 'Enter', isComposing: true, target: { tagName: 'DIV' } }), false);
+});
+
+test('pickTopmostModal, filterCommandItems, and getFocChartPalette work deterministically', () => {
+  const top = pickTopmostModal([
+    { id: 'm1', zIndex: 60, domOrder: 1 },
+    { id: 'm2', zIndex: 75, domOrder: 0 },
+    { id: 'm3', zIndex: 75, domOrder: 2 },
+  ]);
+  assert.equal(top?.id, 'm3');
+  assert.equal(pickTopmostModal([]), null);
+
+  const items = [
+    { group: '分析工具', label: '6-MOS 热仿真与结温工作台', keywords: 'thermal mos tj' },
+    { group: '视图与游标', label: '切换至 FFT 频谱视图', keywords: 'fft spectrum' },
+    { group: '工作区与主题', label: '主题：精密深灰 (Obsidian)', keywords: 'theme dark obsidian' },
+  ];
+  assert.equal(filterCommandItems(items, '').length, 3);
+  assert.equal(filterCommandItems(items, '热仿真 mos').length, 1);
+  assert.equal(filterCommandItems(items, 'fft')[0].label, '切换至 FFT 频谱视图');
+  assert.equal(filterCommandItems(items, 'nonexistent').length, 0);
+
+  const pDay = getFocChartPalette('daylight');
+  const pObs = getFocChartPalette('obsidian');
+  const pMid = getFocChartPalette('midnight');
+  assert.equal(pDay.isLight, true);
+  assert.equal(pObs.isLight, false);
+  assert.equal(pMid.isLight, false);
+  assert.notEqual(pDay.primary, pObs.primary);
+  assert.notEqual(pObs.primary, pMid.primary);
+  assert.notEqual(pDay.hoverOutline, pObs.hoverOutline);
+});
+

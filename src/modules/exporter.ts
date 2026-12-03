@@ -15,6 +15,7 @@ import {
   getScopeXAxis,
   getScopeYAxis,
   resolveVisibleYAxisChannel,
+  orderChannelsActiveLast,
   drawGrid,
   drawChannelWaveform,
   drawGndMarkers,
@@ -362,7 +363,7 @@ function buildCompositeScopePngInternal(
       if (goldenCh && goldenEval) {
         drawGoldenToleranceBand(ctx, tab, goldenCh, p, goldenEval);
       }
-      for (const ch of visibleChs) {
+      for (const ch of orderChannelsActiveLast(visibleChs, tab.activeChannelId)) {
         drawChannelWaveform(ctx, tab, ch, p, undefined, theme);
       }
     }

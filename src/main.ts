@@ -48,6 +48,9 @@ import { previewMathExpression } from './modules/mathParser';
 import type { FocMissionStage } from './modules/focThermal';
 import { evaluateGoldenTolerance } from './modules/anomalyScanner';
 import { setupDraggableModals } from './modules/draggableModals';
+import { initModalManager, registerModalCloser } from './modules/modalManager';
+import { initCommandPalette } from './modules/commandPalette';
+import { shouldTriggerImportEnterConfirm } from './modules/importPrefs';
 import {
   analyzeThreePhaseBalance,
   analyzeBldcHallCommutation,
@@ -417,6 +420,22 @@ window.addEventListener('DOMContentLoaded', () => {
   bindModals();
   filterCtrl = new FilterWorkbenchController(app);
   setupDraggableModals();
+  initModalManager();
+  registerModalCloser('csvQualityModal', () => {
+    const m = document.getElementById('csvQualityModal');
+    if (m) m.style.display = 'none';
+    app.clearPendingCsvImport(true);
+  });
+  registerModalCloser('excelImportModal', () => excelImportModal.closeAndRelease(true));
+  registerModalCloser('captureImportModal', () => captureImportModal.closeAndRelease(true));
+  initCommandPalette({
+    onApplyTheme: (themeId) => {
+      app.setTheme(themeId);
+      const sel = document.getElementById('themeSelect') as HTMLSelectElement | null;
+      if (sel) sel.value = themeId;
+    },
+    onSwitchWorkspace: (ws) => switchWorkspace(ws),
+  });
 
   // Lazy-load MOS Thermal Workbench on first click
   document.getElementById('openThermalModalBtn')?.addEventListener('click', () => {
@@ -885,6 +904,18 @@ function bindFrontPanelControls() {
     app.centerCursors();
   });
 
+  document.getElementById('cursorMeasureRangeBtn')?.addEventListener('click', () => {
+    const tab = app.getActiveTab();
+    if (!tab) return;
+    applyMeasurementGate(tab, 'cursors');
+    if (!tab.selectedMeasurements || tab.selectedMeasurements.length === 0) {
+      openMeasureModal(tab);
+      app.showToast('已切换测量范围为游标区间 X1–X2，请勾选需要显示的测量项。', 'info');
+    } else {
+      app.showToast('已切换至游标区间 X1–X2 实时测量。', 'info');
+    }
+  });
+
   const curChSel = document.getElementById('cursorChannelSelect') as HTMLSelectElement;
   curChSel?.addEventListener('change', () => {
     app.setCursorTargetChannel(curChSel.value);
@@ -1006,6 +1037,14 @@ function bindModals() {
   csvModalEl?.addEventListener('click', (e) => {
     if (e.target === csvModalEl) {
       closeCsvImportModal();
+    }
+  });
+  csvModalEl?.addEventListener('keydown', (e) => {
+    if (csvModalEl.style.display !== 'flex') return;
+    if (shouldTriggerImportEnterConfirm(e)) {
+      e.preventDefault();
+      e.stopPropagation();
+      app.confirmCsvImport(true);
     }
   });
 

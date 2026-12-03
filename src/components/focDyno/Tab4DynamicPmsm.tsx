@@ -17,6 +17,7 @@ import { MotorParams } from '../../modules/focDyno/motorPhysics';
 import { TabState } from '../../types/models';
 import { SmoothNumberInput } from './SmoothNumberInput';
 import { ScopeBoundNumberField, useScopeFieldBindings } from './ScopeBoundNumberField';
+import { useFocChartPalette } from './chartTheme';
 
 interface Tab4DynamicPmsmProps {
   baseParams: MotorParams;
@@ -30,6 +31,7 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
   onNotify,
 }) => {
   const { clearBindings } = useScopeFieldBindings();
+  const chartPalette = useFocChartPalette();
   const [ldMh, setLdMh] = useState<number>(() => Math.max(0.02, baseParams.lLLmH * 0.5));
   const [lqMh, setLqMh] = useState<number>(() => Math.max(0.02, baseParams.lLLmH * 0.5));
   const [jKgM2, setJKgM2] = useState<number>(6.5e-5);
@@ -429,19 +431,19 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-semibold dyno-text-primary">瞬态响应波形 (n_rpm / Id / Iq / Te / T_load)</span>
           <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
-            <span className="text-violet-400">— n (RPM)</span>
-            <span className="text-sky-400">— Id (A)</span>
-            <span className="text-pink-400">— Iq (A)</span>
-            <span className="text-orange-400">— Te (N·m)</span>
-            <span className="text-slate-400">- - T_load (N·m)</span>
+            <span style={{ color: chartPalette.violet }}>— n (RPM)</span>
+            <span style={{ color: chartPalette.primary }}>— Id (A)</span>
+            <span style={{ color: chartPalette.danger }}>— Iq (A)</span>
+            <span style={{ color: chartPalette.orange }}>— Te (N·m)</span>
+            <span style={{ color: chartPalette.neutral }}>- - T_load (N·m)</span>
           </div>
         </div>
         <svg viewBox={`0 0 ${chartPaths.w} ${chartPaths.h}`} className="w-full h-56 rounded-xs dyno-well border dyno-border">
-          <path d={chartPaths.pathSpeed} fill="none" stroke="#8b5cf6" strokeWidth="1.9" />
-          <path d={chartPaths.pathId} fill="none" stroke="#0284c7" strokeWidth="1.7" />
-          <path d={chartPaths.pathIq} fill="none" stroke="#ec4899" strokeWidth="1.8" />
-          <path d={chartPaths.pathTe} fill="none" stroke="#ea580c" strokeWidth="1.8" />
-          <path d={chartPaths.pathTload} fill="none" stroke="#64748b" strokeWidth="1.4" strokeDasharray="4 3" />
+          <path d={chartPaths.pathSpeed} fill="none" stroke={chartPalette.violet} strokeWidth="1.9" />
+          <path d={chartPaths.pathId} fill="none" stroke={chartPalette.primary} strokeWidth="1.7" />
+          <path d={chartPaths.pathIq} fill="none" stroke={chartPalette.danger} strokeWidth="1.8" />
+          <path d={chartPaths.pathTe} fill="none" stroke={chartPalette.orange} strokeWidth="1.8" />
+          <path d={chartPaths.pathTload} fill="none" stroke={chartPalette.neutral} strokeWidth="1.4" strokeDasharray="4 3" />
         </svg>
       </div>}
     </div>

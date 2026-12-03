@@ -234,6 +234,18 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
     });
   }, [calibReport, rsFitMode]);
 
+  useEffect(() => {
+    if (!showPythonModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setShowPythonModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [showPythonModal]);
+
   const handleLoadDemo = () => {
     const ol = buildDemoOpenLoopDataset();
     const cl = buildDemoClosedLoopDataset();
@@ -411,22 +423,24 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
       {/* Main Split Console */}
       <div className="flex flex-1 flex-col lg:flex-row">
         {sidebarOpen && (
-          <SidebarParams
-            params={params}
-            onChange={(next) => {
-              setIsParamsDemo(false);
-              setParams(next);
-            }}
-            onResetDemoParams={() => {
-              setParams({ ...DEMO_MOTOR_PARAMS });
-              setIsParamsDemo(true);
-              showToast('已重置为 13.5V / 30W 电机物理基准参数');
-            }}
-          />
+          <div className="shrink-0 lg:sticky lg:top-[44px] lg:self-start lg:max-h-[calc(100vh-84px)] lg:overflow-y-auto">
+            <SidebarParams
+              params={params}
+              onChange={(next) => {
+                setIsParamsDemo(false);
+                setParams(next);
+              }}
+              onResetDemoParams={() => {
+                setParams({ ...DEMO_MOTOR_PARAMS });
+                setIsParamsDemo(true);
+                showToast('已重置为 13.5V / 30W 电机物理基准参数');
+              }}
+            />
+          </div>
         )}
 
         <div className="min-w-0 flex-1 p-3 lg:p-4">
-          {activeTab === 'tab1' && (
+          <div className={activeTab === 'tab1' ? '' : 'hidden'} aria-hidden={activeTab !== 'tab1'}>
             <Tab1DynoCalib
               params={params}
               openLoopRaw={openLoopRaw}
@@ -484,9 +498,9 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
               }}
               onNotify={showToast}
             />
-          )}
+          </div>
 
-          {activeTab === 'tab2' && (
+          <div className={activeTab === 'tab2' ? '' : 'hidden'} aria-hidden={activeTab !== 'tab2'}>
             <Tab2RuntimeEst
               params={params}
               logRows={logRows}
@@ -510,9 +524,9 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
               }}
               onNotify={showToast}
             />
-          )}
+          </div>
 
-          {activeTab === 'tab3' && (
+          <div className={activeTab === 'tab3' ? '' : 'hidden'} aria-hidden={activeTab !== 'tab3'}>
             <Tab3ThermalExport
               params={params}
               onChangeParams={(next) => {
@@ -536,9 +550,9 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
               onHandoffSuccess={(fp) => setLastThermalHandoffFp(fp)}
               onNotify={showToast}
             />
-          )}
+          </div>
 
-          {activeTab === 'tab4' && (
+          <div className={activeTab === 'tab4' ? '' : 'hidden'} aria-hidden={activeTab !== 'tab4'}>
             <Tab4DynamicPmsm
               baseParams={params}
               onSendTabToScope={(tab) => {
@@ -547,20 +561,29 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
               }}
               onNotify={showToast}
             />
-          )}
-          {activeTab === 'protection' && (
+          </div>
+
+          <div className={activeTab === 'protection' ? '' : 'hidden'} aria-hidden={activeTab !== 'protection'}>
             <PwmProtectionPanel key={activeScopeTab?.id} scopeTab={activeScopeTab} motorParams={params} />
-          )}
+          </div>
         </div>
       </div>
 
       {/* Python / Streamlit Bundle Modal */}
       {showPythonModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="focPythonModalTitle"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowPythonModal(false);
+          }}
+        >
           <div className="dyno-card flex max-h-[86vh] w-full max-w-5xl flex-col overflow-hidden rounded-sm border shadow-2xl">
             <div className="flex items-center justify-between border-b dyno-border px-5 py-3">
               <div>
-                <h3 className="text-sm font-semibold dyno-text-primary">Python / Streamlit 本地工程源码包 (V2.0)</h3>
+                <h3 id="focPythonModalTitle" className="text-sm font-semibold dyno-text-primary">Python / Streamlit 本地工程源码包 (V2.0)</h3>
                 <p className="text-xs dyno-text-muted">
                   含 requirements.txt、motor_physics.py、dyno_calibrator.py、thermal_exporter.py、dynamic_pmsm.py、app.py
                 </p>

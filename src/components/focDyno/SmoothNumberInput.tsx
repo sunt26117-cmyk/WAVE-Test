@@ -33,6 +33,7 @@ export const SmoothNumberInput: React.FC<SmoothNumberInputProps> = ({
 
   const [text, setText] = useState<string>(() => formatVal(value));
   const [focused, setFocused] = useState(false);
+  const [clampedTip, setClampedTip] = useState<string>('');
 
   useEffect(() => {
     if (!focused) {
@@ -40,6 +41,12 @@ export const SmoothNumberInput: React.FC<SmoothNumberInputProps> = ({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value, focused, precision]);
+
+  useEffect(() => {
+    if (!clampedTip) return;
+    const t = window.setTimeout(() => setClampedTip(''), 1800);
+    return () => window.clearTimeout(t);
+  }, [clampedTip]);
 
   const clampVal = (v: number): number => {
     let out = v;
@@ -67,9 +74,19 @@ export const SmoothNumberInput: React.FC<SmoothNumberInputProps> = ({
       return;
     }
     const clamped = clampVal(parsed);
+    if (clamped !== parsed) {
+      const boundLabel =
+        min !== undefined && parsed < min
+          ? `已限制至最小值 ${min}`
+          : `已限制至最大值 ${max}`;
+      setClampedTip(boundLabel);
+    }
     onChange(clamped);
     setText(formatVal(clamped));
   };
+
+  const focusClasses =
+    'focus-visible:outline-2 focus-visible:outline-[var(--accent)] focus-visible:outline-offset-1';
 
   return (
     <input
@@ -80,6 +97,7 @@ export const SmoothNumberInput: React.FC<SmoothNumberInputProps> = ({
       value={text}
       placeholder={placeholder}
       aria-label={ariaLabel}
+      title={clampedTip || undefined}
       disabled={disabled}
       onFocus={() => setFocused(true)}
       onChange={handleChange}
@@ -90,7 +108,7 @@ export const SmoothNumberInput: React.FC<SmoothNumberInputProps> = ({
           (e.target as HTMLInputElement).blur();
         }
       }}
-      className={className}
+      className={`${className} ${focusClasses} ${clampedTip ? 'wvp-input-clamped' : ''}`.trim()}
     />
   );
 };

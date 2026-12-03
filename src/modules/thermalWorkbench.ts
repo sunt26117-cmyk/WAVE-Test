@@ -1249,12 +1249,31 @@ export class ThermalWorkbenchController {
       }
     }
 
-    // Tabs
-    document.getElementById('thermalTabDeconvBtn')?.addEventListener('click', () => this.switchTab('deconv'));
-    document.getElementById('thermalTabLossBtn')?.addEventListener('click', () => this.switchTab('loss'));
-    document.getElementById('thermalTabSoaBtn')?.addEventListener('click', () => this.switchTab('soa'));
-    document.getElementById('thermalTabFocBtn')?.addEventListener('click', () => this.switchTab('foc'));
-    document.getElementById('thermalTabDptBtn')?.addEventListener('click', () => this.switchTab('dpt'));
+    // Tabs + ARIA tablist keyboard navigation (ArrowLeft / ArrowRight / Home / End)
+    const thermalTabOrder: Array<[WorkbenchTabKey, string]> = [
+      ['deconv', 'thermalTabDeconvBtn'],
+      ['loss', 'thermalTabLossBtn'],
+      ['soa', 'thermalTabSoaBtn'],
+      ['foc', 'thermalTabFocBtn'],
+      ['dpt', 'thermalTabDptBtn'],
+    ];
+    thermalTabOrder.forEach(([key, btnId], idx) => {
+      const btn = document.getElementById(btnId);
+      btn?.addEventListener('click', () => this.switchTab(key));
+      btn?.addEventListener('keydown', (e: KeyboardEvent) => {
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % thermalTabOrder.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + thermalTabOrder.length) % thermalTabOrder.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = thermalTabOrder.length - 1;
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          const [nextKey, nextBtnId] = thermalTabOrder[nextIdx];
+          this.switchTab(nextKey);
+          document.getElementById(nextBtnId)?.focus();
+        }
+      });
+    });
     document.getElementById('thermLossGoTab1Btn')?.addEventListener('click', () => this.switchTab('deconv'));
     document.getElementById('focReturnToDynoBtn')?.addEventListener('click', () => {
       window.dispatchEvent(new CustomEvent('wvp-switch-workspace', { detail: { target: 'focDyno' } }));

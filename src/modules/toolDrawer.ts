@@ -220,14 +220,22 @@ class ToolDrawerController {
 
   private bindResizeHandle(): void {
     if (!this.resizeHandle || !this.container) return;
-    this.resizeHandle.addEventListener('mousedown', (e: MouseEvent) => {
+    const handle = this.resizeHandle;
+    handle.addEventListener('pointerdown', (e: PointerEvent) => {
       if (e.button !== 0 || !this.container) return;
       e.preventDefault();
+      const pointerId = e.pointerId;
       const startX = e.clientX;
       const startW = this.container.getBoundingClientRect().width || this.drawerWidthPx;
 
-      const onMove = (me: MouseEvent) => {
-        if (!this.container) return;
+      try {
+        handle.setPointerCapture(pointerId);
+      } catch {
+        // ignore if synthetic pointer event
+      }
+
+      const onMove = (me: PointerEvent) => {
+        if (me.pointerId !== pointerId || !this.container) return;
         const delta = startX - me.clientX;
         const maxAllowed = Math.min(820, Math.max(400, window.innerWidth - 360));
         const nextW = Math.max(340, Math.min(maxAllowed, Math.round(startW + delta)));
@@ -238,15 +246,25 @@ class ToolDrawerController {
         window.dispatchEvent(new CustomEvent('wvp-drawer-resized', { detail: { id: this.activeId, width: nextW } }));
       };
 
-      const onUp = () => {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
+      const onUp = (ue: PointerEvent) => {
+        if (ue.pointerId !== pointerId) return;
+        try {
+          if (handle.hasPointerCapture(pointerId)) {
+            handle.releasePointerCapture(pointerId);
+          }
+        } catch {
+          // ignore release error
+        }
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
         this.onLayoutChange?.();
         window.dispatchEvent(new CustomEvent('wvp-drawer-resized', { detail: { id: this.activeId, width: this.drawerWidthPx } }));
       };
 
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
     });
   }
 

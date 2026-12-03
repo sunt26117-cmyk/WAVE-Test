@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { EfficiencyGrid2D, EvaluatedDynoPoint } from '../../modules/focDyno/dynoCalibrator';
 import { SVPWM_LINEAR_LIMIT } from '../../modules/focDyno/motorPhysics';
+import { useFocChartPalette } from './chartTheme';
 
 const VIRIDIS_STOPS: Array<[number, [number, number, number]]> = [
   [0.0, [49, 46, 129]],
@@ -33,6 +34,7 @@ interface HeatmapProps {
 }
 
 export const EfficiencyHeatmap2D: React.FC<HeatmapProps> = ({ grid, points }) => {
+  const chartPalette = useFocChartPalette();
   const [hoverCell, setHoverCell] = useState<{
     i: number;
     j: number;
@@ -107,7 +109,7 @@ export const EfficiencyHeatmap2D: React.FC<HeatmapProps> = ({ grid, points }) =>
                 width={cellW + 0.6}
                 height={cellH + 0.6}
                 fill={sampleColor(norm)}
-                stroke={isHovered ? '#FFFFFF' : 'none'}
+                stroke={isHovered ? chartPalette.hoverOutline : 'none'}
                 strokeWidth={isHovered ? 1.4 : 0}
                 onMouseEnter={() =>
                   setHoverCell({
@@ -242,6 +244,7 @@ interface FitCompareProps {
 }
 
 export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) => {
+  const chartPalette = useFocChartPalette();
   const [metricView, setMetricView] = useState<'torque' | 'eta' | 'losses'>('torque');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -310,7 +313,7 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
         })}
 
         {hoverIdx !== null && sorted[hoverIdx] && (
-          <line x1={xOf(hoverIdx)} y1={padT} x2={xOf(hoverIdx)} y2={padT + plotH} stroke="#f59e0b" strokeWidth={1.1} strokeDasharray="2 2" />
+          <line x1={xOf(hoverIdx)} y1={padT} x2={xOf(hoverIdx)} y2={padT + plotH} stroke={chartPalette.crosshair} strokeWidth={1.1} strokeDasharray="2 2" />
         )}
 
         <text x={14} y={padT + plotH / 2} textAnchor="middle" transform={`rotate(-90 14 ${padT + plotH / 2})`} fill="var(--text-muted)" className="text-[10px]">
@@ -477,6 +480,7 @@ export const MultiChannelWaveChart: React.FC<MultiWaveChartProps> = ({
   referenceLine = { value: Number.NaN, label: '', color: '' },
   height = 256,
 }) => {
+  const chartPalette = useFocChartPalette();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   if (times.length === 0) {
@@ -661,7 +665,7 @@ export const MultiChannelWaveChart: React.FC<MultiWaveChartProps> = ({
             y1={padT}
             x2={xOf(times[hoverIdx])}
             y2={padT + plotH}
-            stroke="#f59e0b"
+            stroke={chartPalette.crosshair}
             strokeWidth={1.1}
             strokeDasharray="2 2"
           />

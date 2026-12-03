@@ -19,6 +19,11 @@ import { WaveformChannel, SamplingMetadata } from '../types/models';
 import { formatEng } from '../engine/canvasRenderer';
 import { escapeHtml } from '../utils/html';
 import type { ExcelMergeTimeMode } from './excelTimeAlignment';
+import {
+  loadImportPrefs,
+  saveImportPrefs,
+  shouldTriggerImportEnterConfirm,
+} from './importPrefs';
 
 export type ExcelImportMode = 'main' | 'compare' | 'batch';
 
@@ -98,9 +103,49 @@ class ExcelImportModalController {
       this.sessions = opened;
       this.activeSessionIndex = 0;
 
+      const prefs = loadImportPrefs();
+      const rememberChk = document.getElementById('xlsRememberPrefsChk') as HTMLInputElement | null;
+      if (rememberChk) rememberChk.checked = prefs.remember;
+
+      if (prefs.remember) {
+        if (this.mode === 'main') {
+          if (prefs.disposition === 'merge' || prefs.disposition === 'separate') {
+            this.tabDisposition = prefs.disposition;
+          }
+          if (prefs.mergeTimeMode) {
+            this.timeAlignment = prefs.mergeTimeMode;
+          }
+        }
+        for (const sess of this.sessions) {
+          for (const sh of sess.sheets) {
+            let changed = false;
+            if (
+              prefs.timeUnit &&
+              sh.timeSourceKind !== 'excel-date' &&
+              sh.timeSourceKind !== 'clock-string'
+            ) {
+              sh.timeUnit = prefs.timeUnit;
+              changed = true;
+            }
+            if (prefs.sampleRateOverrideHz !== undefined) {
+              sh.sampleRateOverrideHz = prefs.sampleRateOverrideHz;
+              changed = true;
+            }
+            if (changed) {
+              recomputeExcelSheetPreview(sess, sh.sheetIndex, {
+                timeUnit: sh.timeUnit,
+                sampleRateOverrideHz: sh.sampleRateOverrideHz,
+                preserveColumnRoles: true,
+              });
+            }
+          }
+        }
+      }
+
       this.bindStaticEvents();
       modal.style.display = 'flex';
       this.render();
+      modal.focus?.({ preventScroll: true });
     } catch (err: any) {
       this.releaseAllSessions();
       opts.onNotify?.(`Excel 解析失败：${err?.message || err}`, 'error');
@@ -149,6 +194,14 @@ class ExcelImportModalController {
     modalEl?.addEventListener('click', (e) => {
       if (e.target === modalEl) this.closeAndRelease(true);
     });
+    modalEl?.addEventListener('keydown', (e) => {
+      if (!this.isOpen()) return;
+      if (shouldTriggerImportEnterConfirm(e)) {
+        e.preventDefault();
+        e.stopPropagation();
+        void this.confirmImport(this.mode === 'main' || this.mode === 'compare');
+      }
+    });
 
     document.getElementById('xlsCloseTopBtn')?.addEventListener('click', () => this.closeAndRelease(true));
     document.getElementById('xlsCancelBtn')?.addEventListener('click', () => this.closeAndRelease(true));
@@ -190,7 +243,7 @@ class ExcelImportModalController {
         updated++;
       });
       this.render();
-      this.onNotifyCb?.(`已将当前 Sheet 与表头规则应用到其余 ${updated} 个 Excel 文件。`, 'info');
+      this.onNotifyCb?.(`已将当前工作表与表头规则应用到其余 ${updated} 个 Excel 文件。`, 'info');
     });
 
     const setAllNonTimeColsRole = (role: 'channel' | 'ignore') => {
@@ -427,6 +480,20 @@ class ExcelImportModalController {
       items,
     };
 
+    const rememberChk = document.getElementById('xlsRememberPrefsChk') as HTMLInputElement | null;
+    const activeSheet = this.getActiveSheet();
+    if (rememberChk?.checked) {
+      saveImportPrefs({
+        remember: true,
+        timeUnit: activeSheet?.timeUnit,
+        sampleRateOverrideHz: activeSheet?.sampleRateOverrideHz ?? null,
+        disposition: this.mode === 'main' ? this.tabDisposition : undefined,
+        mergeTimeMode: this.mode === 'main' ? this.timeAlignment : undefined,
+      });
+    } else if (rememberChk) {
+      saveImportPrefs({ remember: false });
+    }
+
     // Immediately hide modal and release all cached SheetJS workbooks to free RAM
     const modal = document.getElementById('excelImportModal');
     if (modal) modal.style.display = 'none';
@@ -510,7 +577,7 @@ class ExcelImportModalController {
             ? 'bg-accent/15 border-accent/70'
             : 'bg-well border-line hover:border-line-strong'
         }`;
-        const hdrStr = sh.headerRow !== null ? `表头 R${sh.headerRow + 1}` : '无表头 (Col A..)';
+        const hdrStr = sh.headerRow !== null ? `表头 R${sh.headerRow + 1}` : '无表头 (列 A..)';
         const statusMeta = sh.hasNumericData
           ? `${sh.totalRows.toLocaleString()}行 × ${chCount}通道 · ${hdrStr} · 数据 R${sh.firstDataRow + 1}`
           : `${sh.totalRows}行 · 无数值/空表`;
@@ -518,7 +585,7 @@ class ExcelImportModalController {
         item.innerHTML = `
           <div class="flex items-center justify-between gap-1.5">
             <label class="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
-              <input type="checkbox" class="xls-sheet-chk accent-cyan-400 cursor-pointer shrink-0" ${sh.selected ? 'checked' : ''} />
+              <input type="checkbox" class="xls-sheet-chk accent-accent cursor-pointer shrink-0" ${sh.selected ? 'checked' : ''} />
               <span class="font-mono font-semibold truncate ${sh.hasNumericData ? 'text-fg' : 'text-fg-muted'}" title="${escapeHtml(sh.sheetName)}">${escapeHtml(sh.sheetName)}</span>
             </label>
             ${sh.timeSourceKind === 'excel-date' ? '<span class="px-1 py-0.2 wvp-alert-warn border font-mono text-[10px] rounded-xs shrink-0">日期</span>' : ''}

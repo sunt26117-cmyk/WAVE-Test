@@ -50,6 +50,7 @@ import {
   drawAnnotations,
   drawAxisLabels,
   resolveVisibleYAxisChannel,
+  orderChannelsActiveLast,
   drawOverlapTraceLegend,
   drawCompareGroupLegend,
   drawXYPlot,
@@ -72,6 +73,9 @@ import {
   getRawPaletteColor,
   resolveChannelTextColor,
 } from '../modules/themeManager';
+import { loadImportPrefs, saveImportPrefs } from '../modules/importPrefs';
+import { closeTopmostFloatingModal } from '../modules/modalManager';
+import { closeCommandPalette } from '../modules/commandPalette';
 import {
   STANDARD_125_VALUES,
   stepScale125,
@@ -2578,7 +2582,7 @@ export class OscilloscopeApp {
     } else {
       const active = resolveVisibleYAxisChannel(tab, visibleChs);
       drawGrid(this.ctx, p, this.theme, 10, 8, true, { x: xAxis, y: active ? getScopeYAxis(tab, active) : undefined });
-      for (const ch of visibleChs) {
+      for (const ch of orderChannelsActiveLast(visibleChs, tab.activeChannelId)) {
         drawChannelWaveform(this.ctx, tab, ch, p, undefined, this.theme);
         if (goldenEval && tab.goldenBand?.channelId === ch.id) {
           drawGoldenToleranceBand(this.ctx, tab, ch, p, goldenEval);
@@ -3016,8 +3020,10 @@ export class OscilloscopeApp {
       }
 
       // Deterministic Esc Priority Chain:
-      // 1. Canvas context menu -> 2. Import modals -> 3. Active drawing/zoom tool -> 4. Docked drawer -> 5. Topmost visible modal -> 6. Fit view
+      // 1. Command palette -> 2. Canvas context menu -> 3. Import modals -> 4. Active drawing/zoom tool -> 5. Docked drawer -> 6. Topmost floating modal
+      // (Bare Esc no longer resets viewport via fitView; use F or double-click canvas instead)
       if (key === 'ESCAPE') {
+        if (closeCommandPalette()) return;
         const ctxMenu = document.getElementById('scopeContextMenu');
         if (ctxMenu && !ctxMenu.classList.contains('hidden')) {
           this.hideScopeContextMenu();
@@ -3043,26 +3049,7 @@ export class OscilloscopeApp {
           return;
         }
         if (closeActiveToolDrawerItem()) return;
-
-        // Close topmost visible non-docked floating modal by z-index
-        const visibleModals = Array.from(document.querySelectorAll('.modal-overlay')).filter((node) => {
-          const el = node as HTMLElement;
-          if (el.closest('#toolDrawerBody')) return false;
-          return el.style.display === 'flex';
-        }) as HTMLElement[];
-        if (visibleModals.length > 0) {
-          visibleModals.sort((a, b) => {
-            const za = parseInt(getComputedStyle(a).zIndex || '0', 10) || 0;
-            const zb = parseInt(getComputedStyle(b).zIndex || '0', 10) || 0;
-            return zb - za;
-          });
-          visibleModals[0].style.display = 'none';
-          return;
-        }
-
-        if (!isTypingInInput && curTab) {
-          this.fitView();
-        }
+        if (closeTopmostFloatingModal()) return;
         return;
       }
 
@@ -4585,11 +4572,39 @@ export class OscilloscopeApp {
     this.pendingCsvDisposition = items.length > 1 ? 'merge' : 'separate';
     this.pendingCsvTimeAlignment = 'auto-best';
 
+    const prefs = loadImportPrefs();
+    const rememberChk = document.getElementById('csvRememberPrefsChk') as HTMLInputElement | null;
+    if (rememberChk) rememberChk.checked = prefs.remember;
+    if (prefs.remember) {
+      if (prefs.disposition) this.pendingCsvDisposition = prefs.disposition;
+      if (prefs.mergeTimeMode) this.pendingCsvTimeAlignment = prefs.mergeTimeMode;
+      this.pendingCsvQueue.forEach((entry) => {
+        let changed = false;
+        if (prefs.timeUnit) {
+          entry.preview.timeUnit = prefs.timeUnit;
+          changed = true;
+        }
+        if (prefs.sampleRateOverrideHz !== undefined) {
+          entry.preview.sampleRateOverrideHz = prefs.sampleRateOverrideHz;
+          changed = true;
+        }
+        if (changed) {
+          entry.preview.quality = computeCsvPreviewQuality(
+            entry.text,
+            entry.preview,
+            entry.preview.timeUnit,
+            entry.preview.sampleRateOverrideHz
+          );
+        }
+      });
+    }
+
     const modal = document.getElementById('csvQualityModal');
     if (!modal) return;
 
     modal.style.display = 'flex';
     this.renderCsvModalContent();
+    modal.focus?.({ preventScroll: true });
   }
 
   public openCsvImportModalForCompare(
@@ -4616,6 +4631,31 @@ export class OscilloscopeApp {
     this.pendingCsvDisposition = 'separate';
     this.pendingCsvTimeAlignment = 'auto-best';
 
+    const prefs = loadImportPrefs();
+    const rememberChk = document.getElementById('csvRememberPrefsChk') as HTMLInputElement | null;
+    if (rememberChk) rememberChk.checked = prefs.remember;
+    if (prefs.remember) {
+      this.pendingCsvQueue.forEach((entry) => {
+        let changed = false;
+        if (prefs.timeUnit) {
+          entry.preview.timeUnit = prefs.timeUnit;
+          changed = true;
+        }
+        if (prefs.sampleRateOverrideHz !== undefined) {
+          entry.preview.sampleRateOverrideHz = prefs.sampleRateOverrideHz;
+          changed = true;
+        }
+        if (changed) {
+          entry.preview.quality = computeCsvPreviewQuality(
+            entry.text,
+            entry.preview,
+            entry.preview.timeUnit,
+            entry.preview.sampleRateOverrideHz
+          );
+        }
+      });
+    }
+
     const modal = document.getElementById('csvQualityModal');
     if (!modal) {
       this.clearPendingCsvImport(true);
@@ -4624,6 +4664,7 @@ export class OscilloscopeApp {
 
     modal.style.display = 'flex';
     this.renderCsvModalContent();
+    modal.focus?.({ preventScroll: true });
   }
 
   public setAllCsvColumnsRole(role: 'channel' | 'ignore'): void {
@@ -4999,6 +5040,20 @@ export class OscilloscopeApp {
     if (totalChannelCols === 0) {
       this.showToast('请至少保留一个角色为「通道」的数值列后再确认导入。', 'warn');
       return;
+    }
+
+    const rememberChk = document.getElementById('csvRememberPrefsChk') as HTMLInputElement | null;
+    const activeCsv = this.pendingCsvQueue[this.pendingCsvActiveIndex];
+    if (rememberChk?.checked && activeCsv) {
+      saveImportPrefs({
+        remember: true,
+        timeUnit: activeCsv.preview.timeUnit,
+        sampleRateOverrideHz: activeCsv.preview.sampleRateOverrideHz ?? null,
+        disposition: this.pendingCsvMode === 'main' ? this.pendingCsvDisposition : undefined,
+        mergeTimeMode: this.pendingCsvMode === 'main' ? this.pendingCsvTimeAlignment : undefined,
+      });
+    } else if (rememberChk) {
+      saveImportPrefs({ remember: false });
     }
 
     try {

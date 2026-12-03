@@ -194,7 +194,7 @@ export function setupDraggableModals(): void {
         resetPosition();
       });
 
-      handle.addEventListener('mousedown', (e: MouseEvent) => {
+      handle.addEventListener('pointerdown', (e: PointerEvent) => {
         if (overlay.classList.contains('tool-dockable') || overlay.classList.contains('is-canvas-maximized')) return;
         if (e.button !== 0) return;
         const target = e.target as HTMLElement | null;
@@ -211,24 +211,42 @@ export function setupDraggableModals(): void {
           currentRect.height
         );
 
-        const startMouseX = e.clientX;
-        const startMouseY = e.clientY;
+        const pointerId = e.pointerId;
+        const startX = e.clientX;
+        const startY = e.clientY;
         const startDragX = dragX;
         const startDragY = dragY;
 
-        const onMouseMove = (moveEvt: MouseEvent) => {
-          const dx = startDragX + (moveEvt.clientX - startMouseX);
-          const dy = startDragY + (moveEvt.clientY - startMouseY);
+        try {
+          handle.setPointerCapture(pointerId);
+        } catch {
+          // fallback to window listeners if synthetic event lacks pointerId
+        }
+
+        const onPointerMove = (moveEvt: PointerEvent) => {
+          if (moveEvt.pointerId !== pointerId) return;
+          const dx = startDragX + (moveEvt.clientX - startX);
+          const dy = startDragY + (moveEvt.clientY - startY);
           applyClampedTransform(dx, dy);
         };
 
-        const onMouseUp = () => {
-          window.removeEventListener('mousemove', onMouseMove);
-          window.removeEventListener('mouseup', onMouseUp);
+        const cleanup = (endEvt: PointerEvent) => {
+          if (endEvt.pointerId !== pointerId) return;
+          try {
+            if (handle.hasPointerCapture(pointerId)) {
+              handle.releasePointerCapture(pointerId);
+            }
+          } catch {
+            // ignore release error
+          }
+          window.removeEventListener('pointermove', onPointerMove);
+          window.removeEventListener('pointerup', cleanup);
+          window.removeEventListener('pointercancel', cleanup);
         };
 
-        window.addEventListener('mousemove', onMouseMove);
-        window.addEventListener('mouseup', onMouseUp);
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', cleanup);
+        window.addEventListener('pointercancel', cleanup);
       });
     }
 

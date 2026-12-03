@@ -1265,6 +1265,20 @@ html:not(.dark) body > footer {
   color: var(--accent);
 }
 
+.hover\:dyno-text-primary:hover {
+  color: var(--text-primary);
+}
+
+.hover\:dyno-accent-text:hover {
+  color: var(--accent);
+}
+
+.wvp-input-clamped {
+  border-color: var(--warn) !important;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--warn) 35%, transparent);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
 .dyno-input {
   background-color: var(--bg-elevated);
   border-color: var(--border-strong);
@@ -1651,6 +1665,35 @@ html:not(.dark) body > footer {
   min-width: 0;
 }
 
+.wvp-scope-field-wrap > .wvp-scope-source {
+  contain: inline-size;
+}
+
+.wvp-scope-field-wrap.wvp-scope-field-leading {
+  width: auto;
+  justify-content: flex-end;
+  align-items: stretch;
+}
+
+.wvp-scope-field-wrap.wvp-scope-field-leading > input,
+.wvp-scope-field-wrap.wvp-scope-field-leading > .wvp-scope-field-input {
+  order: 3;
+  flex: 0 0 auto;
+}
+
+.wvp-scope-field-wrap.wvp-scope-field-leading > [data-scope-picker-btn] {
+  order: 2;
+}
+
+.wvp-scope-field-wrap.wvp-scope-field-leading > [data-scope-sync-btn] {
+  order: 1;
+}
+
+.wvp-scope-field-wrap.wvp-scope-field-leading > .wvp-scope-source {
+  order: 4;
+  text-align: right;
+}
+
 .wvp-scope-source {
   flex: 0 0 100%;
   min-width: 0;
@@ -1907,6 +1950,77 @@ html:not(.dark) body > footer {
   height: 12px;
   margin: 0;
   cursor: pointer;
+}
+
+/* ==================== Global Ctrl+K Command Palette ==================== */
+.wvp-cmd-palette-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 270;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: min(14vh, 110px);
+  padding-left: 16px;
+  padding-right: 16px;
+  background-color: rgba(15, 23, 42, 0.36);
+}
+
+html.dark .wvp-cmd-palette-overlay {
+  background-color: rgba(4, 7, 12, 0.62);
+}
+
+.wvp-cmd-palette-overlay.hidden {
+  display: none !important;
+}
+
+.wvp-cmd-palette-dialog {
+  width: 100%;
+  max-width: 560px;
+  max-height: 70vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-modal);
+}
+
+.wvp-cmd-palette-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-left: 2px solid transparent;
+  transition: background-color 0.08s ease, color 0.08s ease;
+}
+
+.wvp-cmd-palette-item:hover,
+.wvp-cmd-palette-item.is-active {
+  background-color: var(--accent-soft);
+  color: var(--text-primary);
+  border-left-color: var(--accent);
+}
+
+.wvp-cmd-palette-kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-well);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 

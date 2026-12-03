@@ -14,6 +14,7 @@ import { TabState } from '../../types/models';
 import { MultiChannelWaveChart } from './Charts';
 import { SmoothNumberInput } from './SmoothNumberInput';
 import { ScopeBoundNumberField, useScopeFieldBindings } from './ScopeBoundNumberField';
+import { useFocChartPalette } from './chartTheme';
 
 interface Tab3Props {
   params: MotorParams;
@@ -41,6 +42,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   onNotify,
 }) => {
   const { clearBindings } = useScopeFieldBindings();
+  const chartPalette = useFocChartPalette();
   const [branch, setBranch] = useState<{ key: string; iq: number }>();
   const branchKey = JSON.stringify([exportPoint, params]);
   const confirmedIqA = branch?.key === branchKey ? branch.iq : undefined;
@@ -534,7 +536,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
                 type="checkbox"
                 checked={includeDuty}
                 onChange={(e) => setIncludeDuty(e.target.checked)}
-                className="accent-cyan-500 cursor-pointer"
+                className="accent-accent cursor-pointer"
               />
               <span title="仅把理想周期平均 Duty 导出到 Scope；恒定损耗求解会由 Vdc、m、PF 和调制方式独立重建平均 Duty">导出辅助 Duty_A/B/C</span>
             </label>
@@ -623,9 +625,9 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
                 yLabel="相电流 (A)"
                 height={292}
                 series={[
-                  { label: 'Ia (A)', color: '#06B6D4', values: previewSamples.map((s) => s.iaA) },
-                  { label: 'Ib (A)', color: '#F59E0B', values: previewSamples.map((s) => s.ibA) },
-                  { label: 'Ic (A)', color: '#10B981', values: previewSamples.map((s) => s.icA) },
+                  { label: 'Ia (A)', color: chartPalette.primary, values: previewSamples.map((s) => s.iaA) },
+                  { label: 'Ib (A)', color: chartPalette.secondary, values: previewSamples.map((s) => s.ibA) },
+                  { label: 'Ic (A)', color: chartPalette.tertiary, values: previewSamples.map((s) => s.icA) },
                 ]}
               />
               <div className="dyno-card rounded-sm border p-3.5">
