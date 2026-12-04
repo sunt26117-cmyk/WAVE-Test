@@ -30,6 +30,7 @@ const SectionHeader: React.FC<{
 const NumberField: React.FC<{
   label: string;
   unit?: string;
+  hint?: string;
   value: number;
   step?: number;
   min?: number;
@@ -41,11 +42,23 @@ const NumberField: React.FC<{
     kind: ScopeReadTargetKind;
     targetUnit?: string;
   };
-}> = ({ label, unit, value, step = 0.01, min, max, precision, onChange, scopeField }) => (
-  <label className="flex items-start justify-between gap-2 py-1 text-xs">
-    <span className="min-w-0 flex-1 truncate leading-[26px] dyno-text-secondary" title={label}>
-      {label}
-      {unit && <span className="ml-1 font-mono text-[10px] dyno-text-muted">({unit})</span>}
+}> = ({ label, unit, hint, value, step = 0.01, min, max, precision, onChange, scopeField }) => (
+  <label className="flex items-center justify-between gap-2 py-1 text-xs">
+    <span className="min-w-0 flex-1 flex flex-col justify-center leading-snug" title={hint || label}>
+      <span className="flex items-center gap-1 flex-wrap dyno-text-secondary">
+        <span>{label}</span>
+        {hint && (
+          <span
+            className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border dyno-border font-mono text-[9.5px] leading-none dyno-text-muted hover:dyno-accent-text cursor-help shrink-0"
+            title={hint}
+            data-tooltip={hint}
+            aria-label={hint}
+          >
+            ?
+          </span>
+        )}
+      </span>
+      {unit && <span className="font-mono text-[10px] leading-tight dyno-text-muted">{unit}</span>}
     </span>
     {scopeField ? (
       <ScopeBoundNumberField
@@ -200,8 +213,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 scopeField={{ fieldId: 'sidebar.tCoilC', kind: 'temperature', targetUnit: '°C' }}
               />
               <NumberField
-                label="线电感 L_LL（电机专属；0 会使电压裕量偏乐观）"
+                label="线电感 L_LL"
                 unit="mH"
+                hint="电机专属参数；设为 0 会使高速电压裕量评估偏乐观"
                 value={params.lLLmH}
                 step={0.01}
                 min={0}
@@ -237,8 +251,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 scopeField={{ fieldId: 'sidebar.n0Rpm', kind: 'speed', targetUnit: 'RPM' }}
               />
               <NumberField
-                label="磁饱和系数 β（0=不计饱和修正）"
+                label="磁饱和系数 β"
                 unit="1/A²"
+                hint="设为 0 表示不计磁饱和修正"
                 value={params.betaSat}
                 step={0.0005}
                 min={0}
@@ -246,8 +261,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 onChange={(v) => update({ betaSat: Math.max(0, v) })}
               />
               <NumberField
-                label="随速损一次项 a（0=不计该损耗项）"
+                label="随速损一次项 a"
                 unit="W/RPM"
+                hint="随速铁损与粘滞摩擦一次项；设为 0 表示不计该损耗项"
                 value={params.p0A}
                 step={0.00005}
                 min={0}
@@ -255,8 +271,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 onChange={(v) => update({ p0A: Math.max(0, v) })}
               />
               <NumberField
-                label="随速损二次项 b（0=不计该损耗项）"
+                label="随速损二次项 b"
                 unit="W/RPM²"
+                hint="随速涡流与风摩二次项；设为 0 表示不计该损耗项"
                 value={params.p0B}
                 step={1e-7}
                 min={0}
@@ -283,8 +300,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
           {openSec.inv && (
             <div className="space-y-0.5 pb-2">
               <NumberField
-                label="静态偏置 I_idle（选填）"
+                label="静态偏置 I_idle"
                 unit="A"
+                hint="选填；控制板与驱动芯片静态母线电流偏置"
                 value={params.iIdleA}
                 step={0.005}
                 min={0}
@@ -293,7 +311,8 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 scopeField={{ fieldId: 'sidebar.iIdleA', kind: 'current', targetUnit: 'A' }}
               />
               <NumberField
-                label="逆变器级效率 η_inv（选填，0<η≤1；1=不修正）"
+                label="逆变器级效率 η_inv"
+                hint="选填，范围 0 < η ≤ 1；设为 1 表示不计逆变器损耗修正"
                 value={params.etaInv}
                 step={0.005}
                 min={0.001}
@@ -302,8 +321,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 onChange={(v) => update({ etaInv: Math.min(1, Math.max(0.001, v)) })}
               />
               <NumberField
-                label="零漂死区 I_deadband（选填）"
+                label="零漂死区 I_deadband"
                 unit="A"
+                hint="选填；母线电流采样零漂死区阈值"
                 value={params.iDeadbandA}
                 step={0.005}
                 min={0}
@@ -311,8 +331,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 onChange={(v) => update({ iDeadbandA: Math.max(0, v) })}
               />
               <NumberField
-                label="线束内阻 R_line（选填）"
+                label="线束内阻 R_line"
                 unit="Ω"
+                hint="选填；电源至控制器母线线束等效内阻"
                 value={params.rLineOhm}
                 step={0.005}
                 min={0}
@@ -333,8 +354,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
           {openSec.drop && (
             <div className="space-y-0.5 pb-2">
               <NumberField
-                label="MOSFET Rds(on)（选填）"
+                label="MOSFET Rds(on)"
                 unit="mΩ"
+                hint="选填；单管导通电阻，用于估算 MOSFET 导通压降"
                 value={params.rdsOnMOhm}
                 step={0.5}
                 min={0}
@@ -342,8 +364,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 onChange={(v) => update({ rdsOnMOhm: Math.max(0, v) })}
               />
               <NumberField
-                label="死区时间 t_dead（选填）"
+                label="死区时间 t_dead"
                 unit="ns"
+                hint="选填；上下桥臂换流死区时间"
                 value={params.tDeadNs}
                 step={10}
                 min={0}
@@ -351,8 +374,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 onChange={(v) => update({ tDeadNs: Math.max(0, v) })}
               />
               <NumberField
-                label="PWM 载波 f_sw（t_dead>0 时必需）"
+                label="PWM 载波 f_sw"
                 unit="kHz"
+                hint="当死区时间 t_dead > 0 时必需，用于计算死区电压损失"
                 value={params.fSwKhz}
                 step={1}
                 min={0}
@@ -361,8 +385,9 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 scopeField={{ fieldId: 'sidebar.fSwKhz', kind: 'frequency', targetUnit: 'kHz' }}
               />
               <NumberField
-                label="体二极管压降 V_sd（选填）"
+                label="体二极管压降 V_sd"
                 unit="V"
+                hint="选填；死区续流期间 MOSFET 体二极管正向压降"
                 value={params.vSdV}
                 step={0.05}
                 min={0}

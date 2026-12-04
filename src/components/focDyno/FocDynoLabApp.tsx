@@ -246,6 +246,24 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [showPythonModal]);
 
+  useEffect(() => {
+    const tabLabels: Record<typeof activeTab, string> = {
+      tab1: '01. 测功仪标定与 Map',
+      tab2: '02. 运行态推算与告警',
+      tab3: '03. 稳态评估与交接',
+      tab4: '04. 动态 dq 瞬态仿真',
+      protection: '05. PWM 与保护',
+    };
+    const emitStatus = () => {
+      const sourceTag = isParamsDemo ? '演示基准参数' : '自定义电机参数';
+      const text = `[FOC 测功台] ${tabLabels[activeTab]} · p=${params.polePairs} · R_LL=${params.rLL25Ohm.toFixed(3)} Ω · Ke'=${params.kePrime.toFixed(4)} · ${sourceTag}`;
+      window.dispatchEvent(new CustomEvent('wvp-foc-status-update', { detail: { text } }));
+    };
+    emitStatus();
+    window.addEventListener('wvp-workspace-shown', emitStatus);
+    return () => window.removeEventListener('wvp-workspace-shown', emitStatus);
+  }, [activeTab, params.polePairs, params.rLL25Ohm, params.kePrime, isParamsDemo]);
+
   const handleLoadDemo = () => {
     const ol = buildDemoOpenLoopDataset();
     const cl = buildDemoClosedLoopDataset();

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { EfficiencyGrid2D, EvaluatedDynoPoint } from '../../modules/focDyno/dynoCalibrator';
 import { SVPWM_LINEAR_LIMIT } from '../../modules/focDyno/motorPhysics';
+import { groupDynoPointsBySpeed } from '../../modules/scopeUxHelpers';
 import { useFocChartPalette } from './chartTheme';
 
 const VIRIDIS_STOPS: Array<[number, [number, number, number]]> = [
@@ -251,15 +252,16 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
   if (points.length === 0) return null;
 
   const w = 780;
-  const h = 248;
+  const h = 256;
   const padL = 56;
   const padR = 20;
-  const padT = 18;
+  const padT = 26;
   const padB = 34;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
   const sorted = [...points].sort((a, b) => (a.nRpm !== b.nRpm ? a.nRpm - b.nRpm : a.tNm - b.tNm));
+  const speedGroups = groupDynoPointsBySpeed(sorted);
 
   const renderParityOrLine = (isTorque: boolean) => {
     const valsM = sorted.map((p) => (isTorque ? p.tNm : p.etaMeas * 100));
@@ -268,11 +270,24 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
     const minV = Math.min(0, ...valsM, ...valsP);
     const spanV = Math.max(1e-4, maxV - minV);
 
-    const xOf = (idx: number) => padL + (idx / Math.max(1, sorted.length - 1)) * plotW;
+    const xOf = (idx: number) =>
+      sorted.length <= 1 ? padL + plotW / 2 : padL + (idx / Math.max(1, sorted.length - 1)) * plotW;
     const yOf = (v: number) => padT + plotH - ((v - minV) / spanV) * plotH;
 
-    const pathM = sorted.map((_, idx) => `${idx === 0 ? 'M' : 'L'}${xOf(idx).toFixed(1)},${yOf(valsM[idx]).toFixed(1)}`).join(' ');
-    const pathP = sorted.map((_, idx) => `${idx === 0 ? 'M' : 'L'}${xOf(idx).toFixed(1)},${yOf(valsP[idx]).toFixed(1)}`).join(' ');
+    // Build disconnected SVG path segments per speed group (no sawtooth jumps across operating groups)
+    const buildSegmentedPath = (vals: number[]) =>
+      speedGroups
+        .map((grp) => {
+          const cmds: string[] = [];
+          for (let i = grp.startIndex; i <= grp.endIndex; i++) {
+            cmds.push(`${i === grp.startIndex ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(vals[i]).toFixed(1)}`);
+          }
+          return cmds.join(' ');
+        })
+        .join(' ');
+
+    const pathM = buildSegmentedPath(valsM);
+    const pathP = buildSegmentedPath(valsP);
 
     return (
       <svg viewBox={`0 0 ${w} ${h}`} className="w-full cursor-crosshair select-none" onMouseLeave={() => setHoverIdx(null)}>
@@ -288,6 +303,39 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
             </g>
           );
         })}
+
+        {/* Speed-group separators & labels */}
+        {speedGroups.length > 1 &&
+          speedGroups.map((grp, gIdx) => {
+            const cx = (xOf(grp.startIndex) + xOf(grp.endIndex)) / 2;
+            const prevGrp = gIdx > 0 ? speedGroups[gIdx - 1] : null;
+            const sepX = prevGrp ? (xOf(prevGrp.endIndex) + xOf(grp.startIndex)) / 2 : null;
+            return (
+              <g key={`grp-${gIdx}`}>
+                {sepX !== null && (
+                  <line
+                    x1={sepX}
+                    y1={padT}
+                    x2={sepX}
+                    y2={padT + plotH}
+                    stroke="var(--border-strong)"
+                    strokeWidth={0.9}
+                    strokeDasharray="2 3"
+                    opacity={0.75}
+                  />
+                )}
+                <text
+                  x={cx}
+                  y={padT - 8}
+                  textAnchor="middle"
+                  fill="var(--text-muted)"
+                  className="font-mono text-[10px] tabular-nums"
+                >
+                  {grp.speedLabelRpm} RPM
+                </text>
+              </g>
+            );
+          })}
 
         <path d={pathM} fill="none" stroke="var(--text-muted)" strokeWidth={1.6} strokeDasharray="4 3" />
         <path d={pathP} fill="none" stroke="var(--accent)" strokeWidth={2.2} />
@@ -320,7 +368,7 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
           {isTorque ? '轴扭矩 T (N·m)' : '系统效率 η (%)'}
         </text>
         <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="var(--text-muted)" className="text-[10px]">
-          测功点编号（按转速 → 扭矩排序，虚线：实测值 · 实线：模型反算回代）
+          测功工况点（按转速分组断开，虚线：实测值 · 实线：模型反算回代）
         </text>
       </svg>
     );

@@ -93,6 +93,15 @@ import {
   getSubplotRects,
   syncSameUnitChannelsScale,
 } from '../modules/oscilloscopeScale';
+import {
+  ScopeLayoutMode,
+  resolveTabLayoutMode,
+  computeUnitPaneGroups,
+  shouldAutoUnitGroup,
+  shouldDefaultToResample,
+  reorderDrawOrder,
+  computeCursorChannelReadouts,
+} from '../modules/scopeUxHelpers';
 import { computeFFT, computeBLDCHarmonics } from '../modules/fft';
 import {
   computeMeasurements,
@@ -301,6 +310,8 @@ export class OscilloscopeApp {
   private pendingCsvDisposition: 'separate' | 'merge' | 'append' = 'separate';
   private pendingCsvTimeAlignment: ExcelMergeTimeMode = 'auto-best';
   private pendingCsvMode: 'main' | 'compare' = 'main';
+  private csvDefaultResample: boolean = false;
+  private draggedSoftkeyChannelId: string | null = null;
   private pendingCsvCompareConfirmCb: ((res: CsvCompareImportResult) => void) | null = null;
   private pendingCsvCompareCancelCb: (() => void) | null = null;
 
@@ -337,6 +348,7 @@ export class OscilloscopeApp {
     label: string;
     view: TabState['view'];
     separateView: boolean;
+    layoutMode?: ScopeLayoutMode;
     plotMode: PlotMode;
     activeChannelId?: string;
     drawOrder: string[];
@@ -597,6 +609,7 @@ export class OscilloscopeApp {
       label,
       view: { ...tab.view },
       separateView: tab.separateView,
+      layoutMode: resolveTabLayoutMode(tab),
       plotMode: tab.plotMode,
       activeChannelId: tab.activeChannelId,
       drawOrder: [...tab.drawOrder],
@@ -610,8 +623,14 @@ export class OscilloscopeApp {
     if (!tab) return;
     tab.view = { ...snap.view };
     tab.separateView = snap.separateView;
+    tab.layoutMode = snap.layoutMode ?? (snap.separateView ? 'separate' : 'overlap');
     tab.plotMode = snap.plotMode;
     tab.activeChannelId = snap.activeChannelId;
+    if (snap.drawOrder && snap.drawOrder.length > 0) {
+      const validIds = snap.drawOrder.filter((id) => Boolean(tab.channels[id]));
+      const missingIds = tab.drawOrder.filter((id) => !validIds.includes(id) && Boolean(tab.channels[id]));
+      tab.drawOrder = [...validIds, ...missingIds];
+    }
     tab.annotations = snap.annotations.map((a) => ({ ...a }));
 
     for (const [id, st] of Object.entries(snap.channelStates)) {
@@ -700,6 +719,17 @@ export class OscilloscopeApp {
 
   public addTab(tab: TabState): void {
     this.ensureTabDefaults(tab);
+    const visibleChs = tab.drawOrder.map((id) => tab.channels[id]).filter((c) => c && c.visible);
+    if (tab.layoutMode === undefined && !tab.separateView && shouldAutoUnitGroup(visibleChs)) {
+      tab.layoutMode = 'unit-group';
+      tab.separateView = true;
+      const groups = computeUnitPaneGroups(visibleChs);
+      for (const grp of groups) {
+        if (grp.channels.length > 1) {
+          syncSameUnitChannelsScale(tab, grp.channels[0].id);
+        }
+      }
+    }
     this.tabs.push(tab);
     this.activeTabIndex = this.tabs.length - 1;
     this.cachedSpectrum = null;
@@ -956,13 +986,56 @@ export class OscilloscopeApp {
     this.draw();
   }
 
-  public setSeparateView(separate: boolean): void {
+  public setLayoutMode(mode: ScopeLayoutMode): void {
     const tab = this.getActiveTab();
     if (!tab) return;
-    this.pushUndoSnapshot('Layout Mode');
-    tab.separateView = separate;
+    const prevMode = resolveTabLayoutMode(tab);
+    if (prevMode === mode) return;
+    this.pushUndoSnapshot('切换视图布局');
+    tab.layoutMode = mode;
+    tab.separateView = mode !== 'overlap';
+    this.tabLeftMarginCache.delete(tab.id);
+    if (mode === 'unit-group') {
+      const visibleChs = tab.drawOrder.map((id) => tab.channels[id]).filter((c) => c && c.visible);
+      for (const grp of computeUnitPaneGroups(visibleChs)) {
+        if (grp.channels.length > 1) {
+          syncSameUnitChannelsScale(tab, grp.channels[0].id);
+        }
+      }
+    }
     this.renderSidebar();
     this.draw();
+  }
+
+  public setSeparateView(separate: boolean): void {
+    this.setLayoutMode(separate ? 'separate' : 'overlap');
+  }
+
+  public setShowCanvasLegend(show: boolean): void {
+    const tab = this.getActiveTab();
+    if (!tab) return;
+    tab.showCanvasLegend = show;
+    this.updateScreenTelemetry();
+    this.draw();
+  }
+
+  public reorderChannel(draggedId: string, targetId: string): void {
+    const tab = this.getActiveTab();
+    if (!tab) return;
+    const nextOrder = reorderDrawOrder(tab.drawOrder, draggedId, targetId);
+    if (!nextOrder) return;
+    this.pushUndoSnapshot('调整通道顺序');
+    tab.drawOrder = nextOrder;
+    this.renderSidebar();
+    this.draw();
+  }
+
+  public getCsvDefaultResample(): boolean {
+    return this.csvDefaultResample;
+  }
+
+  public refreshStatusBar(): void {
+    this.updateStatusBar();
   }
 
   public setRenderMode(mode: RenderMode): void {
@@ -2445,6 +2518,7 @@ export class OscilloscopeApp {
       this.updateDynamicIntervalTooltips(tab);
       if (tab) {
         this.renderMeasurementStrip(tab);
+        this.renderQuickMeasurementsOnly(tab);
       }
       window.dispatchEvent(new CustomEvent('wvp-scope-hud-sync', { detail: { tab } }));
     };
@@ -2474,6 +2548,7 @@ export class OscilloscopeApp {
       this.updateDynamicIntervalTooltips(latestTab);
       if (latestTab && latestTab.drawOrder.length > 0) {
         this.renderMeasurementStrip(latestTab);
+        this.renderQuickMeasurementsOnly(latestTab);
       }
       window.dispatchEvent(new CustomEvent('wvp-scope-hud-sync', { detail: { tab: latestTab } }));
     }, this.hudSettleDelayMs);
@@ -2569,14 +2644,28 @@ export class OscilloscopeApp {
 
     const goldenEval = this.getGoldenEvaluation(tab);
 
-    if (tab.separateView && visibleChs.length > 1) {
-      const rects = getSubplotRects(p, visibleChs, true);
-      rects.forEach((rect) => {
-        const yAxis = getScopeYAxis(tab, rect.channel);
-        drawGrid(this.ctx, rect.area, this.theme, 10, 8, true, { x: xAxis, y: yAxis });
-        drawChannelWaveform(this.ctx, tab, rect.channel, p, rect.area, this.theme);
-        if (goldenEval && tab.goldenBand?.channelId === rect.channel.id) {
-          drawGoldenToleranceBand(this.ctx, tab, rect.channel, p, goldenEval, rect.area);
+    const layoutMode = resolveTabLayoutMode(tab);
+    if (layoutMode !== 'overlap' && visibleChs.length > 1) {
+      const rects = getSubplotRects(p, visibleChs, tab.separateView, layoutMode);
+      const panes = new Map<number, { area: PlotArea; channels: WaveformChannel[] }>();
+      for (const rect of rects) {
+        const pIdx = rect.paneIndex ?? 0;
+        let pane = panes.get(pIdx);
+        if (!pane) {
+          pane = { area: rect.area, channels: [] };
+          panes.set(pIdx, pane);
+        }
+        pane.channels.push(rect.channel);
+      }
+      panes.forEach((pane) => {
+        const refCh = pane.channels.find((c) => c.id === tab.activeChannelId) || pane.channels[0];
+        const yAxis = getScopeYAxis(tab, refCh);
+        drawGrid(this.ctx, pane.area, this.theme, 10, 8, true, { x: xAxis, y: yAxis });
+        for (const ch of orderChannelsActiveLast(pane.channels, tab.activeChannelId)) {
+          drawChannelWaveform(this.ctx, tab, ch, p, pane.area, this.theme);
+          if (goldenEval && tab.goldenBand?.channelId === ch.id) {
+            drawGoldenToleranceBand(this.ctx, tab, ch, p, goldenEval, pane.area);
+          }
         }
       });
     } else {
@@ -3065,11 +3154,18 @@ export class OscilloscopeApp {
       const tab = this.getActiveTab();
       if (!tab) return;
 
-      // 1-8 numeric quick channel switch
-      if (/^[1-8]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) {
-        const chIdx = parseInt(e.key, 10) - 1;
-        if (tab.drawOrder[chIdx]) {
-          this.selectActiveChannel(tab.drawOrder[chIdx]);
+      // 1-8 numeric quick channel switch; Shift+1-8 toggles visibility
+      const digitMatch = /^Digit([1-8])$/.exec(e.code || '');
+      if (digitMatch && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const chIdx = parseInt(digitMatch[1], 10) - 1;
+        const chId = tab.drawOrder[chIdx];
+        if (chId) {
+          e.preventDefault();
+          if (e.shiftKey) {
+            this.toggleChannelVisible(chId);
+          } else {
+            this.selectActiveChannel(chId);
+          }
         }
         return;
       }
@@ -3107,9 +3203,11 @@ export class OscilloscopeApp {
         const chId = tab.activeChannelId || tab.drawOrder[0];
         if (chId) this.toggleChannelVisible(chId);
       } else if (key === 'O') {
-        this.setSeparateView(false);
+        this.setLayoutMode('overlap');
+      } else if (key === 'G' && !e.ctrlKey && !e.metaKey) {
+        this.setLayoutMode('unit-group');
       } else if (key === 'S' && !e.ctrlKey && !e.metaKey) {
-        this.setSeparateView(true);
+        this.setLayoutMode('separate');
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
         this.panTimebase(-1);
@@ -3156,16 +3254,18 @@ export class OscilloscopeApp {
   private findSubplotAtPoint(tab: TabState, p: PlotArea, y: number): { channel: WaveformChannel; area: PlotArea } | null {
     const visibleChs = tab.drawOrder.map((id) => tab.channels[id]).filter((c) => c && c.visible);
     if (visibleChs.length === 0) return null;
-    if (!tab.separateView || visibleChs.length === 1) {
+    const layoutMode = resolveTabLayoutMode(tab);
+    if (layoutMode === 'overlap' || visibleChs.length === 1) {
       const activeCh = resolveVisibleYAxisChannel(tab, visibleChs);
       if (!activeCh) return null;
       return { channel: activeCh, area: p };
     }
-    const rects = getSubplotRects(p, visibleChs, true);
-    for (const r of rects) {
-      if (y >= r.area.y && y <= r.area.y + r.area.height) {
-        return { channel: r.channel, area: r.area };
-      }
+    const rects = getSubplotRects(p, visibleChs, tab.separateView, layoutMode);
+    const matching = rects.filter((r) => y >= r.area.y && y <= r.area.y + r.area.height);
+    if (matching.length > 0) {
+      const activeInPane = matching.find((r) => r.channel.id === tab.activeChannelId);
+      const picked = activeInPane || matching[0];
+      return { channel: picked.channel, area: picked.area };
     }
     return { channel: rects[0].channel, area: rects[0].area };
   }
@@ -4995,7 +5095,7 @@ export class OscilloscopeApp {
     }
 
     const rowCountEl = document.getElementById('csvTotalRows');
-    if (rowCountEl) rowCountEl.innerText = `${p.totalRows.toLocaleString()} rows`;
+    if (rowCountEl) rowCountEl.innerText = `${p.totalRows.toLocaleString()} 行`;
 
     const delimEl = document.getElementById('csvDelimiter');
     if (delimEl) delimEl.innerText = p.delimiter === '\t' ? 'Tab (\\t)' : `"${p.delimiter}"`;
@@ -5010,23 +5110,40 @@ export class OscilloscopeApp {
           : q.qualityStatus === 'non-uniform'
           ? 'color:var(--warn)'
           : 'color:var(--danger)';
+      const statusLabel =
+        q.qualityStatus === 'uniform'
+          ? '均匀采样'
+          : q.qualityStatus === 'non-uniform'
+          ? '非均匀采样'
+          : '严重抖动';
       const overrideBadge = p.timeColIndex >= 0
         ? p.sampleRateOverrideHz
-          ? `<span class="text-accent font-semibold">[按原始 Time 抽取；目标间隔 ${formatEng(1 / p.sampleRateOverrideHz, 's', 3)}；不插值]</span>`
-          : `<span style="color:var(--ok)" class="font-semibold">[原始 Time 列；全量保留]</span>`
+          ? `<span class="text-accent font-semibold">[按原始时间抽取；目标间隔 ${formatEng(1 / p.sampleRateOverrideHz, 's', 3)}；不插值]</span>`
+          : `<span style="color:var(--ok)" class="font-semibold">[原始时间列；全量保留]</span>`
         : p.sampleRateOverrideHz
-        ? `<span class="text-accent font-semibold">[INDEX-BASED ${formatEng(p.sampleRateOverrideHz, 'Sa/s', 2)}]</span>`
+        ? `<span class="text-accent font-semibold">[按序号重建 ${formatEng(p.sampleRateOverrideHz, 'Sa/s', 2)}]</span>`
         : '';
       auditEl.innerHTML = `
-        <span>采样: <strong style="${statusStyle}">${q.qualityStatus.toUpperCase()}</strong> ${overrideBadge}</span>
+        <span>采样: <strong style="${statusStyle}">${statusLabel}</strong> ${overrideBadge}</span>
         <span>样本: <strong class="text-fg">${Math.max(0, q.originalSampleCount - (q.decimatedSampleCount || 0)).toLocaleString()}</strong> / ${q.originalSampleCount.toLocaleString()}${q.decimationCountEstimated ? ' (预览估算)' : ''}</span>
-        <span>速率: <strong class="text-fg">${q.sampleRate ? formatEng(q.sampleRate, 'Sa/s', 2) : 'N/A'}</strong></span>
+        <span>速率: <strong class="text-fg">${q.sampleRate ? formatEng(q.sampleRate, 'Sa/s', 2) : '未知'}</strong></span>
         <span>时长: <strong class="text-fg">${formatEng(dur, 's', 3)}</strong></span>
-        <span>抖动 RMS: <strong class="text-fg">${q.jitterRms !== null ? q.jitterRms.toFixed(2) + '%' : 'N/A'}</strong></span>
+        <span>抖动 RMS: <strong class="text-fg">${q.jitterRms !== null ? q.jitterRms.toFixed(2) + '%' : '--'}</strong></span>
         <span>缺口: <strong style="${q.gapCount > 0 ? 'color:var(--warn)' : ''}" class="${q.gapCount > 0 ? '' : 'text-fg'}">${q.gapCount}</strong></span>
       `;
     } else if (auditEl) {
-      auditEl.innerHTML = '<span class="text-fg-muted">未选择 Time 列：默认 10 kSa/s；可设置 Rate 按样本序号重建时间轴。选择 Time 列后，Rate 将改为按原始时间戳抽取已有数据行。</span>';
+      auditEl.innerHTML = '<span class="text-fg-muted">未选择时间列：默认 10 kSa/s；可设置采样率按样本序号重建时间轴。选择时间列后，采样率将改为按原始时间戳抽取已有数据行。</span>';
+    }
+
+    // Uniform sampling defaults primary action to "按原始加载"; non-uniform highlights "加载并重采样"
+    this.csvDefaultResample = shouldDefaultToResample(p.quality);
+    const origBtn = document.getElementById('csvLoadOriginalBtn');
+    const resampBtn = document.getElementById('csvLoadResampleBtn');
+    if (origBtn && resampBtn) {
+      origBtn.classList.toggle('wvp-btn-primary', !this.csvDefaultResample);
+      origBtn.classList.toggle('wvp-btn', this.csvDefaultResample);
+      resampBtn.classList.toggle('wvp-btn-primary', this.csvDefaultResample);
+      resampBtn.classList.toggle('wvp-btn', !this.csvDefaultResample);
     }
   }
 
@@ -6057,7 +6174,9 @@ export class OscilloscopeApp {
     const freqBtn = document.getElementById('freqModeBtn');
     const xyBtn = document.getElementById('xyModeBtn');
     const overlapBtn = document.getElementById('overlapViewBtn');
+    const unitGroupBtn = document.getElementById('unitGroupViewBtn');
     const sepBtn = document.getElementById('separateViewBtn');
+    const legendChk = document.getElementById('toggleCanvasLegendChk') as HTMLInputElement | null;
     const zoomBtn = document.getElementById('toolZoomBtn');
     const ptBtn = document.getElementById('toolPointBtn');
     const txtBtn = document.getElementById('toolTextBtn');
@@ -6074,23 +6193,27 @@ export class OscilloscopeApp {
     if (!tab) {
       if (tbEl) tbEl.innerText = '-- /div';
       if (srEl) srEl.innerText = '-- Sa/s';
-      if (depthEl) depthEl.innerText = '0 pts';
+      if (depthEl) depthEl.innerText = '0 点';
+      if (legendChk) legendChk.checked = false;
       return;
     }
 
     const tb = getTimebaseInfo(tab);
     if (tbEl) tbEl.innerText = `${tab.plotMode === 'time' ? getScopeXAxis(tab).stepText : formatEng(tb.secPerDiv, 's', 2)}/div`;
-    if (srEl) srEl.innerText = tb.sampleRate ? formatEng(tb.sampleRate, 'Sa/s', 2) : 'Non-uniform';
-    if (depthEl) depthEl.innerText = `${tb.visiblePoints.toLocaleString()} / ${tb.totalPoints.toLocaleString()} pts`;
+    if (srEl) srEl.innerText = tb.sampleRate ? formatEng(tb.sampleRate, 'Sa/s', 2) : '非均匀';
+    if (depthEl) depthEl.innerText = `${tb.visiblePoints.toLocaleString()} / ${tb.totalPoints.toLocaleString()} 点`;
 
     // Mode toggles (Time | FFT | XY) via aria-pressed
     timeBtn?.setAttribute('aria-pressed', tab.plotMode === 'time' ? 'true' : 'false');
     freqBtn?.setAttribute('aria-pressed', tab.plotMode === 'frequency' ? 'true' : 'false');
     xyBtn?.setAttribute('aria-pressed', tab.plotMode === 'xy' ? 'true' : 'false');
 
-    // Layout toggles (Overlap | Separate) via aria-pressed
-    overlapBtn?.setAttribute('aria-pressed', !tab.separateView ? 'true' : 'false');
-    sepBtn?.setAttribute('aria-pressed', tab.separateView ? 'true' : 'false');
+    // Layout toggles (Overlap | Unit-Group | Separate) via aria-pressed
+    const layoutMode = resolveTabLayoutMode(tab);
+    overlapBtn?.setAttribute('aria-pressed', layoutMode === 'overlap' ? 'true' : 'false');
+    unitGroupBtn?.setAttribute('aria-pressed', layoutMode === 'unit-group' ? 'true' : 'false');
+    sepBtn?.setAttribute('aria-pressed', layoutMode === 'separate' ? 'true' : 'false');
+    if (legendChk) legendChk.checked = tab.showCanvasLegend === true;
 
     // Render Mode 4-way switch via aria-pressed
     const rm = tab.renderMode || 'vector';
@@ -6149,17 +6272,21 @@ export class OscilloscopeApp {
       const chTextColor = resolveChannelTextColor(ch.color, isLight);
 
       const keyEl = document.createElement('div');
-      keyEl.className = `flex items-center gap-2 px-2.5 py-1 rounded-sm border cursor-pointer transition shrink-0 ${
+      keyEl.draggable = true;
+      keyEl.dataset.channelId = id;
+      keyEl.className = `flex items-center gap-2 px-2.5 py-1.5 rounded border cursor-pointer transition shrink-0 select-none ${
         isSelected
-          ? 'bg-elevated border-line-strong text-fg'
+          ? 'text-fg font-medium'
           : 'bg-well border-line text-fg-secondary hover:border-line-strong'
       } ${!ch.visible ? 'opacity-50' : ''}`;
-      keyEl.title = '点击设为当前通道 · 双击独奏/恢复 · Alt+点击单通道自适应刻度';
+      keyEl.title = '点击设为当前通道 · 双击独奏/恢复 · Alt+点击单通道适配 · 拖动卡片可调整顺序';
       keyEl.style.borderTopWidth = '2px';
       keyEl.style.borderTopStyle = computed ? 'dashed' : 'solid';
       keyEl.style.borderTopColor = ch.color;
       if (isSelected) {
-        keyEl.style.boxShadow = `inset 0 0 0 1px ${chTextColor}`;
+        keyEl.style.backgroundColor = `color-mix(in srgb, ${ch.color} 14%, var(--bg-elevated))`;
+        keyEl.style.borderColor = ch.color;
+        keyEl.style.boxShadow = `0 0 0 1px color-mix(in srgb, ${ch.color} 55%, transparent)`;
       }
       if (ch.compareGroupColor) {
         keyEl.style.borderLeftWidth = '3px';
@@ -6174,18 +6301,18 @@ export class OscilloscopeApp {
         ? `<span class="text-[10px] font-mono font-bold px-1 rounded-xs border shrink-0" style="color:${grpColor};border-color:${grpColor}">${safeGrpName}</span>`
         : '';
       const swatchEl = computed
-        ? `<button class="sk-vis-btn w-4 h-3 flex items-center justify-center shrink-0 cursor-pointer" title="显示/隐藏计算通道"><span class="w-4 h-0 border-t-2 border-dashed block" style="border-color:${ch.color};opacity:${ch.visible ? 1 : 0.3}"></span></button>`
-        : `<button class="sk-vis-btn w-2.5 h-2.5 rounded-xs border border-line-strong shrink-0 cursor-pointer" style="background:${ch.visible ? ch.color : 'transparent'}" title="显示/隐藏通道"></button>`;
+        ? `<button type="button" class="sk-vis-btn w-[18px] h-[18px] rounded-xs border flex items-center justify-center shrink-0 cursor-pointer" style="border-color:${ch.color};background:${ch.visible ? `color-mix(in srgb, ${ch.color} 18%, transparent)` : 'transparent'}" title="显示/隐藏计算通道"><span class="w-3 h-0 border-t-2 border-dashed block" style="border-color:${ch.color};opacity:${ch.visible ? 1 : 0.35}"></span></button>`
+        : `<button type="button" class="sk-vis-btn w-[18px] h-[18px] rounded-xs border-2 shrink-0 cursor-pointer transition" style="background:${ch.visible ? ch.color : 'transparent'};border-color:${ch.color}" title="点击显示/隐藏此通道（或按 Shift+数字键）"></button>`;
 
       keyEl.innerHTML = `
         ${swatchEl}
         <div class="flex flex-col leading-tight min-w-0">
-          <div class="flex items-center gap-1 font-mono text-[11px]">
+          <div class="flex items-center gap-1 font-mono text-[11.5px]">
             ${grpBadge}
             <span class="font-bold" style="color:${chTextColor}">${escapeHtml(tag)}</span>
-            <span class="truncate max-w-[88px] text-fg font-sans text-[11px]" title="${safeChName}">${safeChName}</span>${refTag}
+            <span class="truncate max-w-[96px] text-fg font-sans text-[11.5px]" title="${safeChName}">${safeChName}</span>${refTag}
           </div>
-          <div class="font-mono text-[10px] text-fg-muted tabular-nums">
+          <div class="font-mono text-[10.5px] text-fg-muted tabular-nums">
             <span style="color:${chTextColor};font-weight:600">${escapeHtml(scaleText)}/div</span> · ${ch.coupling || 'DC'}${ch.inverted ? ' · 反相' : ''} · ${vOffset >= 0 ? '+' : ''}${vOffset.toFixed(1)}${escapeHtml(ch.unit)}${Math.abs(ch.timeShiftSec || 0) > 1e-15 ? ` · <span class="text-accent">Δt=${escapeHtml(formatEng(ch.timeShiftSec!, 's', 2))}</span>` : ''}
           </div>
         </div>
@@ -6210,6 +6337,46 @@ export class OscilloscopeApp {
       keyEl.addEventListener('dblclick', (e) => {
         e.preventDefault();
         this.toggleSoloChannel(id);
+      });
+
+      keyEl.addEventListener('dragstart', (e) => {
+        this.draggedSoftkeyChannelId = id;
+        keyEl.classList.add('wvp-ch-card-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', id);
+        }
+      });
+
+      keyEl.addEventListener('dragover', (e) => {
+        if (!this.draggedSoftkeyChannelId || this.draggedSoftkeyChannelId === id) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        const rect = keyEl.getBoundingClientRect();
+        const before = e.clientX < rect.left + rect.width / 2;
+        keyEl.classList.toggle('wvp-ch-card-drop-before', before);
+        keyEl.classList.toggle('wvp-ch-card-drop-after', !before);
+      });
+
+      keyEl.addEventListener('dragleave', () => {
+        keyEl.classList.remove('wvp-ch-card-drop-before', 'wvp-ch-card-drop-after');
+      });
+
+      keyEl.addEventListener('drop', (e) => {
+        e.preventDefault();
+        keyEl.classList.remove('wvp-ch-card-drop-before', 'wvp-ch-card-drop-after');
+        const draggedId = this.draggedSoftkeyChannelId || e.dataTransfer?.getData('text/plain') || '';
+        this.draggedSoftkeyChannelId = null;
+        if (draggedId && draggedId !== id) {
+          this.reorderChannel(draggedId, id);
+        }
+      });
+
+      keyEl.addEventListener('dragend', () => {
+        this.draggedSoftkeyChannelId = null;
+        dock.querySelectorAll('.wvp-ch-card-dragging, .wvp-ch-card-drop-before, .wvp-ch-card-drop-after').forEach((el) => {
+          el.classList.remove('wvp-ch-card-dragging', 'wvp-ch-card-drop-before', 'wvp-ch-card-drop-after');
+        });
       });
 
       dock.appendChild(keyEl);
@@ -6327,6 +6494,61 @@ export class OscilloscopeApp {
     }
   }
 
+  private renderQuickMeasurementsOnly(tab: TabState): void {
+    const grid = document.getElementById('quickMeasGrid');
+    const badge = document.getElementById('quickMeasChannelBadge');
+    if (!grid) return;
+
+    const activeCh = tab.channels[tab.activeChannelId || tab.drawOrder[0]];
+    if (!activeCh) {
+      if (badge) {
+        badge.innerText = '--';
+        badge.style.color = '';
+      }
+      grid.innerHTML = [
+        ['Vpp', '--'],
+        ['RMS', '--'],
+        ['均值', '--'],
+        ['频率', '--'],
+      ]
+        .map(
+          ([lbl, val]) =>
+            `<div class="bg-well border border-line rounded px-2 py-1.5 flex items-center justify-between gap-1"><span class="text-fg-muted">${lbl}</span><span class="font-semibold text-fg">${val}</span></div>`
+        )
+        .join('');
+      return;
+    }
+
+    const chTextColor = resolveChannelTextColor(activeCh.color, Boolean(this.theme.isLight));
+    if (badge) {
+      badge.innerText = activeCh.name;
+      badge.title = activeCh.name;
+      badge.style.color = chTextColor;
+    }
+
+    const m = this.getCachedMeasurements(tab, activeCh);
+    const fmt = (val: number | null | undefined, unitType: 'signal' | 'freq'): string => {
+      if (val === null || val === undefined || !Number.isFinite(val)) return '--';
+      return formatMetricScalarValue(val, unitType, activeCh.unit);
+    };
+    const items: Array<[string, string]> = [
+      ['Vpp', fmt(m.vpp, 'signal')],
+      ['RMS', fmt(m.rms, 'signal')],
+      ['均值', fmt(m.average, 'signal')],
+      ['频率', fmt(m.frequency, 'freq')],
+    ];
+
+    grid.innerHTML = items
+      .map(
+        ([lbl, val]) =>
+          `<div class="bg-well border border-line rounded px-2 py-1.5 flex items-center justify-between gap-1.5 min-w-0">
+            <span class="text-fg-muted shrink-0">${lbl}</span>
+            <span class="font-semibold truncate" style="color:${chTextColor}" title="${escapeHtml(val)}">${escapeHtml(val)}</span>
+          </div>`
+      )
+      .join('');
+  }
+
   private renderCursorReadoutOnly(tab: TabState): void {
     const grid = document.getElementById('cursorReadoutGrid');
     if (!grid) return;
@@ -6338,7 +6560,7 @@ export class OscilloscopeApp {
     });
 
     if (mode === 'off') {
-      grid.innerHTML = '<div class="text-slate-500">游标已关闭，请选择 X、Y、X+Y 或追踪模式。</div>';
+      grid.innerHTML = '<div class="text-fg-muted">游标已关闭，请选择 X、Y、X+Y 或追踪模式。</div>';
       window.dispatchEvent(new CustomEvent('wvp-scope-cursor-sync', { detail: { tab } }));
       return;
     }
@@ -6371,27 +6593,61 @@ export class OscilloscopeApp {
     const yResolution = targetCh ? Math.min((targetCh.vMax - targetCh.vMin) / Math.max(1, this.canvas.clientHeight), Math.abs(dy ?? 0) || Infinity) : 0;
     const slope = dx && dy !== null && dx > 1e-15 ? formatEng(dy / dx, `${unit}/s`, 2) : '--';
 
-    let html = '<div class="grid grid-cols-2 gap-x-3 gap-y-1 bg-[#0c0f13] border border-[#222933] p-2 rounded-sm">';
+    let html = '<div class="grid grid-cols-2 gap-x-3 gap-y-1 bg-well border border-line p-2 rounded">';
     if (mode === 'x' || mode === 'xy' || mode === 'track') {
       html += `
-        <div class="flex justify-between"><span class="text-sky-400">X1:</span><span class="text-slate-200">${x1 !== null ? formatScopeCoordinate(x1, 's', xResolution, 3) : '--'}</span></div>
-        <div class="flex justify-between"><span class="text-sky-400">X2:</span><span class="text-slate-200">${x2 !== null ? formatScopeCoordinate(x2, 's', xResolution, 3) : '--'}</span></div>
-        <div class="flex justify-between"><span class="text-slate-400">ΔX:</span><span class="text-slate-100 font-semibold">${dx !== null ? formatEng(dx, 's', 3) : '--'}</span></div>
-        <div class="flex justify-between"><span class="text-slate-400">1/ΔX:</span><span class="text-cyan-300 font-semibold">${freq}</span></div>
+        <div class="flex justify-between"><span class="text-accent">X1:</span><span class="text-fg">${x1 !== null ? formatScopeCoordinate(x1, 's', xResolution, 3) : '--'}</span></div>
+        <div class="flex justify-between"><span class="text-accent">X2:</span><span class="text-fg">${x2 !== null ? formatScopeCoordinate(x2, 's', xResolution, 3) : '--'}</span></div>
+        <div class="flex justify-between"><span class="text-fg-muted">ΔX:</span><span class="text-fg font-semibold">${dx !== null ? formatEng(dx, 's', 3) : '--'}</span></div>
+        <div class="flex justify-between"><span class="text-fg-muted">1/ΔX:</span><span class="text-accent font-semibold">${freq}</span></div>
       `;
     }
     if (mode === 'y' || mode === 'xy' || mode === 'track') {
       html += `
-        <div class="col-span-2 flex items-center gap-1.5 pt-1 mt-0.5 border-t border-[#222933] text-[10px]">
+        <div class="col-span-2 flex items-center gap-1.5 pt-1 mt-0.5 border-t border-line text-[10.5px]">
           <span class="w-2 h-2 rounded-xs shrink-0" style="background:${targetCh?.color || targetColor}"></span>
           <span class="font-semibold truncate" style="color:${targetColor}">${escapeHtml(targetCh?.name || '目标通道')}</span>
         </div>
         <div class="flex justify-between"><span style="color:${targetColor}">Y1:</span><span class="font-semibold" style="color:${targetColor}">${escapeHtml(y1 !== null ? formatScopeCoordinate(y1, unit, yResolution, 2) : '--')}</span></div>
         <div class="flex justify-between"><span style="color:${targetColor}">Y2:</span><span class="font-semibold" style="color:${targetColor}">${escapeHtml(y2 !== null ? formatScopeCoordinate(y2, unit, yResolution, 2) : '--')}</span></div>
-        <div class="flex justify-between"><span class="text-slate-400">ΔY:</span><span class="font-bold" style="color:${targetColor}">${escapeHtml(dy !== null ? formatEng(dy, unit, 2) : '--')}</span></div>
-        <div class="flex justify-between"><span class="text-slate-400">ΔY/ΔX:</span><span class="font-semibold" style="color:${targetColor}">${escapeHtml(slope)}</span></div>
+        <div class="flex justify-between"><span class="text-fg-muted">ΔY:</span><span class="font-bold" style="color:${targetColor}">${escapeHtml(dy !== null ? formatEng(dy, unit, 2) : '--')}</span></div>
+        <div class="flex justify-between"><span class="text-fg-muted">ΔY/ΔX:</span><span class="font-semibold" style="color:${targetColor}">${escapeHtml(slope)}</span></div>
       `;
     }
+
+    // Per-channel sampled amplitudes at X1 / X2 and ΔY
+    if ((mode === 'x' || mode === 'xy' || mode === 'track') && (x1 !== null || x2 !== null)) {
+      const chRows = computeCursorChannelReadouts(tab, x1, x2, 12);
+      if (chRows.length > 0) {
+        const fmtCompact = (val: number | null, u: string): string =>
+          val !== null && Number.isFinite(val) ? formatEng(val, u, 1).replace(/\s+/g, '') : '--';
+        html += `<div class="col-span-2 pt-1.5 mt-1 border-t border-line overflow-x-auto">
+          <table class="wvp-cursor-ch-table">
+            <thead>
+              <tr><th>通道</th><th>X1</th><th>X2</th><th>ΔY</th></tr>
+            </thead>
+            <tbody>
+              ${chRows
+                .map((row) => {
+                  const tc = resolveChannelTextColor(row.color, isLight);
+                  const v1Str = fmtCompact(row.v1, row.unit);
+                  const v2Str = fmtCompact(row.v2, row.unit);
+                  const dStr = fmtCompact(row.delta, row.unit);
+                  const fullTip = `${row.name}: X1=${row.v1 !== null ? formatEng(row.v1, row.unit, 3) : '--'}, X2=${row.v2 !== null ? formatEng(row.v2, row.unit, 3) : '--'}, ΔY=${row.delta !== null ? formatEng(row.delta, row.unit, 3) : '--'}`;
+                  return `<tr class="${row.isActive ? 'font-semibold' : ''}" title="${escapeHtml(fullTip)}">
+                    <td><span class="inline-block w-1.5 h-1.5 rounded-xs mr-1 align-middle" style="background:${row.color}"></span><span style="color:${tc}">${escapeHtml(row.name)}</span></td>
+                    <td>${escapeHtml(v1Str)}</td>
+                    <td>${escapeHtml(v2Str)}</td>
+                    <td style="color:${tc}">${escapeHtml(dStr)}</td>
+                  </tr>`;
+                })
+                .join('')}
+            </tbody>
+          </table>
+        </div>`;
+      }
+    }
+
     html += '</div>';
     grid.innerHTML = html;
     window.dispatchEvent(new CustomEvent('wvp-scope-cursor-sync', { detail: { tab } }));
@@ -6415,18 +6671,18 @@ export class OscilloscopeApp {
         : '--';
     const fitQualTxt =
       m.circleFitQualityPct !== null
-        ? `${m.circleFitQualityPct.toFixed(1)}% (Err ${m.circleFitErrorPct !== null ? m.circleFitErrorPct.toFixed(1) : '--'}%)`
+        ? `${m.circleFitQualityPct.toFixed(1)}% (误差 ${m.circleFitErrorPct !== null ? m.circleFitErrorPct.toFixed(1) : '--'}%)`
         : m.trajectoryShapeHint === 'open_arc'
         ? '开弧 (未闭合)'
         : '--';
     const notes = [m.invalidReason, m.circleFitNote, m.phaseNote].filter((v): v is string => Boolean(v));
     xyReadout.innerHTML = `
-      <div class="flex justify-between"><span>Status / Cov:</span><span class="${m.valid ? 'text-emerald-300' : 'text-amber-300'}">${escapeHtml(m.valid ? `OK (${m.coveragePct.toFixed(0)}%)` : m.status)}</span></div>
-      <div class="flex justify-between"><span>X Span:</span><span>${escapeHtml(m.valid ? formatEng(m.xMax - m.xMin, xCh.unit, 2) : '--')}</span></div>
-      <div class="flex justify-between"><span>Y Span:</span><span>${escapeHtml(m.valid ? formatEng(m.yMax - m.yMin, yCh.unit, 2) : '--')}</span></div>
-      <div class="flex justify-between"><span>Circle Fit Qual:</span><span class="text-cyan-300">${escapeHtml(fitQualTxt)}</span></div>
-      <div class="flex justify-between"><span>Lissajous ΔΦ:</span><span class="text-amber-300">${escapeHtml(phaseTxt)}</span></div>
-      ${notes.length > 0 ? `<div class="text-[10px] text-amber-300 leading-snug pt-0.5">${notes.map((n) => escapeHtml(n)).join('<br/>')}</div>` : ''}
+      <div class="flex justify-between"><span>状态 / 覆盖率:</span><span class="${m.valid ? 'wvp-text-ok' : 'wvp-text-warn'}">${escapeHtml(m.valid ? `正常 (${m.coveragePct.toFixed(0)}%)` : m.status)}</span></div>
+      <div class="flex justify-between"><span>X 轴跨度:</span><span>${escapeHtml(m.valid ? formatEng(m.xMax - m.xMin, xCh.unit, 2) : '--')}</span></div>
+      <div class="flex justify-between"><span>Y 轴跨度:</span><span>${escapeHtml(m.valid ? formatEng(m.yMax - m.yMin, yCh.unit, 2) : '--')}</span></div>
+      <div class="flex justify-between"><span>圆度拟合:</span><span class="text-accent">${escapeHtml(fitQualTxt)}</span></div>
+      <div class="flex justify-between"><span>李萨如相角 ΔΦ:</span><span class="wvp-text-warn">${escapeHtml(phaseTxt)}</span></div>
+      ${notes.length > 0 ? `<div class="text-[10px] wvp-text-warn leading-snug pt-0.5">${notes.map((n) => escapeHtml(n)).join('<br/>')}</div>` : ''}
     `;
   }
 
@@ -6528,7 +6784,10 @@ export class OscilloscopeApp {
       this.syncVerticalPanelOnly(activeCh);
     }
 
-    // 2. Cursors Panel
+    // 2. Permanent Active-Channel Quick Measurements
+    this.renderQuickMeasurementsOnly(tab);
+
+    // 3. Cursors Panel
     const curChSel = document.getElementById('cursorChannelSelect') as HTMLSelectElement;
     if (curChSel) {
       const targetCurId = tab.cursors.trackingChannel || tab.activeChannelId || tab.drawOrder[0];
@@ -6545,47 +6804,47 @@ export class OscilloscopeApp {
     }
     this.renderCursorReadoutOnly(tab);
 
-    // 4. File / Sampling Quality Summary
+    // 4. File / Sampling Quality Summary (Localized Chinese labels)
     const fileSummaryEl = document.getElementById('fileSummaryPanel');
     if (fileSummaryEl) {
       const primaryCh = tab.channels[tab.drawOrder[0]];
       const meta = primaryCh?.metadata;
-      const sampleRateStr = primaryCh?.fs ? formatEng(primaryCh.fs, 'S/s', 3) : 'Non-uniform';
+      const sampleRateStr = primaryCh?.fs ? formatEng(primaryCh.fs, 'Sa/s', 3) : '非均匀';
       const durationStr = primaryCh ? formatEng(primaryCh.t[primaryCh.t.length - 1] - primaryCh.t[0], 's', 3) : '0 s';
       const qualityBadge = meta
         ? meta.qualityStatus === 'uniform'
-          ? '<span class="text-emerald-400 font-semibold">Uniform</span>'
+          ? '<span class="wvp-text-ok font-semibold">均匀采样</span>'
           : meta.qualityStatus === 'non-uniform'
-          ? '<span class="text-amber-300 font-semibold">Non-uniform</span>'
-          : '<span class="text-red-400 font-semibold">Severe Jitter</span>'
-        : 'N/A';
+          ? '<span class="wvp-text-warn font-semibold">非均匀采样</span>'
+          : '<span class="wvp-text-danger font-semibold">严重抖动</span>'
+        : '--';
       const provenanceLabels: Record<string, string> = {
-        measured: 'Measured input',
-        derived_estimate: 'Model-derived estimate',
-        synthetic_steady_state: 'Synthetic steady-state',
-        simulated_switching: 'Simulated switching',
+        measured: '实测输入',
+        derived_estimate: '模型推导估算',
+        synthetic_steady_state: '合成稳态波形',
+        simulated_switching: '开关仿真波形',
       };
       const provenanceLabel = meta?.dataProvenance
-        ? provenanceLabels[meta.dataProvenance] || 'Unverified source'
-        : 'Unverified / unspecified';
+        ? provenanceLabels[meta.dataProvenance] || '未验证来源'
+        : '未指定来源';
       const provenanceClass = meta?.dataProvenance === 'measured'
-        ? 'text-emerald-300'
+        ? 'wvp-text-ok'
         : meta?.dataProvenance === 'derived_estimate' || meta?.dataProvenance === 'synthetic_steady_state'
-        ? 'text-amber-300'
-        : 'text-slate-400';
+        ? 'wvp-text-warn'
+        : 'text-fg-muted';
 
       fileSummaryEl.innerHTML = `
-        <div class="flex justify-between py-0.5"><span class="text-slate-400">File</span><span class="font-mono text-slate-200 truncate max-w-[175px]" title="${escapeHtml(tab.fileName)}">${escapeHtml(tab.fileName)}</span></div>
-        <div class="flex justify-between py-0.5"><span class="text-slate-400">Samples</span><span class="font-mono text-slate-200">${primaryCh?.v.length.toLocaleString() || 0}</span></div>
-        <div class="flex justify-between py-0.5"><span class="text-slate-400">Rate</span><span class="font-mono text-slate-200">${escapeHtml(sampleRateStr)}${meta?.syntheticClockUsed ? ' (10k默认)' : ''}</span></div>
-        <div class="flex justify-between py-0.5"><span class="text-slate-400">Duration</span><span class="font-mono text-slate-200">${escapeHtml(durationStr)}</span></div>
-        <div class="flex justify-between py-0.5"><span class="text-slate-400">Timing</span><span>${qualityBadge}${meta?.resampledFromNonUniform ? ' <span class="text-cyan-300 text-[10px]">(Resampled)</span>' : ''}</span></div>
-        <div class="flex justify-between py-0.5 gap-2"><span class="text-slate-400">Primary source</span><span class="font-semibold text-right ${provenanceClass}">${escapeHtml(provenanceLabel)}</span></div>
-        ${meta?.sourceModel ? `<div class="flex justify-between py-0.5 gap-2"><span class="text-slate-400">Model</span><span class="font-mono text-slate-300 text-right truncate max-w-[175px]" title="${escapeHtml(meta.sourceModel)}">${escapeHtml(meta.sourceModel)}</span></div>` : ''}
-        ${meta && typeof meta.jitterRms === 'number' && Number.isFinite(meta.jitterRms) ? `<div class="flex justify-between py-0.5"><span class="text-slate-400">Jitter RMS</span><span class="font-mono text-slate-200">${meta.jitterRms.toFixed(2)}%</span></div>` : ''}
-        ${meta && ((meta.rawGapCount ?? meta.gapCount) > 0 || meta.gapCount > 0) ? `<div class="flex justify-between py-0.5 text-amber-300"><span>Gaps${meta.resampledFromNonUniform ? ' (raw)' : ''}</span><span class="font-mono font-semibold">${meta.rawGapCount ?? meta.gapCount}</span></div>` : ''}
-        ${meta && (meta.signalNanCount || 0) > 0 ? `<div class="flex justify-between py-0.5 text-amber-300"><span>Missing/NaN</span><span class="font-mono font-semibold">${meta.signalNanCount}</span></div>` : ''}
-        ${meta && (meta.nonMonotonicCount || 0) > 0 ? `<div class="flex justify-between py-0.5 text-amber-300"><span>Non-Monotonic (sorted)</span><span class="font-mono font-semibold">${meta.nonMonotonicCount}</span></div>` : ''}
+        <div class="flex justify-between py-0.5"><span class="text-fg-muted">文件</span><span class="font-mono text-fg truncate max-w-[175px]" title="${escapeHtml(tab.fileName)}">${escapeHtml(tab.fileName)}</span></div>
+        <div class="flex justify-between py-0.5"><span class="text-fg-muted">采样点数</span><span class="font-mono text-fg">${primaryCh?.v.length.toLocaleString() || 0}</span></div>
+        <div class="flex justify-between py-0.5"><span class="text-fg-muted">采样率</span><span class="font-mono text-fg">${escapeHtml(sampleRateStr)}${meta?.syntheticClockUsed ? ' (10k默认)' : ''}</span></div>
+        <div class="flex justify-between py-0.5"><span class="text-fg-muted">总时长</span><span class="font-mono text-fg">${escapeHtml(durationStr)}</span></div>
+        <div class="flex justify-between py-0.5"><span class="text-fg-muted">采样时序</span><span>${qualityBadge}${meta?.resampledFromNonUniform ? ' <span class="text-accent text-[10px]">(已重采样)</span>' : ''}</span></div>
+        <div class="flex justify-between py-0.5 gap-2"><span class="text-fg-muted">数据来源</span><span class="font-semibold text-right ${provenanceClass}">${escapeHtml(provenanceLabel)}</span></div>
+        ${meta?.sourceModel ? `<div class="flex justify-between py-0.5 gap-2"><span class="text-fg-muted">模型</span><span class="font-mono text-fg-secondary text-right truncate max-w-[175px]" title="${escapeHtml(meta.sourceModel)}">${escapeHtml(meta.sourceModel)}</span></div>` : ''}
+        ${meta && typeof meta.jitterRms === 'number' && Number.isFinite(meta.jitterRms) ? `<div class="flex justify-between py-0.5"><span class="text-fg-muted">时基抖动 RMS</span><span class="font-mono text-fg">${meta.jitterRms.toFixed(2)}%</span></div>` : ''}
+        ${meta && ((meta.rawGapCount ?? meta.gapCount) > 0 || meta.gapCount > 0) ? `<div class="flex justify-between py-0.5 wvp-text-warn"><span>采样缺口${meta.resampledFromNonUniform ? ' (原始)' : ''}</span><span class="font-mono font-semibold">${meta.rawGapCount ?? meta.gapCount}</span></div>` : ''}
+        ${meta && (meta.signalNanCount || 0) > 0 ? `<div class="flex justify-between py-0.5 wvp-text-warn"><span>缺失/NaN 点</span><span class="font-mono font-semibold">${meta.signalNanCount}</span></div>` : ''}
+        ${meta && (meta.nonMonotonicCount || 0) > 0 ? `<div class="flex justify-between py-0.5 wvp-text-warn"><span>乱序时间点 (已排序)</span><span class="font-mono font-semibold">${meta.nonMonotonicCount}</span></div>` : ''}
       `;
     }
 
@@ -7083,6 +7342,7 @@ export class OscilloscopeApp {
   }
 
   private updateStatusBar(): void {
+    if ((document.body.dataset.workspace || 'scope') !== 'scope') return;
     const tab = this.getActiveTab();
     const statusEl = document.getElementById('statusBarContent');
     if (!statusEl) return;
@@ -7092,12 +7352,15 @@ export class OscilloscopeApp {
       return;
     }
 
+    const layoutMode = resolveTabLayoutMode(tab);
     const mode =
       tab.plotMode === 'frequency'
         ? 'FFT 频谱'
         : tab.plotMode === 'xy'
         ? 'XY 李萨如'
-        : tab.separateView
+        : layoutMode === 'unit-group'
+        ? '按单位分栏'
+        : layoutMode === 'separate'
         ? '分栏视图'
         : '叠加视图';
     const toolMap: Record<string, string> = {

@@ -17,7 +17,7 @@ const TOOL_TAB_LABELS: Record<string, string> = {
   bldcModal: 'BLDC 诊断',
   phaseModal: '相角差 ΔΦ',
   anomalyModal: '异常扫描',
-  waveformEditModal: '编辑与参考',
+  waveformEditModal: '波形编辑',
   cropExportModal: '切片导出',
   transformModal: '三相/功率',
   motorModal: '电机转速',

@@ -77,6 +77,8 @@ export interface SerializedSession {
     selectedMeasurements?: SelectedMeasurementItem[];
     customMeasurements?: CustomMeasurementDefinition[];
     separateView: boolean;
+    layoutMode?: 'overlap' | 'unit-group' | 'separate';
+    showCanvasLegend?: boolean;
     activeChannelId?: string;
     selectedMeasurementChannelId?: string;
     selectedFftChannelId?: string;
@@ -158,6 +160,8 @@ export function serializeSession(tabs: TabState[], activeTabIndex: number): stri
       selectedMeasurements: tab.selectedMeasurements || [],
       customMeasurements: tab.customMeasurements || [],
       separateView: tab.separateView,
+      layoutMode: tab.layoutMode,
+      showCanvasLegend: tab.showCanvasLegend,
       activeChannelId: tab.activeChannelId,
       selectedMeasurementChannelId: tab.selectedMeasurementChannelId,
       selectedFftChannelId: tab.selectedFftChannelId,
@@ -444,6 +448,8 @@ export function deserializeSession(jsonStr: string): { tabs: TabState[]; activeT
       selectedMeasurements: safeSelectedMeasurements,
       customMeasurements: safeCustomMeasurements,
       separateView: !!tab.separateView,
+      layoutMode: tab.layoutMode === 'overlap' || tab.layoutMode === 'unit-group' || tab.layoutMode === 'separate' ? tab.layoutMode : undefined,
+      showCanvasLegend: typeof tab.showCanvasLegend === 'boolean' ? tab.showCanvasLegend : false,
       activeChannelId: pickValidCh(tab.activeChannelId),
       selectedMeasurementChannelId: pickValidCh(tab.selectedMeasurementChannelId),
       selectedFftChannelId: pickValidCh(tab.selectedFftChannelId),

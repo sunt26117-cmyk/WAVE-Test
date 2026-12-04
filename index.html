@@ -170,27 +170,30 @@
                 </button>
               </div>
 
-              <!-- Overlap / Separate Secondary Layout Toggle -->
-              <div class="flex wvp-seg-track p-0.5 rounded-sm">
+              <!-- Overlap / Unit-Group / Separate Layout Toggle -->
+              <div class="flex wvp-seg-track p-0.5 rounded">
                 <button id="overlapViewBtn" aria-pressed="true" class="wvp-seg-btn wvp-seg-secondary px-2 py-0.5 rounded-xs cursor-pointer whitespace-nowrap" data-tooltip="全部通道叠加在同一坐标系" data-shortcut="O">
                   叠加
+                </button>
+                <button id="unitGroupViewBtn" aria-pressed="false" class="wvp-seg-btn wvp-seg-secondary px-2 py-0.5 rounded-xs cursor-pointer whitespace-nowrap" data-tooltip="按物理单位自动分栏（同单位叠在一栏，不同单位各自独立）" data-shortcut="G">
+                  按单位
                 </button>
                 <button id="separateViewBtn" aria-pressed="false" class="wvp-seg-btn wvp-seg-secondary px-2 py-0.5 rounded-xs cursor-pointer whitespace-nowrap" data-tooltip="每个通道独立分子图显示" data-shortcut="S">
                   分栏
                 </button>
               </div>
 
-              <!-- Unified Display Popover (Render Mode 4-way + Decimation 2-way) -->
+              <!-- Unified Display Popover (Render Mode 4-way + Decimation 2-way + Axis + Legend) -->
               <div class="relative wvp-dropdown">
-                <button type="button" class="wvp-dropdown-trigger wvp-btn px-2 py-0.5 rounded-sm flex items-center gap-1 cursor-pointer whitespace-nowrap text-[11px]" title="波形绘制、抽稀与时域坐标设置">
+                <button type="button" class="wvp-dropdown-trigger wvp-btn px-2.5 py-1 rounded flex items-center gap-1 cursor-pointer whitespace-nowrap text-xs" title="波形绘制、抽稀、时域坐标与图例设置">
                   <span>显示:</span>
                   <span id="displayMenuSummary" class="font-mono text-fg font-medium">连线 · 峰谷</span>
                   <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
                 </button>
-                <div class="wvp-dropdown-menu wvp-dropdown-keep-open absolute right-0 top-full mt-1 hidden flex-col z-50 min-w-[236px] rounded-sm p-2.5 gap-2.5">
+                <div class="wvp-dropdown-menu wvp-dropdown-keep-open absolute right-0 top-full mt-1 hidden flex-col z-50 min-w-[244px] rounded p-2.5 gap-2.5">
                   <div>
-                    <div class="text-[10px] font-semibold text-fg-muted mb-1">曲线绘制模式</div>
-                    <div class="grid grid-cols-4 wvp-seg-track p-0.5 rounded-sm text-[11px]">
+                    <div class="text-[11px] font-semibold text-fg-muted mb-1">曲线绘制模式</div>
+                    <div class="grid grid-cols-4 wvp-seg-track p-0.5 rounded text-[11px]">
                       <button id="renderModeVectorBtn" aria-pressed="true" class="wvp-seg-btn wvp-seg-secondary px-1.5 py-1 rounded-xs cursor-pointer whitespace-nowrap text-center" title="直线矢量连接">连线</button>
                       <button id="renderModeSincBtn" aria-pressed="false" class="wvp-seg-btn wvp-seg-secondary px-1.5 py-1 rounded-xs cursor-pointer whitespace-nowrap text-center" title="Sin(x)/x 平滑插值">插值</button>
                       <button id="renderModeDotsBtn" aria-pressed="false" class="wvp-seg-btn wvp-seg-secondary px-1.5 py-1 rounded-xs cursor-pointer whitespace-nowrap text-center" title="仅显示采样点">散点</button>
@@ -198,96 +201,133 @@
                     </div>
                   </div>
                   <div class="border-t border-line pt-2">
-                    <div class="text-[10px] font-semibold text-fg-muted mb-1">大样本量 (&gt;10k 点) 抽稀算法</div>
-                    <div class="grid grid-cols-2 wvp-seg-track p-0.5 rounded-sm text-[11px]">
+                    <div class="text-[11px] font-semibold text-fg-muted mb-1">大样本量 (&gt;10k 点) 抽稀算法</div>
+                    <div class="grid grid-cols-2 wvp-seg-track p-0.5 rounded text-[11px]">
                       <button id="decimMinMaxBtn" aria-pressed="true" class="wvp-seg-btn wvp-seg-secondary px-2 py-1 rounded-xs cursor-pointer whitespace-nowrap text-center" title="峰谷保持（不遗漏窄尖峰毛刺）">峰谷保持</button>
                       <button id="decimLttbBtn" aria-pressed="false" class="wvp-seg-btn wvp-seg-secondary px-2 py-1 rounded-xs cursor-pointer whitespace-nowrap text-center" title="LTTB 视觉保形抽稀">LTTB 保形</button>
                     </div>
                   </div>
                   <div class="border-t border-line pt-2">
-                    <div id="scopeAxisModeLabel" class="text-[10px] font-semibold text-fg-muted mb-1">时域坐标</div>
-                    <div role="group" aria-labelledby="scopeAxisModeLabel" class="grid grid-cols-3 wvp-seg-track p-0.5 rounded-sm text-[11px]">
-                      <button id="scopeAxisMode_auto" type="button" aria-pressed="true" class="wvp-seg-btn wvp-seg-secondary px-1.5 py-1 rounded-xs cursor-pointer disabled:opacity-50" title="根据缩放自动显示基准值">Auto</button>
-                      <button id="scopeAxisMode_absolute" type="button" aria-pressed="false" class="wvp-seg-btn wvp-seg-secondary px-1.5 py-1 rounded-xs cursor-pointer disabled:opacity-50" title="显示完整的绝对坐标">Absolute</button>
-                      <button id="scopeAxisMode_relative" type="button" aria-pressed="false" class="wvp-seg-btn wvp-seg-secondary px-1.5 py-1 rounded-xs cursor-pointer disabled:opacity-50" title="显示基准值和相对刻度">Relative</button>
+                    <div id="scopeAxisModeLabel" class="text-[11px] font-semibold text-fg-muted mb-1">时域坐标</div>
+                    <div role="group" aria-labelledby="scopeAxisModeLabel" class="grid grid-cols-3 wvp-seg-track p-0.5 rounded text-[11px]">
+                      <button id="scopeAxisMode_auto" type="button" aria-pressed="true" class="wvp-seg-btn wvp-seg-secondary px-1.5 py-1 rounded-xs cursor-pointer disabled:opacity-50" title="根据缩放自动显示基准值">自动</button>
+                      <button id="scopeAxisMode_absolute" type="button" aria-pressed="false" class="wvp-seg-btn wvp-seg-secondary px-1.5 py-1 rounded-xs cursor-pointer disabled:opacity-50" title="显示完整的绝对坐标">绝对</button>
+                      <button id="scopeAxisMode_relative" type="button" aria-pressed="false" class="wvp-seg-btn wvp-seg-secondary px-1.5 py-1 rounded-xs cursor-pointer disabled:opacity-50" title="显示基准值和相对刻度">相对</button>
                     </div>
+                  </div>
+                  <div class="border-t border-line pt-2">
+                    <label class="flex items-center justify-between gap-2 text-[11px] text-fg-secondary cursor-pointer select-none" title="默认隐藏画布左上角图例，避免与底部通道卡重复或遮挡波形">
+                      <span>画布左上角图例</span>
+                      <input id="toggleCanvasLegendChk" type="checkbox" class="accent-accent cursor-pointer" />
+                    </label>
                   </div>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Row 2: Clean Neutral Icon-First Scope Actions + Unified Analyze Menu -->
+          <!-- Row 2: Task-Grouped Scope Toolbar (测量分析 | 电机工具 | 视图 | 标注) with Responsive Labels -->
           <div class="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-line">
             <div class="flex flex-wrap items-center gap-1.5">
-              <button id="openMeasureModalBtn" class="wvp-btn flex items-center gap-1.5 px-2 py-0.5 font-medium rounded-sm cursor-pointer whitespace-nowrap" aria-label="自动测量设置" data-tooltip="自动测量设置" data-shortcut="M">
-                <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"></path><path d="m14.5 12.5 2-2"></path><path d="m11.5 9.5 2-2"></path><path d="m8.5 6.5 2-2"></path><path d="m17.5 15.5 2-2"></path></svg>
-                <span id="measureCountLabel" class="px-1 bg-well border border-line font-mono text-[10px] text-accent tabular-nums">0</span>
-              </button>
-              <button id="addMathBtn" class="wvp-btn px-2 py-0.5 font-mono font-semibold text-xs rounded-sm cursor-pointer whitespace-nowrap inline-flex items-center justify-center min-w-[28px]" aria-label="数学公式通道" data-tooltip="新建数学公式通道（加减乘除、微积分、滑动 RMS 等）">
-                <span class="italic tracking-tight leading-none">ƒx</span>
-              </button>
-              <button id="openCompareModalBtn" class="wvp-btn px-1.5 py-0.5 rounded-sm cursor-pointer inline-flex items-center justify-center" aria-label="多波对比" data-tooltip="多波对比（跨文件、跨标签或跨通道时间对齐与叠加）">
-                <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12c2-4 4-4 6 0s4 4 6 0 4-4 8 0"></path><path d="M2 17c2-3 4-3 6 0s4 3 6 0 4-3 8 0" opacity="0.65"></path><line x1="2" y1="6" x2="22" y2="6" stroke-dasharray="2 2"></line></svg>
-              </button>
-              <button id="openFilterModalBtn" class="wvp-btn px-1.5 py-0.5 rounded-sm cursor-pointer inline-flex items-center justify-center" aria-label="滤波" data-tooltip="滤波（RC / Butterworth / Bessel / 陷波 / FIR 等）">
-                <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>
-              </button>
-              <button id="openThermalModalBtn" class="wvp-btn-accent-soft px-1.5 py-0.5 rounded-sm cursor-pointer inline-flex items-center justify-center" aria-label="MOS 热仿真" data-tooltip="MOS 热仿真（电热反演 / Cauer / 损耗与结温 / SOA / 6-MOS FOC / DPT）">
-                <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"></path><circle cx="11.5" cy="17.5" r="1.5" fill="currentColor"></circle></svg>
-              </button>
-
-              <!-- Unified Analyze Dropdown -->
-              <div class="relative wvp-dropdown">
-                <button type="button" class="wvp-dropdown-trigger wvp-btn px-1.5 py-0.5 rounded-sm flex items-center justify-center gap-0.5 cursor-pointer" aria-label="分析工具" data-tooltip="分析工具（BLDC 诊断、相角差、异常扫描、波形编辑、三相变换）">
-                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
-                  <svg class="w-2.5 h-2.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+              <!-- Group 1: 测量分析 -->
+              <div class="flex items-center gap-1" role="group" aria-label="测量分析">
+                <button id="openMeasureModalBtn" class="wvp-btn wvp-tb-btn flex items-center gap-1.5 px-2 py-1 font-medium rounded cursor-pointer whitespace-nowrap" aria-label="自动测量设置" data-tooltip="自动测量设置" data-shortcut="M">
+                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"></path><path d="m14.5 12.5 2-2"></path><path d="m11.5 9.5 2-2"></path><path d="m8.5 6.5 2-2"></path><path d="m17.5 15.5 2-2"></path></svg>
+                  <span class="wvp-tb-label">测量</span>
+                  <span id="measureCountLabel" class="px-1 bg-well border border-line font-mono text-[10px] text-accent tabular-nums rounded-xs">0</span>
                 </button>
-                <div class="wvp-dropdown-menu absolute left-0 top-full mt-1 hidden flex-col z-50 min-w-[188px] rounded-sm py-1">
-                  <button id="openBldcModalBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">BLDC 电机与逆变诊断...</button>
-                  <button id="openPhaseModalBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">双通道相角差 ΔΦ...</button>
-                  <button id="openAnomalyModalBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">异常越限扫描...</button>
-                  <button id="openEditModalBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">波形编辑与参考包络...</button>
-                  <div class="my-1 border-t border-line"></div>
-                  <button id="transformBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">三相变换 / 瞬时功率...</button>
-                  <button id="motorBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">谐波标尺 / 转速估算...</button>
+                <button id="addMathBtn" class="wvp-btn wvp-tb-btn px-2 py-1 font-mono font-semibold text-xs rounded cursor-pointer whitespace-nowrap inline-flex items-center justify-center min-w-[30px]" aria-label="数学公式通道" data-tooltip="新建数学公式通道（加减乘除、微积分、滑动 RMS 等）">
+                  <span class="italic tracking-tight leading-none">ƒx</span>
+                </button>
+                <button id="openCompareModalBtn" class="wvp-btn wvp-tb-btn px-2 py-1 rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap" aria-label="多波对比" data-tooltip="多波对比（跨文件、跨标签或跨通道时间对齐与叠加）">
+                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12c2-4 4-4 6 0s4 4 6 0 4-4 8 0"></path><path d="M2 17c2-3 4-3 6 0s4 3 6 0 4-3 8 0" opacity="0.65"></path><line x1="2" y1="6" x2="22" y2="6" stroke-dasharray="2 2"></line></svg>
+                  <span class="wvp-tb-label">对比</span>
+                </button>
+                <button id="openFilterModalBtn" class="wvp-btn wvp-tb-btn px-2 py-1 rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap" aria-label="滤波" data-tooltip="滤波（RC / Butterworth / Bessel / 陷波 / FIR 等）">
+                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"></polygon></svg>
+                  <span class="wvp-tb-label">滤波</span>
+                </button>
+
+                <!-- Analysis Tools Dropdown (Phase, Anomaly, Edit, Harmonics) -->
+                <div class="relative wvp-dropdown">
+                  <button type="button" class="wvp-dropdown-trigger wvp-btn wvp-tb-btn px-2 py-1 rounded flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap" aria-label="分析工具" data-tooltip="测量分析工具（双通道相角差、异常扫描、波形编辑、谐波标尺）">
+                    <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline></svg>
+                    <span class="wvp-tb-label">分析</span>
+                    <svg class="w-2.5 h-2.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div class="wvp-dropdown-menu absolute left-0 top-full mt-1 hidden flex-col z-50 min-w-[196px] rounded py-1">
+                    <button id="openPhaseModalBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">双通道相角差 ΔΦ...</button>
+                    <button id="openAnomalyModalBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">异常越限扫描...</button>
+                    <button id="openEditModalBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">波形编辑与时间对齐...</button>
+                    <button id="motorBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">谐波标尺 / 转速估算...</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="h-4 w-px bg-line shrink-0"></div>
+
+              <!-- Group 2: 电机工具 (Thermal, BLDC, Clarke/Park) -->
+              <div class="flex items-center gap-1" role="group" aria-label="电机工具">
+                <button id="openThermalModalBtn" class="wvp-btn-accent-soft wvp-tb-btn px-2 py-1 rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap" aria-label="MOS 热仿真" data-tooltip="MOS 热仿真（电热反演 / Cauer / 损耗与结温 / SOA / 6-MOS FOC / DPT）">
+                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"></path><circle cx="11.5" cy="17.5" r="1.5" fill="currentColor"></circle></svg>
+                  <span class="wvp-tb-label">热仿真</span>
+                </button>
+                <div class="relative wvp-dropdown">
+                  <button type="button" class="wvp-dropdown-trigger wvp-btn wvp-tb-btn px-2 py-1 rounded flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap" aria-label="电机工具" data-tooltip="电机工具（BLDC 逆变诊断、Clarke / Park 三相变换与瞬时功率）">
+                    <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg>
+                    <span class="wvp-tb-label">电机工具</span>
+                    <svg class="w-2.5 h-2.5 shrink-0 opacity-75" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                  </button>
+                  <div class="wvp-dropdown-menu absolute left-0 top-full mt-1 hidden flex-col z-50 min-w-[210px] rounded py-1">
+                    <button id="openBldcModalBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">BLDC 电机与逆变诊断...</button>
+                    <button id="transformBtn" class="text-left px-3 py-1.5 hover:bg-hover text-xs text-fg-secondary hover:text-fg cursor-pointer">Clarke / Park 三相变换与功率...</button>
+                  </div>
                 </div>
               </div>
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5">
-              <button id="syncUnitScaleBtn" class="wvp-btn px-1.5 py-0.5 rounded-sm cursor-pointer inline-flex items-center justify-center" aria-label="同量纲对齐" data-tooltip="同量纲对齐（统一所有同单位通道 V/div 刻度与零点偏移）" data-shortcut="U">
-                <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"></line><line x1="4" y1="18" x2="20" y2="18"></line><polyline points="9 10 12 7 15 10"></polyline><polyline points="9 14 12 17 15 14"></polyline></svg>
-              </button>
-              <button id="autoSetBtn" class="wvp-btn px-1.5 py-0.5 rounded-sm cursor-pointer inline-flex items-center justify-center" aria-label="自动设置" data-tooltip="自动设置（自动匹配全部通道 1-2-5 刻度与触发）" data-shortcut="A">
-                <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"></path></svg>
-              </button>
-              <button id="fitViewBtn" class="wvp-btn px-1.5 py-0.5 rounded-sm cursor-pointer inline-flex items-center justify-center" aria-label="全局适配视图" data-tooltip="全局适配全部信号的时间与幅度范围（双击画布）" data-shortcut="F">
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
-              </button>
-              <button id="toolZoomBtn" aria-pressed="false" aria-label="框选缩放" class="wvp-btn wvp-tool-btn px-1.5 py-0.5 rounded-sm cursor-pointer inline-flex items-center justify-center" data-tooltip="鼠标框选局部放大（或右键拖动）" data-shortcut="Z">
-                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="13" height="13" rx="1" stroke-dasharray="3 2"></rect><circle cx="15.5" cy="15.5" r="3.5"></circle><line x1="18.2" y1="18.2" x2="21" y2="21"></line></svg>
-              </button>
+              <!-- Group 3: 视图 -->
+              <div class="flex items-center gap-1" role="group" aria-label="视图控制">
+                <button id="syncUnitScaleBtn" class="wvp-btn wvp-tb-btn px-2 py-1 rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap" aria-label="同量纲对齐" data-tooltip="同量纲对齐（统一所有同单位通道 V/div 刻度与零点偏移）" data-shortcut="U">
+                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="6" x2="20" y2="6"></line><line x1="4" y1="18" x2="20" y2="18"></line><polyline points="9 10 12 7 15 10"></polyline><polyline points="9 14 12 17 15 14"></polyline></svg>
+                  <span class="wvp-tb-label">对齐</span>
+                </button>
+                <button id="autoSetBtn" class="wvp-btn wvp-tb-btn px-2 py-1 rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap" aria-label="自动设置" data-tooltip="自动设置（自动匹配全部通道 1-2-5 刻度与触发）" data-shortcut="A">
+                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"></path></svg>
+                  <span class="wvp-tb-label">自动</span>
+                </button>
+                <button id="fitViewBtn" class="wvp-btn wvp-tb-btn px-2 py-1 rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap" aria-label="全局适配视图" data-tooltip="全局适配全部信号的时间与幅度范围（双击画布）" data-shortcut="F">
+                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
+                  <span class="wvp-tb-label">适配</span>
+                </button>
+                <button id="toolZoomBtn" aria-pressed="false" aria-label="框选缩放" class="wvp-btn wvp-tb-btn wvp-tool-btn px-2 py-1 rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap" data-tooltip="鼠标框选局部放大（或右键拖动）" data-shortcut="Z">
+                  <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="13" height="13" rx="1" stroke-dasharray="3 2"></rect><circle cx="15.5" cy="15.5" r="3.5"></circle><line x1="18.2" y1="18.2" x2="21" y2="21"></line></svg>
+                  <span class="wvp-tb-label">框选</span>
+                </button>
 
-              <div class="flex items-center wvp-seg-track rounded-sm overflow-hidden">
-                <button id="undoBtn" class="px-1.5 py-0.5 hover:bg-hover text-fg-secondary hover:text-fg cursor-pointer disabled:opacity-40 inline-flex items-center justify-center" aria-label="撤销" data-tooltip="撤销" data-shortcut="Ctrl+Z">
-                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
-                </button>
-                <button id="redoBtn" class="px-1.5 py-0.5 hover:bg-hover text-fg-secondary hover:text-fg border-l border-line cursor-pointer disabled:opacity-40 inline-flex items-center justify-center" aria-label="重做" data-tooltip="重做" data-shortcut="Ctrl+Y">
-                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 14 20 9 15 4"></polyline><path d="M4 20v-7a4 4 0 0 1 4-4h12"></path></svg>
-                </button>
+                <div class="flex items-center wvp-seg-track rounded overflow-hidden">
+                  <button id="undoBtn" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg cursor-pointer disabled:opacity-40 inline-flex items-center justify-center" aria-label="撤销" data-tooltip="撤销" data-shortcut="Ctrl+Z">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"></polyline><path d="M20 20v-7a4 4 0 0 0-4-4H4"></path></svg>
+                  </button>
+                  <button id="redoBtn" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg border-l border-line cursor-pointer disabled:opacity-40 inline-flex items-center justify-center" aria-label="重做" data-tooltip="重做" data-shortcut="Ctrl+Y">
+                    <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 14 20 9 15 4"></polyline><path d="M4 20v-7a4 4 0 0 1 4-4h12"></path></svg>
+                  </button>
+                </div>
               </div>
 
-              <!-- Annotation Tools -->
-              <div class="flex items-center wvp-seg-track rounded-sm overflow-hidden">
-                <button id="toolPointBtn" aria-pressed="false" aria-label="单点数值标注" class="wvp-tool-btn px-1.5 py-0.5 hover:bg-hover text-fg-secondary hover:text-fg cursor-pointer inline-flex items-center justify-center" data-tooltip="单点数值标注">
+              <div class="h-4 w-px bg-line shrink-0"></div>
+
+              <!-- Group 4: 标注 -->
+              <div class="flex items-center wvp-seg-track rounded overflow-hidden" role="group" aria-label="波形标注">
+                <button id="toolPointBtn" aria-pressed="false" aria-label="单点数值标注" class="wvp-tool-btn px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg cursor-pointer inline-flex items-center justify-center" data-tooltip="单点数值标注">
                   <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3" fill="currentColor"></circle><line x1="12" y1="3" x2="12" y2="7"></line><line x1="12" y1="17" x2="12" y2="21"></line><line x1="3" y1="12" x2="7" y2="12"></line><line x1="17" y1="12" x2="21" y2="12"></line></svg>
                 </button>
-                <button id="toolTextBtn" aria-pressed="false" aria-label="文字批注" class="wvp-tool-btn px-1.5 py-0.5 hover:bg-hover text-fg-secondary hover:text-fg font-serif font-bold text-xs leading-none border-l border-line cursor-pointer inline-flex items-center justify-center min-w-[24px]" data-tooltip="文字批注">T</button>
-                <button id="toolAreaBtn" aria-pressed="false" aria-label="区域 ΔT / ΔV 框测标注" class="wvp-tool-btn px-1.5 py-0.5 hover:bg-hover text-fg-secondary hover:text-fg border-l border-line cursor-pointer inline-flex items-center justify-center" data-tooltip="区域 ΔT / ΔV 框测标注">
+                <button id="toolTextBtn" aria-pressed="false" aria-label="文字批注" class="wvp-tool-btn px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-serif font-bold text-xs leading-none border-l border-line cursor-pointer inline-flex items-center justify-center min-w-[26px]" data-tooltip="文字批注">T</button>
+                <button id="toolAreaBtn" aria-pressed="false" aria-label="区域 ΔT / ΔV 框测标注" class="wvp-tool-btn px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg border-l border-line cursor-pointer inline-flex items-center justify-center" data-tooltip="区域 ΔT / ΔV 框测标注">
                   <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="5" width="16" height="14" rx="1" stroke-dasharray="3 2"></rect><line x1="8" y1="12" x2="16" y2="12"></line><polyline points="10 10 8 12 10 14"></polyline><polyline points="14 10 16 12 14 14"></polyline></svg>
                 </button>
-                <button id="clearAnnBtn" aria-label="清空全部波形标注" class="wvp-btn-danger-ghost px-1.5 py-0.5 border-l border-line cursor-pointer inline-flex items-center justify-center" data-tooltip="清空全部波形标注">
+                <button id="clearAnnBtn" aria-label="清空全部波形标注" class="wvp-btn-danger-ghost px-2 py-1 border-l border-line cursor-pointer inline-flex items-center justify-center" data-tooltip="清空全部波形标注">
                   <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"></polyline><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path><path d="M10 11v6"></path><path d="M14 11v6"></path><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path></svg>
                 </button>
               </div>
@@ -398,30 +438,30 @@
         <div id="toolDrawerInactiveStage" class="hidden" aria-hidden="true"></div>
       </aside>
 
-      <!-- Right Oscilloscope Front-Panel Control Console (Slimmed to 312px) -->
-      <aside id="rightControlPanel" class="w-[312px] bg-panel border-l border-line flex flex-col shrink-0 overflow-y-auto h-full text-xs">
+      <!-- Right Oscilloscope Front-Panel Control Console (Separated Card Layout) -->
+      <aside id="rightControlPanel" class="w-[316px] bg-chassis border-l border-line flex flex-col gap-2 p-2 shrink-0 overflow-y-auto h-full text-xs">
         <!-- 1. Vertical Channel Control (Always preserved in compact mode or relocated <1366px) -->
-        <section id="channelInspectorSection" data-panel-section="channel" class="p-3 border-b border-line shrink-0">
+        <section id="channelInspectorSection" data-panel-section="channel" class="wvp-sidebar-card p-3 shrink-0">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-[11px] font-semibold tracking-wide text-fg-muted">垂直控制</span>
+            <span class="text-xs font-semibold tracking-wide text-fg-secondary">垂直控制</span>
             <div class="flex items-center gap-1.5">
               <input type="color" id="activeChannelColor" class="w-4 h-4 bg-transparent border border-line-strong rounded-sm cursor-pointer" value="#0284c7" title="修改通道曲线颜色" />
-              <select id="activeChannelSelect" class="bg-well border border-line rounded-sm px-2 py-0.5 text-fg font-mono text-[11px] max-w-[162px] truncate"></select>
+              <select id="activeChannelSelect" class="bg-well border border-line rounded px-2 py-0.5 text-fg font-mono text-[11px] max-w-[162px] truncate"></select>
             </div>
           </div>
 
           <!-- Channel Mode Toggles -->
           <div class="grid grid-cols-4 gap-1 mb-2.5 text-[11px]">
-            <button id="activeChVisibleBtn" class="wvp-btn py-1 rounded-sm cursor-pointer">开启</button>
-            <button id="activeChCouplingBtn" class="wvp-btn py-1 rounded-sm font-mono cursor-pointer" title="切换直流 DC / 交流 AC 耦合">DC</button>
-            <button id="activeChInvertBtn" class="wvp-btn py-1 rounded-sm cursor-pointer" title="波形极性反相">反相</button>
-            <button id="activeChFitBtn" class="wvp-btn py-1 rounded-sm text-accent cursor-pointer" title="仅将当前通道自动对齐到合适 1-2-5 垂直刻度">单通道适配</button>
+            <button id="activeChVisibleBtn" class="wvp-btn py-1 rounded cursor-pointer">开启</button>
+            <button id="activeChCouplingBtn" class="wvp-btn py-1 rounded font-mono cursor-pointer" title="切换直流 DC / 交流 AC 耦合">DC</button>
+            <button id="activeChInvertBtn" class="wvp-btn py-1 rounded cursor-pointer" title="波形极性反相">反相</button>
+            <button id="activeChFitBtn" class="wvp-btn py-1 rounded text-accent cursor-pointer" title="仅将当前通道自动对齐到合适 1-2-5 垂直刻度">单通道适配</button>
           </div>
 
           <!-- Vertical Scale (V/div) 1-2-5 Stepper -->
           <div class="flex items-center justify-between gap-2 mb-2">
-            <span class="text-[11px] text-fg-muted w-10 shrink-0">刻度</span>
-            <div class="flex-1 flex items-center bg-well border border-line rounded-sm overflow-hidden">
+            <span class="text-[11px] text-fg-muted w-11 shrink-0">刻度</span>
+            <div class="flex-1 flex items-center bg-well border border-line rounded overflow-hidden">
               <button id="vDivDecBtn" class="px-2.5 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono font-bold border-r border-line cursor-pointer" title="垂直放大（更细 V/div）">−</button>
               <select id="vDivSelect" class="flex-1 bg-transparent px-2 py-1 text-center font-mono font-semibold text-[11px] focus:outline-none cursor-pointer"></select>
               <button id="vDivIncBtn" class="px-2.5 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono font-bold border-l border-line cursor-pointer" title="垂直缩小（更粗 V/div）">+</button>
@@ -430,49 +470,68 @@
 
           <!-- Vertical Position / Offset -->
           <div class="flex items-center justify-between gap-2 mb-1.5">
-            <span class="text-[11px] text-fg-muted w-10 shrink-0 whitespace-nowrap" title="平移通道在画布上的位置">位置偏移</span>
-            <div class="flex-1 flex items-center bg-well border border-line rounded-sm overflow-hidden">
+            <span class="text-[11px] text-fg-muted w-11 shrink-0 whitespace-nowrap" title="平移通道在画布上的位置">位置偏移</span>
+            <div class="flex-1 flex items-center bg-well border border-line rounded overflow-hidden">
               <button id="vOffsetDownBtn" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-r border-line cursor-pointer" title="向下平移 0.5 格 (Shift+↓)">▼</button>
               <input id="vOffsetInput" type="number" step="0.1" class="flex-1 min-w-0 bg-transparent px-2 py-1 text-center font-mono font-semibold text-[11px] focus:outline-none" value="0.00" />
               <button id="vOffsetUpBtn" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-l border-line cursor-pointer" title="向上平移 0.5 格 (Shift+↑)">▲</button>
-              <button id="vOffsetZeroBtn" class="px-2 py-1 hover:bg-hover text-accent font-mono text-[10px] border-l border-line cursor-pointer" title="归零居中 (0V)">归零</button>
+              <button id="vOffsetZeroBtn" class="px-2 py-1 hover:bg-hover text-accent font-mono text-[11px] border-l border-line cursor-pointer" title="归零居中 (0V)">归零</button>
             </div>
           </div>
 
-          <div id="vOffsetSliderWrap" class="flex items-center gap-2 pl-12">
+          <div id="vOffsetSliderWrap" class="flex items-center gap-2 pl-13">
             <input id="vOffsetSlider" type="range" min="-4" max="4" step="0.05" value="0" class="w-full accent-accent cursor-pointer h-1.5" title="拖动调整垂直偏移 (-4 ~ +4 格)" />
           </div>
 
           <!-- Horizontal Time Shift Δt -->
           <div class="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-line">
-            <span class="text-[11px] text-fg-muted w-10 shrink-0" title="当前通道横向时间偏移 Δt (秒)，也可在画布按 Alt+拖动波形">Δt (s)</span>
-            <div class="flex-1 flex items-center bg-well border border-line rounded-sm overflow-hidden">
+            <span class="text-[11px] text-fg-muted w-11 shrink-0" title="当前通道横向时间偏移 Δt (秒)，也可在画布按 Alt+拖动波形">Δt (s)</span>
+            <div class="flex-1 flex items-center bg-well border border-line rounded overflow-hidden">
               <button id="chTimeShiftDecBtn" type="button" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-r border-line cursor-pointer" title="向左平移 Δt (按住 Shift 为 10× 步长)">◀</button>
               <input id="chTimeShiftInput" type="number" step="any" class="flex-1 min-w-0 bg-transparent px-1.5 py-1 text-center font-mono font-semibold text-[11px] focus:outline-none tabular-nums" value="0" title="当前通道时间偏移 Δt (秒)，正值向右平移" />
               <button id="chTimeShiftIncBtn" type="button" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-l border-line cursor-pointer" title="向右平移 Δt (按住 Shift 为 10× 步长)">▶</button>
-              <button id="chTimeShiftSnapBtn" type="button" class="px-1.5 py-1 hover:bg-hover text-accent font-mono text-[10px] border-l border-line cursor-pointer" title="将当前通道起点对齐到主通道起点">对齐</button>
-              <button id="chTimeShiftZeroBtn" type="button" class="px-1.5 py-1 hover:bg-hover text-fg-secondary font-mono text-[10px] border-l border-line cursor-pointer" title="将当前通道 Δt 归零">归零</button>
+              <button id="chTimeShiftSnapBtn" type="button" class="px-1.5 py-1 hover:bg-hover text-accent font-mono text-[11px] border-l border-line cursor-pointer" title="将当前通道起点对齐到主通道起点">对齐</button>
+              <button id="chTimeShiftZeroBtn" type="button" class="px-1.5 py-1 hover:bg-hover text-fg-secondary font-mono text-[11px] border-l border-line cursor-pointer" title="将当前通道 Δt 归零">归零</button>
             </div>
           </div>
         </section>
 
+        <!-- 2. Permanent Active-Channel Quick Measurements (Vpp / RMS / Mean / Freq) -->
+        <section id="quickMeasurementsSection" class="wvp-sidebar-card p-3 shrink-0">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="text-xs font-semibold tracking-wide text-fg-secondary shrink-0">常用测量</span>
+              <span id="quickMeasChannelBadge" class="font-mono text-[11px] font-semibold truncate text-fg-muted">--</span>
+            </div>
+            <button id="quickMeasMoreBtn" type="button" class="text-[11px] text-accent hover:underline cursor-pointer whitespace-nowrap shrink-0" title="打开自动测量设置以勾选更多指标">
+              更多 ›
+            </button>
+          </div>
+          <div id="quickMeasGrid" class="grid grid-cols-2 gap-1.5 font-mono text-[11px] tabular-nums select-text cursor-text">
+            <div class="bg-well border border-line rounded px-2 py-1.5 flex items-center justify-between gap-1"><span class="text-fg-muted">Vpp</span><span class="font-semibold text-fg">--</span></div>
+            <div class="bg-well border border-line rounded px-2 py-1.5 flex items-center justify-between gap-1"><span class="text-fg-muted">RMS</span><span class="font-semibold text-fg">--</span></div>
+            <div class="bg-well border border-line rounded px-2 py-1.5 flex items-center justify-between gap-1"><span class="text-fg-muted">均值</span><span class="font-semibold text-fg">--</span></div>
+            <div class="bg-well border border-line rounded px-2 py-1.5 flex items-center justify-between gap-1"><span class="text-fg-muted">频率</span><span class="font-semibold text-fg">--</span></div>
+          </div>
+        </section>
+
         <!-- 3. Cursors (X, Y, X+Y, Track) -->
-        <section id="cursorInspectorSection" class="wvp-accordion-section p-3 border-b border-line shrink-0" data-accordion-key="cursors">
-          <div class="flex items-center justify-between gap-1.5 mb-2">
-            <button type="button" class="wvp-accordion-header flex-1 text-left">
-              <span class="text-[11px] font-semibold tracking-wide text-fg-muted shrink-0">游标测量</span>
+        <section id="cursorInspectorSection" class="wvp-accordion-section wvp-sidebar-card p-3 shrink-0" data-accordion-key="cursors">
+          <div class="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1.5 mb-2">
+            <button type="button" class="wvp-accordion-header w-auto shrink-0 text-left">
+              <span class="text-xs font-semibold tracking-wide text-fg-secondary whitespace-nowrap">游标测量</span>
               <span class="wvp-accordion-chevron">▾</span>
             </button>
-            <div class="flex items-center gap-1 min-w-0">
-              <button id="cursorMeasureRangeBtn" type="button" class="wvp-btn-accent-soft px-1.5 py-0.5 text-[10px] rounded-sm cursor-pointer whitespace-nowrap" data-tooltip="一键将自动测量统计区间切换为游标 X1–X2 区间">测量此区间</button>
-              <button id="centerCursorsBtn" class="wvp-btn px-1.5 py-0.5 text-[10px] text-accent rounded-sm cursor-pointer whitespace-nowrap" title="将游标复位到当前视口的 25% 与 75% 处">居中复位</button>
-              <select id="cursorChannelSelect" class="bg-well border border-line rounded-sm px-1.5 py-0.5 text-[11px] font-mono text-fg max-w-[96px] truncate" title="Y 游标与追踪模式的目标通道"></select>
+            <div class="flex flex-wrap items-center justify-end gap-1 min-w-0">
+              <button id="cursorMeasureRangeBtn" type="button" class="wvp-btn-accent-soft px-1.5 py-0.5 text-[11px] rounded cursor-pointer whitespace-nowrap" data-tooltip="一键将自动测量统计区间切换为游标 X1–X2 区间">测量此区间</button>
+              <button id="centerCursorsBtn" class="wvp-btn px-1.5 py-0.5 text-[11px] text-accent rounded cursor-pointer whitespace-nowrap" title="将游标复位到当前视口的 25% 与 75% 处">居中复位</button>
+              <select id="cursorChannelSelect" class="bg-well border border-line rounded px-1.5 py-0.5 text-[11px] font-mono text-fg max-w-[92px] truncate" title="Y 游标与追踪模式的目标通道"></select>
             </div>
           </div>
 
           <div class="wvp-accordion-body">
             <!-- Segmented Cursor Mode Switch -->
-            <div class="grid grid-cols-5 wvp-seg-track rounded-sm p-0.5 mb-2 text-[11px]">
+            <div class="grid grid-cols-5 wvp-seg-track rounded p-0.5 mb-2 text-[11px]">
               <button id="curModeOff" data-curmode="off" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs cursor-pointer" title="关闭游标">关闭</button>
               <button id="curModeX" data-curmode="x" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs font-mono cursor-pointer" title="水平时间游标：固定在窗口相对位置，缩放时始终保持在视口内">X</button>
               <button id="curModeY" data-curmode="y" class="cur-mode-btn wvp-seg-btn wvp-seg-primary py-1 rounded-xs font-mono cursor-pointer" title="垂直幅值游标：固定在窗口相对位置，缩放时始终保持在视口内">Y</button>
@@ -487,7 +546,7 @@
         </section>
 
         <!-- 4. FFT Spectrum Controls (Frequency Mode Only) -->
-        <section id="fftSidebarPanel" class="p-3 border-b border-line shrink-0 hidden">
+        <section id="fftSidebarPanel" class="wvp-sidebar-card p-3 shrink-0 hidden">
           <div class="flex items-center justify-between mb-2">
             <span class="text-[11px] font-semibold tracking-wide text-accent">FFT 频谱</span>
             <select id="fftChannelSelect" class="text-[11px] bg-well border border-line rounded-sm px-1.5 py-0.5 text-fg font-mono max-w-[155px] truncate"></select>
@@ -557,10 +616,10 @@
         </section>
 
         <!-- 4b. XY Lissajous Controls (XY Mode Only) -->
-        <section id="xySidebarPanel" class="p-3 border-b border-line shrink-0 hidden">
+        <section id="xySidebarPanel" class="wvp-sidebar-card p-3 shrink-0 hidden">
           <div class="flex items-center justify-between mb-2">
-            <span class="text-[11px] font-semibold tracking-wide text-accent">XY 李萨如</span>
-            <select id="xyRangeSelect" class="bg-well border border-line rounded-sm px-1.5 py-0.5 text-[11px] font-mono text-fg">
+            <span class="text-xs font-semibold tracking-wide text-accent">XY 李萨如</span>
+            <select id="xyRangeSelect" class="bg-well border border-line rounded px-1.5 py-0.5 text-[11px] font-mono text-fg">
               <option value="view">当前视口</option>
               <option value="cursors">游标 X1~X2</option>
               <option value="entire">全部数据</option>
@@ -572,23 +631,23 @@
           </div>
           <div class="grid grid-cols-2 gap-1.5 text-xs mb-2">
             <div>
-              <label class="block text-[10px] text-fg-muted mb-0.5">X 轴通道</label>
-              <select id="xyXChannelSelect" class="w-full bg-well border border-line rounded-sm px-1.5 py-1 text-fg text-[11px] font-mono"></select>
+              <label class="block text-[11px] text-fg-muted mb-0.5">X 轴通道</label>
+              <select id="xyXChannelSelect" class="w-full bg-well border border-line rounded px-1.5 py-1 text-fg text-[11px] font-mono"></select>
             </div>
             <div>
-              <label class="block text-[10px] text-fg-muted mb-0.5">Y 轴通道</label>
-              <select id="xyYChannelSelect" class="w-full bg-well border border-line rounded-sm px-1.5 py-1 text-fg text-[11px] font-mono"></select>
+              <label class="block text-[11px] text-fg-muted mb-0.5">Y 轴通道</label>
+              <select id="xyYChannelSelect" class="w-full bg-well border border-line rounded px-1.5 py-1 text-fg text-[11px] font-mono"></select>
             </div>
           </div>
-          <div id="xyMetricsReadout" class="bg-well border border-line rounded-sm p-2 font-mono text-[11px] text-fg-secondary tabular-nums space-y-0.5">
+          <div id="xyMetricsReadout" class="bg-well border border-line rounded p-2 font-mono text-[11px] text-fg-secondary tabular-nums space-y-0.5">
             <div>选择 X、Y 通道以观察相角椭圆或 αβ 圆度。</div>
           </div>
         </section>
 
         <!-- 4c. Compare Groups (Hidden when empty, collapsible accordion) -->
-        <section id="compareGroupsSidebarSection" class="wvp-accordion-section p-3 border-b border-line shrink-0 hidden" data-accordion-key="compareGroups">
+        <section id="compareGroupsSidebarSection" class="wvp-accordion-section wvp-sidebar-card p-3 shrink-0 hidden" data-accordion-key="compareGroups">
           <button type="button" class="wvp-accordion-header mb-2">
-            <span class="text-[11px] font-semibold tracking-wide text-fg-secondary">
+            <span class="text-xs font-semibold tracking-wide text-fg-secondary">
               多波对比组 (<span id="compareGroupsCountBadge" class="font-mono text-accent">0</span>)
             </span>
             <span class="wvp-accordion-chevron">▾</span>
@@ -597,9 +656,9 @@
         </section>
 
         <!-- 5. Math Channels List (Hidden when empty, collapsible accordion) -->
-        <section id="mathChannelsSidebarSection" class="wvp-accordion-section p-3 border-b border-line shrink-0 hidden" data-accordion-key="mathChannels">
+        <section id="mathChannelsSidebarSection" class="wvp-accordion-section wvp-sidebar-card p-3 shrink-0 hidden" data-accordion-key="mathChannels">
           <button type="button" class="wvp-accordion-header mb-2">
-            <span class="text-[11px] font-semibold tracking-wide text-fg-secondary">
+            <span class="text-xs font-semibold tracking-wide text-fg-secondary">
               数学通道 (<span id="mathCountBadge" class="font-mono text-accent">0</span>)
             </span>
             <span class="wvp-accordion-chevron">▾</span>
@@ -607,13 +666,13 @@
           <div id="mathChannelsListPanel" class="wvp-accordion-body space-y-1.5"></div>
         </section>
 
-        <!-- 6. Sampling Quality Audit Summary (Collapsible Accordion) -->
-        <section class="wvp-accordion-section p-3 shrink-0" data-accordion-key="fileSummary">
-          <button type="button" class="wvp-accordion-header mb-1.5">
-            <span class="text-[11px] font-semibold tracking-wide text-fg-muted">采样质量信息</span>
+        <!-- 6. Sampling Quality Audit Summary (Collapsed by default) -->
+        <section class="wvp-accordion-section wvp-sidebar-card is-collapsed p-3 shrink-0" data-accordion-key="fileSummary" data-default-collapsed="true">
+          <button type="button" class="wvp-accordion-header">
+            <span class="text-xs font-semibold tracking-wide text-fg-secondary">采样质量信息</span>
             <span class="wvp-accordion-chevron">▾</span>
           </button>
-          <div id="fileSummaryPanel" class="wvp-accordion-body space-y-0.5 text-[11px] tabular-nums">
+          <div id="fileSummaryPanel" class="wvp-accordion-body mt-2 space-y-0.5 text-[11px] tabular-nums">
             <div class="text-fg-muted">尚未载入波形数据</div>
           </div>
         </section>
@@ -1364,135 +1423,173 @@
       </div>
     </div>
 
-    <!-- Waveform Data Edit & Same-Screen Reference Modal -->
+    <!-- Waveform Data Edit & Time-Shift Alignment Modal -->
     <div id="waveformEditModal" class="modal-overlay tool-dockable fixed inset-0 z-50 hidden items-center justify-center p-4">
-      <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl max-w-2xl w-full p-5 flex flex-col max-h-[90vh]">
-        <div class="flex justify-between items-center pb-3 border-b border-[#222933] mb-3">
-          <div>
-            <h2 class="text-sm font-semibold text-rose-300 tracking-wide">波形编辑与同屏参考对比</h2>
-            <div id="editModalStatusLine" class="text-[11px] font-mono text-slate-400 mt-0.5">首次编辑前将自动锁定原始波形作为参考基准。</div>
-          </div>
-          <button id="editModalCloseTopBtn" class="text-slate-400 hover:text-white text-base cursor-pointer">✕</button>
+      <div class="bg-elevated border border-line rounded-sm shadow-2xl max-w-lg w-full p-4 flex flex-col max-h-[90vh] text-fg">
+        <!-- Header -->
+        <div class="flex items-center justify-between pb-2.5 border-b border-line shrink-0">
+          <h2 class="text-sm font-semibold text-fg tracking-tight">波形编辑与时间对齐</h2>
+          <button id="editModalCloseTopBtn" type="button" class="text-fg-muted hover:text-fg text-base leading-none cursor-pointer px-1" title="关闭">✕</button>
         </div>
 
-        <div class="flex items-center justify-between gap-3 mb-3 text-xs">
-          <div class="flex items-center gap-2 flex-1">
-            <label class="text-slate-400 shrink-0">目标通道:</label>
-            <select id="editModalChannelSelect" class="flex-1 bg-[#0c0f13] border border-[#222933] rounded-sm px-2.5 py-1.5 text-slate-100 font-mono"></select>
-          </div>
-          <span id="editModalRefBadge" class="px-2 py-1 bg-[#0c0f13] border border-[#222933] font-mono text-[11px] text-slate-400 rounded-sm">未修改</span>
+        <!-- Target Channel Bar -->
+        <div class="flex items-center gap-2 py-2.5 border-b border-line text-xs shrink-0">
+          <label for="editModalChannelSelect" class="w-14 text-fg-secondary shrink-0 font-medium">目标通道</label>
+          <select id="editModalChannelSelect" class="flex-1 min-w-0 h-7 bg-input border border-line rounded-sm px-2 text-fg font-mono text-xs"></select>
+          <span id="editModalRefBadge" class="font-mono text-[11px] text-fg-muted tabular-nums shrink-0">未修改</span>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 overflow-y-auto pr-1 text-xs">
-          <!-- Global Edits -->
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3 space-y-2.5">
-            <div class="text-[11px] font-semibold uppercase tracking-wider text-slate-300 pb-1 border-b border-[#222933]">Global Trace Operations</div>
-            <div class="flex items-center gap-1.5">
-              <span class="text-slate-400 w-20 shrink-0">+ Offset</span>
-              <input id="editGlobalOffsetInput" type="number" step="0.1" value="1.0" class="flex-1 min-w-0 bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 font-mono text-white" />
-              <button id="editApplyGlobalOffsetBtn" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm cursor-pointer">Apply</button>
+        <!-- Main Scrollable Body -->
+        <div class="flex flex-col divide-y divide-line overflow-y-auto pr-0.5 text-xs flex-1 min-h-0">
+          <!-- Section 1: Amplitude & Trace Editing (Unified Scope Switch) -->
+          <div class="py-3 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-fg">幅值编辑</span>
+              <div class="inline-flex items-center bg-well border border-line rounded-sm p-0.5 text-[11px]" role="tablist" aria-label="编辑范围">
+                <button id="editScopeGlobalBtn" type="button" role="tab" aria-selected="true" class="px-2.5 py-0.5 rounded-[2px] font-medium cursor-pointer transition-colors bg-elevated text-fg shadow-xs">整条通道</button>
+                <button id="editScopeLocalBtn" type="button" role="tab" aria-selected="false" class="px-2.5 py-0.5 rounded-[2px] font-medium cursor-pointer transition-colors text-fg-muted hover:text-fg">区间 [X1~X2]</button>
+              </div>
             </div>
-            <div class="flex items-center gap-1.5">
-              <span class="text-slate-400 w-20 shrink-0">× Gain</span>
-              <input id="editGlobalGainInput" type="number" step="0.1" value="1.2" class="flex-1 min-w-0 bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 font-mono text-white" />
-              <button id="editApplyGlobalGainBtn" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm cursor-pointer">Apply</button>
+
+            <!-- Local X1~X2 Range Info (shown only in Local scope) -->
+            <div id="editLocalRangeBar" class="hidden flex items-center justify-between gap-2 text-[11px] bg-well/60 border border-line rounded-sm px-2.5 py-1.5">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-fg-muted shrink-0">作用范围</span>
+                <span id="editLocalRangeDisplay" class="font-mono font-medium text-fg tabular-nums truncate">--</span>
+              </div>
+              <button id="editLocalEnableXCurBtn" type="button" class="text-accent hover:underline font-medium cursor-pointer shrink-0">开启 X 游标</button>
             </div>
-            <div class="flex items-center gap-1.5">
-              <span class="text-slate-400 w-20 shrink-0">Smooth N</span>
-              <input id="editSmoothWindowInput" type="number" min="3" max="201" step="2" value="9" class="flex-1 min-w-0 bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 font-mono text-white" />
-              <button id="editApplySmoothBtn" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm cursor-pointer">Filter</button>
+
+            <!-- Global Edit Fields (Strict 3-Column Alignment: 64px label | 96px input | 1fr actions) -->
+            <div id="editGlobalFields" class="grid grid-cols-[64px_96px_1fr] items-center gap-x-2 gap-y-2">
+              <span class="text-fg-secondary font-medium inline-flex items-center gap-1.5 whitespace-nowrap" title="垂直偏移：输入正值后点击上移/下移，或按回车按正负原值应用">
+                <span class="font-mono text-accent w-3.5 text-center">↕</span>偏移
+              </span>
+              <input id="editGlobalOffsetInput" type="number" step="0.1" value="1.0" placeholder="ΔV" title="垂直偏移量（按 Enter 按原符号应用）" class="w-full h-7 bg-input border border-line rounded-sm px-2 font-mono tabular-nums text-right text-fg text-xs" />
+              <div class="grid grid-cols-2 gap-1.5">
+                <button id="editGlobalOffsetDownBtn" type="button" title="整条通道向下平移 (−|ΔV|)" class="wvp-btn h-7 px-2 rounded-sm cursor-pointer font-medium whitespace-nowrap">↓ 下移</button>
+                <button id="editApplyGlobalOffsetBtn" type="button" title="整条通道向上平移 (+|ΔV|)" class="wvp-btn-accent-soft h-7 px-2 rounded-sm cursor-pointer font-medium whitespace-nowrap">↑ 上移</button>
+              </div>
+
+              <span class="text-fg-secondary font-medium inline-flex items-center gap-1.5 whitespace-nowrap" title="全局增益倍数 (×k)">
+                <span class="font-mono text-fg-muted w-3.5 text-center">×</span>增益
+              </span>
+              <input id="editGlobalGainInput" type="number" step="0.1" value="1.2" placeholder="倍数" title="全局增益倍数 (×k)" class="w-full h-7 bg-input border border-line rounded-sm px-2 font-mono tabular-nums text-right text-fg text-xs" />
+              <button id="editApplyGlobalGainBtn" type="button" title="将整条通道幅值乘以该倍数" class="wvp-btn w-full h-7 px-2.5 rounded-sm cursor-pointer font-medium whitespace-nowrap">应用倍数</button>
+
+              <span class="text-fg-secondary font-medium inline-flex items-center gap-1.5 whitespace-nowrap" title="滑动平均平滑点数（奇数 3~201）">
+                <span class="font-mono text-fg-muted w-3.5 text-center">≈</span>平滑
+              </span>
+              <input id="editSmoothWindowInput" type="number" min="3" max="201" step="2" value="9" placeholder="点数" title="滑动平均平滑窗口点数 N" class="w-full h-7 bg-input border border-line rounded-sm px-2 font-mono tabular-nums text-right text-fg text-xs" />
+              <button id="editApplySmoothBtn" type="button" title="对整条通道做滑动平均平滑" class="wvp-btn w-full h-7 px-2.5 rounded-sm cursor-pointer font-medium whitespace-nowrap">滑动平滑 (点)</button>
+            </div>
+
+            <!-- Local [X1~X2] Edit Fields (Exact Same 3-Column Grid) -->
+            <div id="editLocalFields" class="hidden grid grid-cols-[64px_96px_1fr] items-center gap-x-2 gap-y-2">
+              <span class="text-fg-secondary font-medium inline-flex items-center gap-1.5 whitespace-nowrap" title="区间垂直偏移：仅对 [X1~X2] 范围内平移">
+                <span class="font-mono text-amber-600 dark:text-amber-300 w-3.5 text-center">↕</span>偏移
+              </span>
+              <input id="editLocalOffsetInput" type="number" step="0.1" value="0.5" placeholder="ΔV" title="区间垂直偏移量（按 Enter 按原符号应用）" class="w-full h-7 bg-input border border-line rounded-sm px-2 font-mono tabular-nums text-right text-fg text-xs" />
+              <div class="grid grid-cols-2 gap-1.5">
+                <button id="editLocalOffsetDownBtn" type="button" title="将 [X1~X2] 区间向下平移 (−|ΔV|)" class="wvp-btn h-7 px-2 rounded-sm cursor-pointer font-medium whitespace-nowrap">↓ 下移</button>
+                <button id="editApplyLocalOffsetBtn" type="button" title="将 [X1~X2] 区间向上平移 (+|ΔV|)" class="wvp-btn-accent-soft h-7 px-2 rounded-sm cursor-pointer font-medium whitespace-nowrap">↑ 上移</button>
+              </div>
+
+              <span class="text-fg-secondary font-medium inline-flex items-center gap-1.5 whitespace-nowrap" title="将 [X1~X2] 区间拉平为指定常数值">
+                <span class="font-mono text-fg-muted w-3.5 text-center">═</span>拉平
+              </span>
+              <input id="editLocalFlattenInput" type="number" step="0.1" value="0.0" placeholder="目标值" title="区间拉平目标值" class="w-full h-7 bg-input border border-line rounded-sm px-2 font-mono tabular-nums text-right text-fg text-xs" />
+              <button id="editApplyLocalFlattenBtn" type="button" title="将 [X1~X2] 区间拉平为该数值" class="wvp-btn w-full h-7 px-2.5 rounded-sm cursor-pointer font-medium whitespace-nowrap">区间拉平</button>
+
+              <span class="text-fg-secondary font-medium inline-flex items-center gap-1.5 whitespace-nowrap" title="将 [X1~X2] 区间乘以增益系数 k">
+                <span class="font-mono text-fg-muted w-3.5 text-center">×</span>增益
+              </span>
+              <input id="editLocalGainInput" type="number" step="0.1" value="0.5" placeholder="倍数" title="区间增益倍数 (×k)" class="w-full h-7 bg-input border border-line rounded-sm px-2 font-mono tabular-nums text-right text-fg text-xs" />
+              <button id="editApplyLocalGainBtn" type="button" title="对 [X1~X2] 区间应用增益倍数" class="wvp-btn w-full h-7 px-2.5 rounded-sm cursor-pointer font-medium whitespace-nowrap">应用倍数</button>
+
+              <span class="text-fg-secondary font-medium inline-flex items-center gap-1.5 whitespace-nowrap" title="按区间首尾端点线性插值修补毛刺/异常段">
+                <span class="font-mono text-fg-muted w-3.5 text-center">⟋</span>桥接
+              </span>
+              <span class="text-[11px] text-fg-muted truncate">首尾线性插值</span>
+              <button id="editApplyLocalBridgeBtn" type="button" title="使用区间起止点线性插值修补异常段" class="wvp-btn w-full h-7 px-2.5 rounded-sm cursor-pointer font-medium whitespace-nowrap">线性桥接</button>
+            </div>
+
+            <!-- Unified Y-Cursor 1-Click Shift Strip (applies to active Global/Local scope) -->
+            <div class="flex items-center justify-between gap-2 pt-2 border-t border-line/70">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-[11px] text-fg-muted shrink-0" title="读取 Y1–Y2 游标间距 ΔY，一键作用于当前所选范围（整条通道或区间）">Y 光标 ΔY</span>
+                <span id="editCursorDyLabel" class="font-mono text-[11px] font-semibold text-fg tabular-nums truncate">未开启</span>
+                <button id="editEnableYCurBtn" type="button" title="开启 Y 游标以测量垂直平移距离" class="text-[11px] text-accent hover:underline font-medium cursor-pointer shrink-0">开启</button>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button id="editShiftDownDyBtn" type="button" title="按 Y 光标间距向下平移 (−ΔY)" class="wvp-btn h-7 px-2 rounded-sm font-mono text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">↓ −ΔY</button>
+                <button id="editShiftUpDyBtn" type="button" title="按 Y 光标间距向上平移 (+ΔY)" class="wvp-btn-accent-soft h-7 px-2 rounded-sm font-mono text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">↑ +ΔY</button>
+                <button id="editFillDyBtn" type="button" title="将光标差值 (Y2−Y1) 填入上方偏移框" class="wvp-btn h-7 px-2 rounded-sm text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">填入</button>
+              </div>
             </div>
           </div>
 
-          <!-- Local [X1, X2] Edits -->
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3 space-y-2.5">
-            <div class="flex items-center justify-between pb-1 border-b border-[#222933]">
-              <span class="text-[11px] font-semibold uppercase tracking-wider text-amber-300">Local Edit [X1 ~ X2]</span>
-              <span id="editLocalRangeDisplay" class="font-mono text-[10px] text-slate-400 tabular-nums">--</span>
+          <!-- Section 2: Time Shift Δt (Aligned 2-Col Channel Matrix + X-Cursor ΔX + Fine Slider) -->
+          <div class="py-3 space-y-2.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-fg">时间平移 Δt</span>
+              <div class="flex items-center gap-1 text-[11px]">
+                <button id="editShiftSelCompareBtn" type="button" title="选中参考/对比组通道" class="wvp-btn h-6 px-2 rounded-sm cursor-pointer">对比组</button>
+                <button id="editShiftSelActiveBtn" type="button" title="仅选中当前通道" class="wvp-btn h-6 px-2 rounded-sm cursor-pointer">当前</button>
+                <button id="editShiftSelAllBtn" type="button" title="选中全部通道" class="wvp-btn h-6 px-2 rounded-sm cursor-pointer">全部</button>
+                <button id="editTimeShiftResetBtn" type="button" title="将选中通道的时间偏移清零" class="wvp-btn h-6 px-2 rounded-sm text-amber-700 dark:text-amber-300 cursor-pointer">归零</button>
+              </div>
             </div>
-            <div class="flex items-center gap-1.5">
-              <span class="text-slate-400 w-20 shrink-0">Flatten to</span>
-              <input id="editLocalFlattenInput" type="number" step="0.1" value="0.0" class="flex-1 min-w-0 bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 font-mono text-white" />
-              <button id="editApplyLocalFlattenBtn" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-amber-300 rounded-sm cursor-pointer">Flatten</button>
+
+            <!-- Uniform 2-Column Aligned Channel Selection Matrix -->
+            <div id="editShiftChannelsList" class="grid grid-cols-2 gap-1.5 max-h-28 overflow-y-auto"></div>
+
+            <!-- X-Cursor 1-Click ΔX Shift Strip -->
+            <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-line/70">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="text-[11px] text-fg-muted shrink-0" title="读取 X1–X2 游标时间差 ΔX，一键将选中通道向左或向右平移">X 光标 ΔX</span>
+                <span id="editCursorDxReadout" class="font-mono text-[11px] font-semibold text-fg tabular-nums truncate">未开启</span>
+                <button id="editEnableXCurBtn" type="button" title="开启 X 游标以手动定出平移间距 ΔX" class="text-[11px] text-accent hover:underline font-medium cursor-pointer shrink-0">开启</button>
+              </div>
+              <div class="flex items-center gap-1 shrink-0">
+                <button id="editTimeShiftLeftDxBtn" type="button" title="向左平移一个光标间距 (−ΔX)" class="wvp-btn h-7 px-2.5 rounded-sm font-mono text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">← 左移 ΔX</button>
+                <button id="editTimeShiftRightDxBtn" type="button" title="向右平移一个光标间距 (+ΔX)" class="wvp-btn-accent-soft h-7 px-2.5 rounded-sm font-mono text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">右移 ΔX →</button>
+              </div>
             </div>
-            <div class="flex items-center gap-1.5">
-              <span class="text-slate-400 w-20 shrink-0">Local +ΔV</span>
-              <input id="editLocalOffsetInput" type="number" step="0.1" value="0.5" class="flex-1 min-w-0 bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 font-mono text-white" />
-              <button id="editApplyLocalOffsetBtn" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-amber-300 rounded-sm cursor-pointer">Apply</button>
+
+            <!-- Fine Proportional Slider -->
+            <div class="space-y-1">
+              <div class="flex items-center gap-2">
+                <button id="editTimeShiftDecBtn" type="button" aria-label="微调左移 0.1%（按住 Shift 左移 1%）" title="微调 −0.1%（Shift+点击 −1.0%）" class="wvp-btn w-7 h-7 inline-flex items-center justify-center font-mono font-bold text-xs rounded-sm cursor-pointer shrink-0 select-none">−</button>
+                <input id="editTimeShiftSlider" type="range" min="-100" max="100" step="0.1" value="0" class="flex-1 min-w-0 accent-cyan-500 cursor-pointer" />
+                <button id="editTimeShiftIncBtn" type="button" aria-label="微调右移 0.1%（按住 Shift 右移 1%）" title="微调 +0.1%（Shift+点击 +1.0%）" class="wvp-btn w-7 h-7 inline-flex items-center justify-center font-mono font-bold text-xs rounded-sm cursor-pointer shrink-0 select-none">+</button>
+              </div>
+              <div class="flex items-center justify-between gap-2 text-[11px] font-mono">
+                <span class="text-fg-muted shrink-0">微调 ±0.1% · Shift ±1%</span>
+                <span id="editTimeShiftReadout" class="text-accent font-semibold tabular-nums truncate text-right" title="">0.00 s (+0.0%)</span>
+              </div>
             </div>
-            <div class="flex items-center gap-1.5">
-              <span class="text-slate-400 w-20 shrink-0">Local ×k</span>
-              <input id="editLocalGainInput" type="number" step="0.1" value="0.5" class="flex-1 min-w-0 bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 font-mono text-white" />
-              <button id="editApplyLocalGainBtn" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-amber-300 rounded-sm cursor-pointer">Apply</button>
-            </div>
-            <button id="editApplyLocalBridgeBtn" class="w-full py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm cursor-pointer">
-              Linear Bridge [X1 ~ X2] (Interpolate Anomaly)
-            </button>
           </div>
         </div>
 
-        <!-- Golden Reference Tolerance Envelope Band -->
-        <div class="mt-3 bg-[#0c0f13] border border-[#222933] rounded-sm p-3 space-y-2 text-xs">
-          <div class="flex items-center justify-between">
-            <label class="flex items-center gap-2 font-semibold uppercase tracking-wider text-emerald-300 cursor-pointer">
-              <input id="goldenEnableChk" type="checkbox" class="accent-emerald-500 cursor-pointer" />
-              <span>Golden Reference Tolerance Band (Pass / Fail)</span>
-            </label>
-            <span id="goldenEvalReadout" class="font-mono text-[11px] text-slate-400 tabular-nums">Disabled</span>
-          </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <select id="goldenSourceSelect" class="flex-1 min-w-[140px] bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 font-mono text-slate-200"></select>
-            <div class="flex items-center gap-1 shrink-0">
-              <select id="goldenModeSelect" class="bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 font-mono text-slate-200">
-                <option value="percent">% of Vpp</option>
-                <option value="absolute">± Abs Unit</option>
-              </select>
-              <input id="goldenTolInput" type="number" step="0.5" min="0.01" value="5" class="w-16 bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 font-mono text-white" />
-            </div>
-            <button id="goldenCaptureBtn" type="button" class="px-2.5 py-1 bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-600/60 text-emerald-200 rounded-sm cursor-pointer whitespace-nowrap">Capture Current as Golden</button>
-          </div>
-        </div>
-
-        <!-- Real-Time Proportional Δt Shift (Viewport Span) -->
-        <div class="mt-3 bg-[#0c0f13] border border-[#222933] rounded-sm p-3 space-y-2 text-xs">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="font-semibold uppercase tracking-wider text-cyan-300">Real-Time Δt Shift (Proportional to Viewport Span)</span>
-            <div class="flex items-center gap-1 text-[10px] font-mono">
-              <button id="editShiftSelCompareBtn" type="button" class="px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-xs cursor-pointer">Compare</button>
-              <button id="editShiftSelActiveBtn" type="button" class="px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-xs cursor-pointer">Active</button>
-              <button id="editShiftSelAllBtn" type="button" class="px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-xs cursor-pointer">All</button>
-              <button id="editTimeShiftResetBtn" type="button" class="px-2 py-0.5 bg-[#161b22] hover:bg-amber-950/60 border border-amber-600/50 text-amber-300 rounded-xs cursor-pointer">Reset Δt=0</button>
-            </div>
-          </div>
-          <div id="editShiftChannelsList" class="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-1.5 bg-[#12161c] border border-[#222933] rounded-xs"></div>
-          <div class="flex items-center gap-2 pt-1">
-            <span class="font-mono text-[10px] text-slate-400 shrink-0">-100%</span>
-            <button id="editTimeShiftDecBtn" type="button" aria-label="Decrease Δt by 0.1% (Shift: 1%)" title="Fine step −0.1% (Shift+Click: −1.0%)" class="px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#2c3543] text-cyan-300 font-mono font-bold text-xs rounded-xs cursor-pointer shrink-0 select-none">−</button>
-            <input id="editTimeShiftSlider" type="range" min="-100" max="100" step="0.1" value="0" class="flex-1 min-w-0 accent-cyan-400 cursor-pointer" />
-            <button id="editTimeShiftIncBtn" type="button" aria-label="Increase Δt by 0.1% (Shift: 1%)" title="Fine step +0.1% (Shift+Click: +1.0%)" class="px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#2c3543] text-cyan-300 font-mono font-bold text-xs rounded-xs cursor-pointer shrink-0 select-none">+</button>
-            <span class="font-mono text-[10px] text-slate-400 shrink-0">+100%</span>
-          </div>
-          <div class="flex items-center justify-between text-[10px] font-mono">
-            <span class="text-slate-400">Fine: ±0.1% · Shift+Click: ±1.0%</span>
-            <span id="editTimeShiftReadout" class="text-cyan-300 tabular-nums text-right">0.0% · 0.00 s (T_view = --)</span>
-          </div>
-        </div>
-
-        <!-- Same-Screen Ref / Diff Overlay Controls -->
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-3 mt-4 border-t border-[#222933] text-xs">
-          <div class="flex items-center gap-3">
-            <label class="flex items-center gap-1.5 cursor-pointer text-slate-200">
-              <input id="editShowRefChk" type="checkbox" class="accent-cyan-400 cursor-pointer" checked />
+        <!-- Clean Footer: Reference Overlays + Undo / Revert / Done -->
+        <div class="pt-2.5 mt-1 border-t border-line space-y-2.5 text-xs shrink-0">
+          <div class="flex items-center gap-4">
+            <label class="flex items-center gap-1.5 cursor-pointer text-fg-secondary">
+              <input id="editShowRefChk" type="checkbox" class="accent-cyan-500 cursor-pointer" checked />
               <span>显示原始参考（虚线）</span>
             </label>
-            <label class="flex items-center gap-1.5 cursor-pointer text-rose-300">
-              <input id="editShowDiffChk" type="checkbox" class="accent-rose-400 cursor-pointer" />
+            <label class="flex items-center gap-1.5 cursor-pointer text-rose-600 dark:text-rose-300">
+              <input id="editShowDiffChk" type="checkbox" class="accent-rose-500 cursor-pointer" />
               <span>显示差值 (新 − 原)</span>
             </label>
           </div>
-          <div class="flex items-center gap-2">
-            <button id="editRevertRefBtn" class="px-3 py-1.5 bg-red-950/50 hover:bg-red-900/60 border border-red-700/60 text-red-200 rounded-sm cursor-pointer">还原原始波形</button>
-            <button id="editModalCloseBtn" class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm cursor-pointer">完成</button>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5">
+              <button id="editUndoStepBtn" type="button" title="撤销上一步波形编辑或时间平移 (Ctrl+Z)" class="wvp-btn h-7 px-2.5 rounded-sm cursor-pointer">↶ 撤销</button>
+              <button id="editRevertRefBtn" type="button" title="将当前通道全部编辑还原至原始状态" class="wvp-btn h-7 px-2.5 rounded-sm cursor-pointer text-rose-600 dark:text-rose-300 border-rose-500/40 hover:bg-rose-500/10">还原原始</button>
+            </div>
+            <button id="editModalCloseBtn" type="button" class="wvp-btn-primary h-7 px-4 rounded-sm font-semibold cursor-pointer">完成</button>
           </div>
         </div>
       </div>
@@ -2041,21 +2138,22 @@
         </div>
         <div class="grid grid-cols-2 gap-2 text-xs font-mono">
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">1 – 8 / [ ]</span><span class="text-fg-secondary">切换活动通道</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">H</span><span class="text-fg-secondary">显示/隐藏当前通道</span></div>
+          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Shift + 1 – 8 / H</span><span class="text-fg-secondary">显示/隐藏通道</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">A / F</span><span class="text-fg-secondary">自动设置 / 全局适配</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">U</span><span class="text-fg-secondary">同量纲统一刻度</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">C / T</span><span class="text-fg-secondary">循环游标 / 开关 X+Y</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">M</span><span class="text-fg-secondary">打开/聚焦测量抽屉</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Z / Esc</span><span class="text-fg-secondary">框选放大 / 退出工具</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">O / S</span><span class="text-fg-secondary">叠加 / 分栏视图</span></div>
+          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">O / G / S</span><span class="text-fg-secondary">叠加 / 按单位 / 分栏</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">← / →</span><span class="text-fg-secondary">时间轴平移 ±1 格</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">↑ / ↓</span><span class="text-fg-secondary">垂直 V/div 步进</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Shift+↑ / ↓</span><span class="text-fg-secondary">通道偏移 ±0.5 格</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">+ / −</span><span class="text-fg-secondary">时间轴缩放</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Alt + 拖动波形</span><span class="text-fg-secondary">横向平移当前通道 Δt</span></div>
+          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">拖动通道卡</span><span class="text-fg-secondary">调整通道排序</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">双击 / Alt+软键</span><span class="text-fg-secondary">独显通道 / 单通道适配</span></div>
           <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Ctrl+Z / Y</span><span class="text-fg-secondary">撤销 / 重做</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Ctrl+S / F12</span><span class="text-fg-secondary">导出 PNG 示波器截图</span></div>
+          <div class="bg-well border border-line p-2 flex justify-between col-span-2"><span class="text-accent">Ctrl+S / F12</span><span class="text-fg-secondary">导出 PNG 示波器截图</span></div>
         </div>
         <div class="flex justify-end mt-4">
           <button id="shortcutsCloseBtn" class="wvp-btn-primary px-4 py-1.5 rounded-sm text-xs cursor-pointer">关闭</button>

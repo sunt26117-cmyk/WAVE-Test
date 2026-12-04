@@ -966,3 +966,65 @@ test('pickTopmostModal, filterCommandItems, and getFocChartPalette work determin
   assert.notEqual(pDay.hoverOutline, pObs.hoverOutline);
 });
 
+test('scopeReadoutHelper measures PWM frequency (kHz), duty cycle (%) from voltage PWM & ratio traces, and dead-time (µs)', () => {
+  // 20 kHz (T = 50 µs), 70% duty cycle, 10 cycles @ 100 samples/cycle
+  const period = 50e-6;
+  const cycles = 10;
+  const spc = 100;
+  const total = cycles * spc;
+  const t: number[] = [];
+  const vPwm: number[] = [];
+  const vDutyRatio: number[] = [];
+  for (let i = 0; i <= total; i++) {
+    const time = (i / spc) * period;
+    const phase = (i % spc) / spc;
+    t.push(time);
+    vPwm.push(phase < 0.7 ? 12 : 0);
+    vDutyRatio.push(0.65);
+  }
+
+  const chPwm = makeMockChannel('ch_pwm', 'Vgs_A', 'V', t, vPwm);
+  const chDutyPu = makeMockChannel('ch_duty', 'Duty_B', 'pu', t, vDutyRatio);
+  const tab = makeMockTab([chPwm, chDutyPu]);
+  Object.assign(tab.cursors, { enabled: true, mode: 'x', x1: 10e-6, x2: 10.45e-6 });
+
+  // Frequency readout from a V PWM trace -> 20 kHz on first card
+  const freqChoices = readScopeFieldChoices(
+    tab,
+    { sourceMode: 'stat_entire', channelId: chPwm.id },
+    { kind: 'frequency', targetUnit: 'kHz', precision: 2 }
+  );
+  assert.equal(freqChoices[0].query.statMetric, 'frequency');
+  assert.equal(freqChoices[0].result.valid, true);
+  assert.ok(Math.abs((freqChoices[0].result.value ?? 0) - 20) < 0.25, `expected ~20 kHz, got ${freqChoices[0].result.value}`);
+
+  // Duty cycle readout from a V PWM trace -> 70% on first card
+  const dutyChoices = readScopeFieldChoices(
+    tab,
+    { sourceMode: 'stat_entire', channelId: chPwm.id },
+    { kind: 'duty', targetUnit: '%', precision: 2 }
+  );
+  assert.equal(dutyChoices[0].query.statMetric, 'dutyCycle');
+  assert.equal(dutyChoices[0].result.valid, true);
+  assert.ok(Math.abs((dutyChoices[0].result.value ?? 0) - 70) < 1.5, `expected ~70%, got ${dutyChoices[0].result.value}`);
+
+  // Duty cycle readout from a pu ratio trace -> 65% via average
+  const dutyPuRes = readScopeFieldValue(
+    tab,
+    { sourceMode: 'stat_entire', channelId: chDutyPu.id, statMetric: 'average' },
+    { kind: 'duty', targetUnit: '%', precision: 2 }
+  );
+  assert.equal(dutyPuRes.valid, true);
+  assert.equal(dutyPuRes.value, 65);
+
+  // Dead-time duration readout from X1-X2 cursors -> 0.45 µs
+  const deadRes = readScopeFieldValue(
+    tab,
+    { sourceMode: 'cursor_dt', channelId: '' },
+    { kind: 'duration', targetUnit: 'µs', precision: 3 }
+  );
+  assert.equal(deadRes.valid, true);
+  assert.equal(deadRes.value, 0.45);
+});
+
+

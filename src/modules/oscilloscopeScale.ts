@@ -8,6 +8,7 @@
 import { WaveformChannel, TabState, ViewState } from '../types/models';
 import { getAnalyticalSeries, inspectTimebase } from './timeSync';
 import { scopeAxisStep } from './scopeAxis';
+import { computeUnitPaneGroups, ScopeLayoutMode } from './scopeUxHelpers';
 
 export interface PlotArea {
   x: number;
@@ -20,6 +21,9 @@ export interface SubplotRect {
   channel: WaveformChannel;
   area: PlotArea;
   index: number;
+  paneIndex?: number;
+  paneCount?: number;
+  paneLabel?: string;
 }
 
 export const VERTICAL_DIVISIONS = 8;
@@ -458,19 +462,72 @@ export function zoomTimebaseAtFraction(tab: TabState, mouseFrac: number, factor:
 export function getSubplotRects(
   p: PlotArea,
   visibleChannels: WaveformChannel[],
-  separateView: boolean
+  separateView: boolean,
+  layoutMode?: ScopeLayoutMode
 ): SubplotRect[] {
   if (visibleChannels.length === 0) return [];
 
-  if (!separateView || visibleChannels.length === 1) {
+  const effectiveMode: ScopeLayoutMode =
+    layoutMode === 'overlap' || layoutMode === 'unit-group' || layoutMode === 'separate'
+      ? layoutMode
+      : separateView
+      ? 'separate'
+      : 'overlap';
+
+  if (effectiveMode === 'overlap' || visibleChannels.length === 1) {
     return visibleChannels.map((ch, idx) => ({
       channel: ch,
       area: { ...p },
       index: idx,
+      paneIndex: 0,
+      paneCount: 1,
     }));
   }
 
   const gap = 10;
+
+  if (effectiveMode === 'unit-group') {
+    const groups = computeUnitPaneGroups(visibleChannels);
+    if (groups.length <= 1) {
+      return visibleChannels.map((ch, idx) => ({
+        channel: ch,
+        area: { ...p },
+        index: idx,
+        paneIndex: 0,
+        paneCount: 1,
+        paneLabel: groups[0]?.label,
+      }));
+    }
+
+    const paneCount = groups.length;
+    const totalGap = (paneCount - 1) * gap;
+    const subH = Math.max(24, (p.height - totalGap) / paneCount);
+    const channelPaneMap = new Map<string, { area: PlotArea; paneIndex: number; paneLabel: string }>();
+    groups.forEach((grp, pIdx) => {
+      const area: PlotArea = {
+        x: p.x,
+        y: p.y + pIdx * (subH + gap),
+        width: p.width,
+        height: subH,
+      };
+      for (const ch of grp.channels) {
+        channelPaneMap.set(ch.id, { area, paneIndex: pIdx, paneLabel: grp.label });
+      }
+    });
+
+    return visibleChannels.map((ch, idx) => {
+      const info = channelPaneMap.get(ch.id);
+      return {
+        channel: ch,
+        area: info ? { ...info.area } : { ...p },
+        index: idx,
+        paneIndex: info?.paneIndex ?? 0,
+        paneCount,
+        paneLabel: info?.paneLabel,
+      };
+    });
+  }
+
   const count = visibleChannels.length;
   const totalGap = (count - 1) * gap;
   const subH = Math.max(24, (p.height - totalGap) / count);
@@ -484,6 +541,8 @@ export function getSubplotRects(
       height: subH,
     },
     index: idx,
+    paneIndex: idx,
+    paneCount: count,
   }));
 }
 

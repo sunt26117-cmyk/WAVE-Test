@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -28,9 +28,7 @@ import {
 import { TabState } from '../../types/models';
 import { MultiChannelWaveChart } from './Charts';
 import { SmoothNumberInput } from './SmoothNumberInput';
-import { ScopeBoundNumberField, useScopeFieldBindings } from './ScopeBoundNumberField';
-import { ScopeAppliedSinglePoint, ScopeSinglePointReader } from './ScopeSinglePointReader';
-import { evaluateScopeBindingStatus, scopeBindingLabel } from '../../modules/scopeReadoutHelper';
+import { ScopeBoundNumberField } from './ScopeBoundNumberField';
 import { useFocChartPalette } from './chartTheme';
 
 interface Tab2Props {
@@ -63,47 +61,17 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
   onNotify,
 }) => {
   const chartPalette = useFocChartPalette();
-  const { bindings, setBinding, clearBinding, clearBindings, registerFieldHandler, unregisterFieldHandler, syncAll } = useScopeFieldBindings();
   const [subMode, setSubMode] = useState<'reverse' | 'forward' | 'batch'>('reverse');
 
   // Single point inverse state
   const [vMeas, setVMeas] = useState<number>(13.5);
   const [iBus, setIBus] = useState<number>(1.06);
   const [nRpm, setNRpm] = useState<number>(1000);
-  const [showReverseScopeReader, setShowReverseScopeReader] = useState(false);
 
   // Forward verification state
   const [fwdIq, setFwdIq] = useState<number>(1.44);
   const [fwdN, setFwdN] = useState<number>(1000);
   const [fwdV, setFwdV] = useState<number>(13.5);
-  const [showForwardScopeReader, setShowForwardScopeReader] = useState(false);
-  const fwdMeasuredIBus = bindings['tab2.fwd.iBus'];
-  const fwdInputs = [bindings['tab2.fwd.vMeas'], bindings['tab2.fwd.nRpm']];
-  const fwdReadingAligned = fwdMeasuredIBus && fwdInputs.every(input => !input || input.groupId === fwdMeasuredIBus.groupId);
-  const fwdCurrentStatus = fwdMeasuredIBus && evaluateScopeBindingStatus(fwdMeasuredIBus, activeScopeTab, { polePairs: params.polePairs });
-
-  useEffect(() => {
-    if (subMode !== 'forward') return;
-    // The reference card reads the frozen number directly from the binding.
-    registerFieldHandler('tab2.fwd.iBus', { label: '实测 Ibus', applyValue: () => {} });
-    return () => unregisterFieldHandler('tab2.fwd.iBus');
-  }, [subMode, registerFieldHandler, unregisterFieldHandler]);
-
-  const applyScopeWorkpoint = (mode: 'reverse' | 'forward', snapshot: ScopeAppliedSinglePoint) => {
-    const setters = mode === 'reverse'
-      ? { vMeas: setVMeas, iBus: setIBus, nRpm: setNRpm }
-      : { vMeas: setFwdV, iBus: undefined, nRpm: setFwdN };
-    if (mode === 'forward' && !snapshot.some(binding => binding.fieldId === 'tab2.fwd.iBus')) {
-      clearBinding('tab2.fwd.iBus');
-    }
-    for (const binding of snapshot) {
-      const key = binding.fieldId.split('.').at(-1) as keyof typeof setters;
-      setters[key]?.(binding.capturedValue);
-      setBinding(binding.fieldId, binding);
-    }
-    if (mode === 'reverse') setShowReverseScopeReader(false);
-    else setShowForwardScopeReader(false);
-  };
 
   // Batch runtime filter
   const [filterMs, setFilterMs] = useState<number>(12);
@@ -545,51 +513,7 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
                   <h3 className="text-sm font-semibold dyno-text-primary">逆向推算：实测 (V_meas, I_bus, n) → Iq &amp; 双 Vq</h3>
                   <p className="text-xs dyno-text-muted">支持正/反转、发电制动、零漂死区与堵转</p>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setShowReverseScopeReader((prev) => !prev)}
-                    className={`inline-flex items-center gap-1 rounded-xs border px-2.5 py-0.5 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
-                      showReverseScopeReader ? 'dyno-btn-primary' : 'dyno-btn-ghost'
-                    }`}
-                  >
-                    <Activity className="h-3 w-3" />
-                    读工况
-                  </button>
-                  {[
-                    { label: '额定 0.1Nm', v: 13.5, i: 1.06, n: 1000 },
-                    { label: '零漂 0.045A', v: 13.52, i: 0.045, n: 1000 },
-                    { label: '高速饱和', v: 13.5, i: 1.95, n: 1380 },
-                    { label: '堵转态', v: 13.5, i: 0.65, n: 0 },
-                  ].map((preset) => (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => {
-                        setVMeas(preset.v);
-                        setIBus(preset.i);
-                        setNRpm(preset.n);
-                        clearBindings(['tab2.rev.vMeas', 'tab2.rev.iBus', 'tab2.rev.nRpm']);
-                      }}
-                      className="dyno-btn-ghost rounded-xs border px-2 py-0.5 text-[11px] whitespace-nowrap cursor-pointer"
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
               </div>
-
-              {showReverseScopeReader && (
-                <ScopeSinglePointReader
-                  key={activeScopeTab?.id}
-                  mode="reverse"
-                  activeScopeTab={activeScopeTab}
-                  polePairs={params.polePairs}
-                  bindings={bindings}
-                  onClose={() => setShowReverseScopeReader(false)}
-                  onApply={snapshot => applyScopeWorkpoint("reverse", snapshot)}
-                />
-              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label className="block text-xs">
@@ -692,29 +616,7 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
                   <h3 className="text-sm font-semibold dyno-text-primary">正向校验：给定 (Iq, n, V_meas) → 反算 I_bus</h3>
                   <p className="text-xs dyno-text-muted">与逆向二次求解闭环互验，核对母线压降与端电压一致性</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowForwardScopeReader((prev) => !prev)}
-                  className={`inline-flex items-center gap-1 rounded-xs border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap cursor-pointer ${
-                    showForwardScopeReader ? 'dyno-btn-primary' : 'dyno-btn-ghost'
-                  }`}
-                >
-                  <Activity className="h-3 w-3" />
-                  读工况
-                </button>
               </div>
-
-              {showForwardScopeReader && (
-                <ScopeSinglePointReader
-                  key={activeScopeTab?.id}
-                  mode="forward"
-                  activeScopeTab={activeScopeTab}
-                  polePairs={params.polePairs}
-                  bindings={bindings}
-                  onClose={() => setShowForwardScopeReader(false)}
-                  onApply={snapshot => applyScopeWorkpoint("forward", snapshot)}
-                />
-              )}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label className="block text-xs">
@@ -769,34 +671,6 @@ export const Tab2RuntimeEst: React.FC<Tab2Props> = ({
                     {Number.isFinite(fwdRes.iBusEstA) && <span className="text-xs font-normal dyno-text-muted">A</span>}
                   </div>
                 </div>
-                {fwdMeasuredIBus && (
-                  <div className="dyno-well rounded-xs border px-2.5 py-1.5">
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-sans text-[11px] dyno-text-muted">实测 Ibus</span>
-                      <div className="flex items-center gap-1">
-                        {fwdCurrentStatus?.state === 'stale' && (
-                          <button type="button" className="wvp-extra-stats" title={fwdCurrentStatus.tooltip}
-                            onClick={() => syncAll({ groupId: fwdMeasuredIBus.groupId })}>刷新工况</button>
-                        )}
-                        <button type="button" onClick={() => clearBinding('tab2.fwd.iBus')} className="wvp-extra-stats">移除</button>
-                      </div>
-                    </div>
-                    <div className="text-base font-semibold dyno-text-primary">
-                      {fwdMeasuredIBus.capturedValue.toFixed(4)} <span className="text-xs font-normal dyno-text-muted">A</span>
-                    </div>
-                    <div className="wvp-scope-source" title={scopeBindingLabel(fwdMeasuredIBus)}>{scopeBindingLabel(fwdMeasuredIBus)}</div>
-                    {!fwdReadingAligned ? (
-                      <div className="text-[10px] dyno-text-muted">工况来源不同，请重新读工况</div>
-                    ) : Number.isFinite(fwdRes.iBusEstA) && (
-                      <div className="text-[10px] dyno-text-secondary">
-                        ΔI = {(fwdRes.iBusEstA - fwdMeasuredIBus.capturedValue).toFixed(4)} A
-                        {Math.abs(fwdMeasuredIBus.capturedValue) > 1e-6
-                          ? ' (' + (((fwdRes.iBusEstA - fwdMeasuredIBus.capturedValue) / Math.abs(fwdMeasuredIBus.capturedValue)) * 100).toFixed(1) + '%)'
-                          : ''}
-                      </div>
-                    )}
-                  </div>
-                )}
                 <div>
                   <div className="font-sans text-[11px] dyno-text-muted">轴输出扭矩 T_est</div>
                   <div className="text-lg font-semibold dyno-text-primary">

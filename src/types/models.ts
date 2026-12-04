@@ -412,6 +412,10 @@ export interface TabState {
   selectedMeasurements?: SelectedMeasurementItem[];
   customMeasurements?: CustomMeasurementDefinition[];
   separateView: boolean;
+  /** Pane layout mode: 'overlap' (single shared plot), 'unit-group' (group same-unit channels per pane), 'separate' (1 channel per pane). */
+  layoutMode?: 'overlap' | 'unit-group' | 'separate';
+  /** Whether the top-left overlay trace legend is shown on the canvas (hidden by default to reduce clutter). */
+  showCanvasLegend?: boolean;
   selectedMeasurementChannelId?: string;
   selectedFftChannelId?: string;
   activeChannelId?: string;

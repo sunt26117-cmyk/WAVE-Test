@@ -24,6 +24,7 @@ import {
   saveImportPrefs,
   shouldTriggerImportEnterConfirm,
 } from './importPrefs';
+import { shouldDefaultToResample } from './scopeUxHelpers';
 
 export type ExcelImportMode = 'main' | 'compare' | 'batch';
 
@@ -199,7 +200,8 @@ class ExcelImportModalController {
       if (shouldTriggerImportEnterConfirm(e)) {
         e.preventDefault();
         e.stopPropagation();
-        void this.confirmImport(this.mode === 'main' || this.mode === 'compare');
+        const doResample = this.mode === 'batch' ? false : this.shouldDefaultResample();
+        void this.confirmImport(doResample);
       }
     });
 
@@ -890,6 +892,21 @@ class ExcelImportModalController {
     });
   }
 
+  private shouldDefaultResample(): boolean {
+    const checkedSheets: ExcelSheetPreview[] = [];
+    for (const s of this.sessions) {
+      for (const sh of s.sheets) {
+        if (sh.selected) checkedSheets.push(sh);
+      }
+    }
+    const targetSheets = checkedSheets.length > 0
+      ? checkedSheets
+      : this.getActiveSheet()
+      ? [this.getActiveSheet()!]
+      : [];
+    return targetSheets.some((sh) => shouldDefaultToResample(sh.quality));
+  }
+
   private renderModeFooter(): void {
     const toggleWrap = document.getElementById('xlsTabModeToggleWrap');
     const sepBtn = document.getElementById('xlsTabSeparateBtn');
@@ -899,12 +916,21 @@ class ExcelImportModalController {
     const primaryBtn = document.getElementById('xlsPrimaryConfirmBtn');
     const timeModeWrap = document.getElementById('xlsMergeTimeModeWrap');
     const timeModeSelect = document.getElementById('xlsMergeTimeModeSelect') as HTMLSelectElement | null;
+    const defaultResample = this.shouldDefaultResample();
 
     if (this.mode === 'main') {
       toggleWrap?.classList.remove('hidden');
       origBtn?.classList.remove('hidden');
-      if (origBtn) origBtn.innerText = '按原始加载';
-      if (primaryBtn) primaryBtn.innerText = '加载并重采样';
+      if (origBtn) {
+        origBtn.innerText = '按原始加载';
+        origBtn.classList.toggle('wvp-btn-primary', !defaultResample);
+        origBtn.classList.toggle('wvp-btn', defaultResample);
+      }
+      if (primaryBtn) {
+        primaryBtn.innerText = '加载并重采样';
+        primaryBtn.classList.toggle('wvp-btn-primary', defaultResample);
+        primaryBtn.classList.toggle('wvp-btn', !defaultResample);
+      }
       timeModeWrap?.classList.toggle('hidden', this.tabDisposition !== 'merge');
       if (timeModeSelect) timeModeSelect.value = this.timeAlignment;
       if (hintEl) {
@@ -925,14 +951,26 @@ class ExcelImportModalController {
       timeModeWrap?.classList.add('hidden');
       toggleWrap?.classList.add('hidden');
       origBtn?.classList.remove('hidden');
-      if (origBtn) origBtn.innerText = '按原始加入对比';
-      if (primaryBtn) primaryBtn.innerText = '重采样并加入对比';
+      if (origBtn) {
+        origBtn.innerText = '按原始加入对比';
+        origBtn.classList.toggle('wvp-btn-primary', !defaultResample);
+        origBtn.classList.toggle('wvp-btn', defaultResample);
+      }
+      if (primaryBtn) {
+        primaryBtn.innerText = '重采样并加入对比';
+        primaryBtn.classList.toggle('wvp-btn-primary', defaultResample);
+        primaryBtn.classList.toggle('wvp-btn', !defaultResample);
+      }
       if (hintEl) hintEl.innerText = '所选工作表通道将直接加入当前对比组队列，不新建主标签页';
     } else {
       timeModeWrap?.classList.add('hidden');
       toggleWrap?.classList.add('hidden');
       origBtn?.classList.add('hidden');
-      if (primaryBtn) primaryBtn.innerText = '确认并开始批量测量';
+      if (primaryBtn) {
+        primaryBtn.innerText = '确认并开始批量测量';
+        primaryBtn.classList.add('wvp-btn-primary');
+        primaryBtn.classList.remove('wvp-btn');
+      }
       if (hintEl) hintEl.innerText = '所有已勾选的 Excel 工作表将统一纳入批量测量';
     }
   }

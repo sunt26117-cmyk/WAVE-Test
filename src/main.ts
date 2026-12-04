@@ -10,6 +10,7 @@ import { runAllTests } from './tests/testSuite';
 import { TabState, WaveformChannel, CursorMode, MeasurementGate, MeasurementMetricKey, ThemeId, CustomMeasurementUnitType, FFTSpanMode } from './types/models';
 import { formatEng, formatMeasurementMetricValue, getTimeBoundsForView, isComputedChannel } from './engine/canvasRenderer';
 import { formatScopeCoordinate } from './modules/scopeAxis';
+import { computeEditCursorShiftDeltas } from './modules/scopeUxHelpers';
 import { ScopeCursorPicker } from './modules/scopeCursorPicker';
 import { selectXYPair } from './modules/scopeAnalysisViews';
 import { getSavedThemeId, resolveChannelTextColor, THEME_PRESETS } from './modules/themeManager';
@@ -252,6 +253,8 @@ function ensureFocDynoMounted(): Promise<void> {
   return focDynoMountPromise;
 }
 
+let lastFocStatusText: string = '[FOC 测功台] 就绪';
+
 function switchWorkspace(target: 'scope' | 'focDyno') {
   activeWorkspace = target;
   if (target === 'focDyno') scopeCursorPicker?.cancel();
@@ -271,8 +274,11 @@ function switchWorkspace(target: 'scope' | 'focDyno') {
   wsDynoBtn?.setAttribute('aria-pressed', !isScope ? 'true' : 'false');
 
   if (isScope) {
+    app?.refreshStatusBar();
     requestAnimationFrame(() => app?.handleResize());
   } else {
+    const statusEl = document.getElementById('statusBarContent');
+    if (statusEl) statusEl.innerText = lastFocStatusText;
     void ensureFocDynoMounted().then(() => {
       window.dispatchEvent(new CustomEvent('wvp-workspace-shown'));
     });
@@ -373,6 +379,17 @@ window.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  window.addEventListener('wvp-foc-status-update', (ev: Event) => {
+    const text = (ev as CustomEvent<{ text?: string }>).detail?.text;
+    if (typeof text === 'string' && text.trim()) {
+      lastFocStatusText = text.trim();
+      if (activeWorkspace === 'focDyno') {
+        const statusEl = document.getElementById('statusBarContent');
+        if (statusEl) statusEl.innerText = lastFocStatusText;
+      }
+    }
+  });
+
   window.addEventListener('wvp-open-measure-channel', (ev: Event) => {
     const channelId = (ev as CustomEvent<{ channelId?: string }>).detail?.channelId;
     if (activeWorkspace !== 'scope') {
@@ -387,7 +404,7 @@ window.addEventListener('DOMContentLoaded', () => {
   initDelayedTooltips(400);
   installGlobalSelectTooltipSync();
 
-  // Right-panel collapsible accordions with localStorage persistence
+  // Right-panel collapsible accordions with localStorage persistence (honoring data-default-collapsed)
   const accordionStorageKey = 'wvp_right_accordions_v1';
   let savedAccordions: Record<string, boolean> = {};
   try {
@@ -398,7 +415,9 @@ window.addEventListener('DOMContentLoaded', () => {
   }
   document.querySelectorAll('.wvp-accordion-section[data-accordion-key]').forEach((sec) => {
     const key = sec.getAttribute('data-accordion-key') || '';
-    if (key && savedAccordions[key] === true) {
+    if (key && Object.prototype.hasOwnProperty.call(savedAccordions, key)) {
+      sec.classList.toggle('is-collapsed', savedAccordions[key] === true);
+    } else if (sec.getAttribute('data-default-collapsed') === 'true') {
       sec.classList.add('is-collapsed');
     }
     const header = sec.querySelector('.wvp-accordion-header');
@@ -457,8 +476,16 @@ window.addEventListener('DOMContentLoaded', () => {
       lastSyncedTabId = tabId;
       syncLtspiceWatchUI();
       filterCtrl?.syncIfOpen();
+      if (tab && isToolPanelVisible('waveformEditModal')) {
+        populateWaveformEditModalChannels(tab);
+      }
     }
     syncMeasureModalIfOpen(tab);
+    syncWaveformEditModalIfOpen(tab);
+  });
+  window.addEventListener('wvp-scope-cursor-sync', (ev: Event) => {
+    const tab = (ev as CustomEvent<{ tab?: TabState | null }>).detail?.tab ?? app.getActiveTab();
+    syncWaveformEditModalIfOpen(tab);
   });
   window.addEventListener('wvp-drawer-panel-shown', (ev: Event) => {
     const id = (ev as CustomEvent<{ id?: string }>).detail?.id;
@@ -466,6 +493,9 @@ window.addEventListener('DOMContentLoaded', () => {
       syncMeasureModalIfOpen(app.getActiveTab(), true);
     } else if (id === 'compareModal') {
       syncOpenComparePanel();
+    } else if (id === 'waveformEditModal') {
+      const tab = app.getActiveTab();
+      if (tab) syncWaveformEditModalState(tab);
     }
   });
   window.addEventListener('wvp-scope-tabs-change', syncOpenComparePanel);
@@ -582,9 +612,20 @@ function bindToolbarActions() {
   document.getElementById('freqModeBtn')?.addEventListener('click', () => app.setPlotMode('frequency'));
   document.getElementById('xyModeBtn')?.addEventListener('click', () => app.setPlotMode('xy'));
 
-  // Layout Mode: Overlap vs Separate
-  document.getElementById('overlapViewBtn')?.addEventListener('click', () => app.setSeparateView(false));
-  document.getElementById('separateViewBtn')?.addEventListener('click', () => app.setSeparateView(true));
+  // Layout Mode: Overlap | Unit-Group | Separate
+  document.getElementById('overlapViewBtn')?.addEventListener('click', () => app.setLayoutMode('overlap'));
+  document.getElementById('unitGroupViewBtn')?.addEventListener('click', () => app.setLayoutMode('unit-group'));
+  document.getElementById('separateViewBtn')?.addEventListener('click', () => app.setLayoutMode('separate'));
+
+  // Canvas top-left legend toggle (hidden by default)
+  document.getElementById('toggleCanvasLegendChk')?.addEventListener('change', (e) => {
+    app.setShowCanvasLegend(Boolean((e.target as HTMLInputElement)?.checked));
+  });
+
+  // Permanent Quick Measurements "More" link
+  document.getElementById('quickMeasMoreBtn')?.addEventListener('click', () => {
+    document.getElementById('openMeasureModalBtn')?.click();
+  });
 
   // Render Mode: Vector | Sin(x)/x | Dots | Vector+Markers
   document.getElementById('renderModeVectorBtn')?.addEventListener('click', () => app.setRenderMode('vector'));
@@ -1044,7 +1085,7 @@ function bindModals() {
     if (shouldTriggerImportEnterConfirm(e)) {
       e.preventDefault();
       e.stopPropagation();
-      app.confirmCsvImport(true);
+      app.confirmCsvImport(app.getCsvDefaultResample());
     }
   });
 
@@ -1398,7 +1439,37 @@ function bindModals() {
     }
   });
 
-  // Waveform Edit & Ref Modal
+  // Waveform Edit & Time-Alignment Modal
+  let editModalScope: 'global' | 'local' = 'global';
+  const setEditModalScope = (nextScope: 'global' | 'local') => {
+    editModalScope = nextScope;
+    const gBtn = document.getElementById('editScopeGlobalBtn');
+    const lBtn = document.getElementById('editScopeLocalBtn');
+    const gFields = document.getElementById('editGlobalFields');
+    const lFields = document.getElementById('editLocalFields');
+    const rangeBar = document.getElementById('editLocalRangeBar');
+    const isLocal = nextScope === 'local';
+    gFields?.classList.toggle('hidden', isLocal);
+    lFields?.classList.toggle('hidden', !isLocal);
+    rangeBar?.classList.toggle('hidden', !isLocal);
+    if (gBtn) {
+      gBtn.setAttribute('aria-selected', String(!isLocal));
+      gBtn.className = !isLocal
+        ? 'px-2.5 py-0.5 rounded-[2px] font-medium cursor-pointer transition-colors bg-elevated text-fg shadow-xs'
+        : 'px-2.5 py-0.5 rounded-[2px] font-medium cursor-pointer transition-colors text-fg-muted hover:text-fg';
+    }
+    if (lBtn) {
+      lBtn.setAttribute('aria-selected', String(isLocal));
+      lBtn.className = isLocal
+        ? 'px-2.5 py-0.5 rounded-[2px] font-medium cursor-pointer transition-colors bg-elevated text-fg shadow-xs'
+        : 'px-2.5 py-0.5 rounded-[2px] font-medium cursor-pointer transition-colors text-fg-muted hover:text-fg';
+    }
+    const tab = app.getActiveTab();
+    if (tab) syncWaveformEditModalState(tab);
+  };
+  document.getElementById('editScopeGlobalBtn')?.addEventListener('click', () => setEditModalScope('global'));
+  document.getElementById('editScopeLocalBtn')?.addEventListener('click', () => setEditModalScope('local'));
+
   const closeEditModal = () => {
     document.getElementById('waveformEditModal')!.style.display = 'none';
   };
@@ -1408,15 +1479,26 @@ function bindModals() {
     const tab = app.getActiveTab();
     if (tab) syncWaveformEditModalState(tab);
   });
-  document.getElementById('editApplyGlobalOffsetBtn')?.addEventListener('click', () => {
+
+  const applyManualOffset = (scope: 'global' | 'local', mode: 'up' | 'down' | 'signed') => {
     const tab = app.getActiveTab();
     const chId = (document.getElementById('editModalChannelSelect') as HTMLSelectElement)?.value;
-    const val = parseFloat((document.getElementById('editGlobalOffsetInput') as HTMLInputElement)?.value || '0');
-    if (tab && chId && isFinite(val)) {
+    const inputId = scope === 'global' ? 'editGlobalOffsetInput' : 'editLocalOffsetInput';
+    const raw = parseFloat((document.getElementById(inputId) as HTMLInputElement)?.value || '0');
+    if (!tab || !chId || !isFinite(raw) || raw === 0) return;
+    const val = mode === 'signed' ? raw : mode === 'up' ? Math.abs(raw) : -Math.abs(raw);
+    if (scope === 'global') {
       app.applyChannelGlobalEdit(chId, { type: 'offset', value: val });
-      syncWaveformEditModalState(tab);
+    } else {
+      app.applyChannelLocalEdit(chId, { type: 'offset', value: val });
     }
-  });
+    syncWaveformEditModalState(tab);
+  };
+  document.getElementById('editApplyGlobalOffsetBtn')?.addEventListener('click', () => applyManualOffset('global', 'up'));
+  document.getElementById('editGlobalOffsetDownBtn')?.addEventListener('click', () => applyManualOffset('global', 'down'));
+  document.getElementById('editApplyLocalOffsetBtn')?.addEventListener('click', () => applyManualOffset('local', 'up'));
+  document.getElementById('editLocalOffsetDownBtn')?.addEventListener('click', () => applyManualOffset('local', 'down'));
+
   document.getElementById('editApplyGlobalGainBtn')?.addEventListener('click', () => {
     const tab = app.getActiveTab();
     const chId = (document.getElementById('editModalChannelSelect') as HTMLSelectElement)?.value;
@@ -1441,15 +1523,6 @@ function bindModals() {
     const val = parseFloat((document.getElementById('editLocalFlattenInput') as HTMLInputElement)?.value || '0');
     if (tab && chId && isFinite(val)) {
       app.applyChannelLocalEdit(chId, { type: 'flatten', value: val });
-      syncWaveformEditModalState(tab);
-    }
-  });
-  document.getElementById('editApplyLocalOffsetBtn')?.addEventListener('click', () => {
-    const tab = app.getActiveTab();
-    const chId = (document.getElementById('editModalChannelSelect') as HTMLSelectElement)?.value;
-    const val = parseFloat((document.getElementById('editLocalOffsetInput') as HTMLInputElement)?.value || '0');
-    if (tab && chId && isFinite(val)) {
-      app.applyChannelLocalEdit(chId, { type: 'offset', value: val });
       syncWaveformEditModalState(tab);
     }
   });
@@ -1488,6 +1561,11 @@ function bindModals() {
       app.draw();
     }
   });
+  document.getElementById('editUndoStepBtn')?.addEventListener('click', () => {
+    app.undo();
+    const tab = app.getActiveTab();
+    if (tab) syncWaveformEditModalState(tab);
+  });
   document.getElementById('editRevertRefBtn')?.addEventListener('click', () => {
     const tab = app.getActiveTab();
     const chId = (document.getElementById('editModalChannelSelect') as HTMLSelectElement)?.value;
@@ -1497,44 +1575,98 @@ function bindModals() {
     }
   });
 
-  // Golden Reference Tolerance Envelope Controls inside Edit/Ref Modal
-  const syncGoldenFromUI = (captureNewRef: boolean = false) => {
+  // Bind Enter key inside numeric inputs (offset uses exact signed value; others click apply)
+  document.getElementById('editGlobalOffsetInput')?.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Enter') { e.preventDefault(); applyManualOffset('global', 'signed'); }
+  });
+  document.getElementById('editLocalOffsetInput')?.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (e.key === 'Enter') { e.preventDefault(); applyManualOffset('local', 'signed'); }
+  });
+  const bindEnterClick = (inputId: string, btnId: string) => {
+    document.getElementById(inputId)?.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        (document.getElementById(btnId) as HTMLButtonElement | null)?.click();
+      }
+    });
+  };
+  bindEnterClick('editGlobalGainInput', 'editApplyGlobalGainBtn');
+  bindEnterClick('editSmoothWindowInput', 'editApplySmoothBtn');
+  bindEnterClick('editLocalFlattenInput', 'editApplyLocalFlattenBtn');
+  bindEnterClick('editLocalGainInput', 'editApplyLocalGainBtn');
+
+  // Unified Y-Cursor 1-Click Vertical Shift (acts on active Global or Local scope)
+  const enableYCursorForEdit = () => {
+    const tab = app.getActiveTab();
+    if (!tab) return;
+    const chId = (document.getElementById('editModalChannelSelect') as HTMLSelectElement)?.value || tab.activeChannelId || tab.drawOrder[0];
+    if (chId && tab.channels[chId]) {
+      tab.cursors.trackingChannel = chId;
+    }
+    const deltas = computeEditCursorShiftDeltas(tab, chId);
+    const nextMode: CursorMode = editModalScope === 'local' || deltas.cursorMode === 'x' || deltas.cursorMode === 'xy' || deltas.cursorMode === 'track'
+      ? 'xy'
+      : 'y';
+    app.setCursorMode(nextMode);
+    syncWaveformEditModalState(tab);
+    app.showToast(
+      nextMode === 'xy'
+        ? '已开启 X+Y 游标，调整 X1/X2 范围与 Y1/Y2 间距后可一键按 ΔY 平移。'
+        : '已开启 Y 游标，拖动 Y1 / Y2 定好高度差后可一键按 ΔY 上下平移。',
+      'info'
+    );
+  };
+  const applyYCursorShift = (direction: 1 | -1) => {
     const tab = app.getActiveTab();
     const chId = (document.getElementById('editModalChannelSelect') as HTMLSelectElement)?.value;
     if (!tab || !chId || !tab.channels[chId]) return;
-    const enChk = document.getElementById('goldenEnableChk') as HTMLInputElement;
-    const srcSel = document.getElementById('goldenSourceSelect') as HTMLSelectElement;
-    const modeSel = document.getElementById('goldenModeSelect') as HTMLSelectElement;
-    const tolInp = document.getElementById('goldenTolInput') as HTMLInputElement;
-
-    const srcId = srcSel?.value || chId;
-    const srcCh = tab.channels[srcId] || tab.channels[chId];
-    if (!tab.goldenBand) {
-      tab.goldenBand = { enabled: false, channelId: chId, mode: 'percent', tolerance: 5 };
+    const deltas = computeEditCursorShiftDeltas(tab, chId);
+    if (!deltas.hasY || deltas.dyAbs === null) {
+      app.showToast('请先开启并拖动 Y1 / Y2 游标确定垂直间距 ΔY。', 'warn');
+      return;
     }
-    tab.goldenBand.channelId = chId;
-    tab.goldenBand.enabled = captureNewRef ? true : !!enChk?.checked;
-    if (enChk && captureNewRef) enChk.checked = true;
-    tab.goldenBand.mode = (modeSel?.value as 'percent' | 'absolute') || 'percent';
-    tab.goldenBand.tolerance = Math.max(0.01, parseFloat(tolInp?.value || '5') || 5);
-    if (captureNewRef || !tab.goldenBand.refV || srcId !== chId) {
-      tab.goldenBand.refV = new Float32Array(srcCh.refV || srcCh.v);
-      tab.goldenBand.refT = new Float64Array(srcCh.t);
-      tab.goldenBand.refLabel = srcCh.name;
+    const offsetVal = direction * deltas.dyAbs;
+    if (editModalScope === 'global') {
+      app.applyChannelGlobalEdit(chId, { type: 'offset', value: offsetVal });
+    } else {
+      app.applyChannelLocalEdit(chId, { type: 'offset', value: offsetVal });
     }
-    app.draw();
     syncWaveformEditModalState(tab);
   };
-  document.getElementById('goldenEnableChk')?.addEventListener('change', () => syncGoldenFromUI(false));
-  document.getElementById('goldenSourceSelect')?.addEventListener('change', () => syncGoldenFromUI(true));
-  document.getElementById('goldenModeSelect')?.addEventListener('change', () => syncGoldenFromUI(false));
-  document.getElementById('goldenTolInput')?.addEventListener('change', () => syncGoldenFromUI(false));
-  document.getElementById('goldenCaptureBtn')?.addEventListener('click', () => {
-    syncGoldenFromUI(true);
-    app.showToast('已捕获当前波形作为 Golden 容差基准包络。', 'info');
-  });
+  const fillOffsetFromYCursor = () => {
+    const tab = app.getActiveTab();
+    const chId = (document.getElementById('editModalChannelSelect') as HTMLSelectElement)?.value;
+    if (!tab || !chId) return;
+    const deltas = computeEditCursorShiftDeltas(tab, chId);
+    if (!deltas.hasY || deltas.dyAbs === null) {
+      app.showToast('请先开启 Y 游标以读取 ΔY。', 'warn');
+      return;
+    }
+    const inputId = editModalScope === 'global' ? 'editGlobalOffsetInput' : 'editLocalOffsetInput';
+    const inp = document.getElementById(inputId) as HTMLInputElement | null;
+    if (inp) {
+      inp.value = String(Number(deltas.dyAbs.toPrecision(5)));
+      inp.focus();
+      inp.select();
+    }
+  };
+  document.getElementById('editEnableYCurBtn')?.addEventListener('click', enableYCursorForEdit);
+  document.getElementById('editShiftUpDyBtn')?.addEventListener('click', () => applyYCursorShift(1));
+  document.getElementById('editShiftDownDyBtn')?.addEventListener('click', () => applyYCursorShift(-1));
+  document.getElementById('editFillDyBtn')?.addEventListener('click', fillOffsetFromYCursor);
 
-  // Real-Time Proportional Δt Shift Controls inside Edit/Ref Modal
+  const enableXCursorForEdit = () => {
+    const tab = app.getActiveTab();
+    if (!tab) return;
+    const deltas = computeEditCursorShiftDeltas(tab);
+    const nextMode: CursorMode = deltas.cursorMode === 'y' || deltas.cursorMode === 'xy' ? 'xy' : 'x';
+    app.setCursorMode(nextMode);
+    syncWaveformEditModalState(tab);
+    app.showToast('已开启 X 游标，拖动 X1 / X2 定好间距后可一键左右平移 ΔX。', 'info');
+  };
+  document.getElementById('editLocalEnableXCurBtn')?.addEventListener('click', enableXCursorForEdit);
+
+  // Real-Time Proportional Δt Shift + X-Cursor 1-Click ΔX Shift Controls
   const getCheckedShiftIds = (tab: TabState): string[] => {
     const ids: string[] = [];
     document.querySelectorAll('#editShiftChannelsList .edit-shift-ch-chk:checked').forEach((el) => {
@@ -1547,6 +1679,29 @@ function bindModals() {
     }
     return ids;
   };
+  document.getElementById('editEnableXCurBtn')?.addEventListener('click', enableXCursorForEdit);
+  const shiftCheckedByXCursor = (direction: 1 | -1) => {
+    const tab = app.getActiveTab();
+    if (!tab) return;
+    const ids = getCheckedShiftIds(tab);
+    if (ids.length === 0) return;
+    const deltas = computeEditCursorShiftDeltas(tab);
+    if (!deltas.hasX || deltas.dxAbs === null) {
+      app.showToast('请先开启并拖动 X1 / X2 游标确定时间差 ΔX。', 'warn');
+      return;
+    }
+    const deltaSec = direction * deltas.dxAbs;
+    app.setChannelsTimeShift(ids, (ch) => (ch.timeShiftSec || 0) + deltaSec, true);
+    syncEditTimeShiftUI(tab, true);
+    app.showToast(
+      `已将 ${ids.length} 个通道${direction < 0 ? '向左' : '向右'}平移 ΔX = ${formatEng(deltas.dxAbs, 's', 3)}。`,
+      'info',
+      { undoable: true }
+    );
+  };
+  document.getElementById('editTimeShiftLeftDxBtn')?.addEventListener('click', () => shiftCheckedByXCursor(-1));
+  document.getElementById('editTimeShiftRightDxBtn')?.addEventListener('click', () => shiftCheckedByXCursor(1));
+
   let shiftUndoPushedForDrag = false;
   const shiftSlider = document.getElementById('editTimeShiftSlider') as HTMLInputElement | null;
   shiftSlider?.addEventListener('pointerdown', () => { shiftUndoPushedForDrag = false; });
@@ -3098,12 +3253,10 @@ function renderMeasureModalCheckboxes(tab: TabState) {
   }
 }
 
-function openWaveformEditModal(tab: TabState) {
-  const modal = document.getElementById('waveformEditModal');
-  if (!modal) return;
-
-  const chSel = document.getElementById('editModalChannelSelect') as HTMLSelectElement;
+function populateWaveformEditModalChannels(tab: TabState) {
+  const chSel = document.getElementById('editModalChannelSelect') as HTMLSelectElement | null;
   if (chSel) {
+    const prevVal = chSel.value;
     chSel.innerHTML = '';
     tab.drawOrder.forEach((id, idx) => {
       const ch = tab.channels[id];
@@ -3111,7 +3264,9 @@ function openWaveformEditModal(tab: TabState) {
       const opt = document.createElement('option');
       opt.value = id;
       opt.innerText = ch.isMath ? `[M] ${ch.name}` : `CH${idx + 1}: ${ch.name}`;
-      if (id === (tab.activeChannelId || tab.drawOrder[0])) opt.selected = true;
+      if (id === (tab.channels[prevVal] ? prevVal : tab.activeChannelId || tab.drawOrder[0])) {
+        opt.selected = true;
+      }
       chSel.appendChild(opt);
     });
   }
@@ -3122,20 +3277,25 @@ function openWaveformEditModal(tab: TabState) {
       const c = tab.channels[id];
       return c && (c.compareRole === 'ref' || id.startsWith('cmp_ref_'));
     });
+    const validIds = tab.drawOrder.filter((id) => Boolean(tab.channels[id]));
+    shiftBox.className = validIds.length <= 1
+      ? 'grid grid-cols-1 gap-1.5 max-h-28 overflow-y-auto'
+      : 'grid grid-cols-2 gap-1.5 max-h-28 overflow-y-auto';
     shiftBox.innerHTML = '';
-    tab.drawOrder.forEach((id, idx) => {
+    validIds.forEach((id, idx) => {
       const ch = tab.channels[id];
-      if (!ch) return;
       const defaultChecked = hasCompareRef
         ? ch.compareRole === 'ref' || id.startsWith('cmp_ref_')
         : id === (tab.activeChannelId || tab.drawOrder[0]);
       const lbl = document.createElement('label');
-      lbl.className = 'flex items-center gap-1.5 px-2 py-0.5 bg-[#0c0f13] border border-[#222933] rounded-xs cursor-pointer text-[11px] font-mono';
+      lbl.className = 'edit-shift-ch-cell flex items-center gap-1.5 h-7 px-2 border rounded-sm cursor-pointer text-[11px] font-mono min-w-0 transition-colors';
+      const labelText = ch.isMath ? ch.name : `CH${idx + 1} ${ch.name}`;
+      lbl.title = labelText;
       lbl.innerHTML = `
-        <input type="checkbox" class="edit-shift-ch-chk accent-cyan-400 cursor-pointer" value="${escapeHtml(id)}" ${defaultChecked ? 'checked' : ''} />
-        <span class="w-2 h-2 rounded-xs shrink-0" style="background:${escapeHtml(ch.color)}"></span>
-        <span class="text-slate-200 truncate max-w-[140px]">${ch.isMath ? '' : `CH${idx + 1}: `}${escapeHtml(ch.name)}</span>
-        <span class="edit-shift-ch-dt text-[10px] text-cyan-300 tabular-nums" data-dt-id="${escapeHtml(id)}"></span>
+        <input type="checkbox" class="edit-shift-ch-chk accent-cyan-500 cursor-pointer shrink-0" value="${escapeHtml(id)}" ${defaultChecked ? 'checked' : ''} />
+        <span class="w-1 h-3.5 rounded-[1px] shrink-0" style="background:${escapeHtml(ch.color)}"></span>
+        <span class="text-fg truncate flex-1 min-w-0">${escapeHtml(labelText)}</span>
+        <span class="edit-shift-ch-dt text-[10.5px] tabular-nums shrink-0 ml-auto" data-dt-id="${escapeHtml(id)}"></span>
       `;
       lbl.querySelector('.edit-shift-ch-chk')?.addEventListener('change', () => {
         syncEditTimeShiftUI(tab, true);
@@ -3143,17 +3303,41 @@ function openWaveformEditModal(tab: TabState) {
       shiftBox.appendChild(lbl);
     });
   }
+}
 
+function openWaveformEditModal(tab: TabState) {
+  const modal = document.getElementById('waveformEditModal');
+  if (!modal) return;
+  populateWaveformEditModalChannels(tab);
   syncWaveformEditModalState(tab);
   modal.style.display = 'flex';
 }
 
+function syncWaveformEditModalIfOpen(tab: TabState | null) {
+  if (!tab || !isToolPanelVisible('waveformEditModal')) return;
+  syncWaveformEditModalState(tab);
+}
+
 function syncEditTimeShiftUI(tab: TabState, updateSliderValue: boolean = true) {
-  document.querySelectorAll('#editShiftChannelsList .edit-shift-ch-dt').forEach((el) => {
-    const id = el.getAttribute('data-dt-id') || '';
+  document.querySelectorAll('#editShiftChannelsList .edit-shift-ch-cell').forEach((cell) => {
+    const chk = cell.querySelector('.edit-shift-ch-chk') as HTMLInputElement | null;
+    const dtEl = cell.querySelector('.edit-shift-ch-dt') as HTMLElement | null;
+    const id = chk?.value || '';
     const ch = tab.channels[id];
     const dt = ch?.timeShiftSec || 0;
-    (el as HTMLElement).innerText = Math.abs(dt) > 1e-18 ? `Δt=${formatEng(dt, 's', 2)}` : '0s';
+    const hasShift = Math.abs(dt) > 1e-18;
+    const checked = Boolean(chk?.checked);
+    cell.className = `edit-shift-ch-cell flex items-center gap-1.5 h-7 px-2 border rounded-sm cursor-pointer text-[11px] font-mono min-w-0 transition-colors ${
+      checked
+        ? 'bg-accent/10 border-accent/45'
+        : 'bg-well/60 border-line hover:bg-hover/60'
+    }`;
+    if (dtEl) {
+      dtEl.innerText = hasShift ? formatEng(dt, 's', 2) : '0s';
+      dtEl.className = `edit-shift-ch-dt text-[10.5px] tabular-nums shrink-0 ml-auto ${
+        hasShift ? 'text-accent font-semibold' : 'text-fg-muted'
+      }`;
+    }
   });
 
   const primaryCh = tab.channels[tab.activeChannelId || tab.drawOrder[0]];
@@ -3172,23 +3356,47 @@ function syncEditTimeShiftUI(tab: TabState, updateSliderValue: boolean = true) {
 
   const readout = document.getElementById('editTimeShiftReadout');
   if (readout) {
-    readout.innerText = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% · ${formatEng(refShiftSec, 's', 2)} (T_view = ${formatEng(tView, 's', 2)})`;
+    const pctStr = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
+    readout.innerText = `${formatEng(refShiftSec, 's', 2)} (${pctStr})`;
+    readout.title = `当前偏移 ${formatEng(refShiftSec, 's', 3)}（占视窗 ${pctStr}，视窗跨度 T_view = ${formatEng(tView, 's', 3)}）`;
   }
+
+  // Sync X-Cursor ΔX readout & 1-click shift buttons
+  const deltas = computeEditCursorShiftDeltas(tab, editChannel?.value);
+  const dxEl = document.getElementById('editCursorDxReadout');
+  const enableXBtn = document.getElementById('editEnableXCurBtn') as HTMLButtonElement | null;
+  const localEnableXBtn = document.getElementById('editLocalEnableXCurBtn') as HTMLButtonElement | null;
+  const leftBtn = document.getElementById('editTimeShiftLeftDxBtn') as HTMLButtonElement | null;
+  const rightBtn = document.getElementById('editTimeShiftRightDxBtn') as HTMLButtonElement | null;
+
+  if (dxEl) {
+    if (deltas.hasX && deltas.dxAbs !== null) {
+      dxEl.innerText = formatEng(deltas.dxAbs, 's', 3);
+      dxEl.className = 'font-mono text-[11px] font-semibold text-accent tabular-nums truncate';
+    } else {
+      dxEl.innerText = '未开启';
+      dxEl.className = 'font-mono text-[11px] font-medium text-fg-muted tabular-nums truncate';
+    }
+  }
+  if (enableXBtn) enableXBtn.classList.toggle('hidden', deltas.hasX);
+  if (localEnableXBtn) localEnableXBtn.classList.toggle('hidden', deltas.hasX);
+  if (leftBtn) leftBtn.disabled = !deltas.hasX;
+  if (rightBtn) rightBtn.disabled = !deltas.hasX;
 }
 
 function syncWaveformEditModalState(tab: TabState) {
-  const chSel = document.getElementById('editModalChannelSelect') as HTMLSelectElement;
+  const chSel = document.getElementById('editModalChannelSelect') as HTMLSelectElement | null;
   const ch = chSel?.value ? tab.channels[chSel.value] : tab.channels[tab.drawOrder[0]];
   if (!ch) return;
 
   const badge = document.getElementById('editModalRefBadge');
   if (badge) {
     if (ch.hasEdits && ch.refV) {
-      badge.innerText = 'Modified · Ref Locked';
-      badge.className = 'px-2 py-1 bg-rose-950/50 border border-rose-500/60 font-mono text-[11px] text-rose-200 rounded-sm';
+      badge.innerText = '● 已锁定参考';
+      badge.className = 'font-mono text-[11px] font-medium text-rose-600 dark:text-rose-300 tabular-nums shrink-0';
     } else {
-      badge.innerText = 'Original (Unmodified)';
-      badge.className = 'px-2 py-1 bg-[#0c0f13] border border-[#222933] font-mono text-[11px] text-slate-400 rounded-sm';
+      badge.innerText = '未修改';
+      badge.className = 'font-mono text-[11px] text-fg-muted tabular-nums shrink-0';
     }
   }
 
@@ -3200,52 +3408,37 @@ function syncWaveformEditModalState(tab: TabState) {
       rangeEl.innerText = `${formatEng(t1, 's', 3)} ~ ${formatEng(t2, 's', 3)}`;
     } else {
       const b = getTimeBoundsForView(tab, ch);
-      rangeEl.innerText = `View: ${formatEng(b.tStart, 's', 3)} ~ ${formatEng(b.tEnd, 's', 3)}`;
+      rangeEl.innerText = `视窗 ${formatEng(b.tStart, 's', 3)} ~ ${formatEng(b.tEnd, 's', 3)}`;
     }
   }
 
-  const showRefChk = document.getElementById('editShowRefChk') as HTMLInputElement;
-  const showDiffChk = document.getElementById('editShowDiffChk') as HTMLInputElement;
+  // Sync unified Y-Cursor ΔY readout & 1-click vertical shift buttons
+  const deltas = computeEditCursorShiftDeltas(tab, ch.id);
+  const dyText = deltas.hasY && deltas.dyAbs !== null
+    ? `${formatEng(deltas.dyAbs, deltas.yUnit || ch.unit || '', 3)}`
+    : '未开启';
+  const dyClass = deltas.hasY
+    ? 'font-mono text-[11px] font-semibold text-accent tabular-nums truncate'
+    : 'font-mono text-[11px] font-medium text-fg-muted tabular-nums truncate';
+
+  const dyEl = document.getElementById('editCursorDyLabel');
+  if (dyEl) {
+    dyEl.innerText = dyText;
+    dyEl.className = dyClass;
+  }
+
+  const enYBtn = document.getElementById('editEnableYCurBtn') as HTMLButtonElement | null;
+  if (enYBtn) enYBtn.classList.toggle('hidden', deltas.hasY);
+
+  ['editShiftDownDyBtn', 'editShiftUpDyBtn', 'editFillDyBtn'].forEach((btnId) => {
+    const btn = document.getElementById(btnId) as HTMLButtonElement | null;
+    if (btn) btn.disabled = !deltas.hasY;
+  });
+
+  const showRefChk = document.getElementById('editShowRefChk') as HTMLInputElement | null;
+  const showDiffChk = document.getElementById('editShowDiffChk') as HTMLInputElement | null;
   if (showRefChk) showRefChk.checked = ch.showRef !== false;
   if (showDiffChk) showDiffChk.checked = !!ch.showDiff;
-
-  // Golden Tolerance Reference controls sync
-  const gSrcSel = document.getElementById('goldenSourceSelect') as HTMLSelectElement | null;
-  if (gSrcSel) {
-    gSrcSel.innerHTML = '';
-    tab.drawOrder.forEach((id, idx) => {
-      const c = tab.channels[id];
-      if (!c) return;
-      const opt = document.createElement('option');
-      opt.value = id;
-      opt.innerText = `Ref: CH${idx + 1} ${c.name}`;
-      if (id === (tab.goldenBand?.channelId || ch.id)) opt.selected = true;
-      gSrcSel.appendChild(opt);
-    });
-  }
-  const gEnChk = document.getElementById('goldenEnableChk') as HTMLInputElement | null;
-  const gModeSel = document.getElementById('goldenModeSelect') as HTMLSelectElement | null;
-  const gTolInp = document.getElementById('goldenTolInput') as HTMLInputElement | null;
-  const gReadout = document.getElementById('goldenEvalReadout');
-  if (gEnChk) gEnChk.checked = !!(tab.goldenBand?.enabled && tab.goldenBand.channelId === ch.id);
-  if (gModeSel && tab.goldenBand) gModeSel.value = tab.goldenBand.mode;
-  if (gTolInp && tab.goldenBand) gTolInp.value = String(tab.goldenBand.tolerance);
-  const gEval = app.getGoldenEvaluation(tab);
-  if (gReadout) {
-    if (!gEval || tab.goldenBand?.channelId !== ch.id) {
-      gReadout.innerText = 'Disabled';
-      gReadout.className = 'font-mono text-[11px] text-slate-400 tabular-nums';
-    } else if (gEval.status === 'PASS') {
-      gReadout.innerText = `PASS (Max dev ${formatEng(gEval.maxDeviation, ch.unit, 2)} · Cov ${gEval.coveragePct.toFixed(0)}%)`;
-      gReadout.className = 'font-mono text-[11px] text-emerald-400 font-semibold tabular-nums';
-    } else if (gEval.status === 'FAIL') {
-      gReadout.innerText = `FAIL · ${gEval.violationCount} pts out (Max ${formatEng(gEval.maxDeviation, ch.unit, 2)} · Cov ${gEval.coveragePct.toFixed(0)}%)`;
-      gReadout.className = 'font-mono text-[11px] text-red-400 font-semibold tabular-nums';
-    } else {
-      gReadout.innerText = `${gEval.status} · Cov ${gEval.coveragePct.toFixed(0)}%${gEval.invalidReason ? ` (${gEval.invalidReason})` : ''}`;
-      gReadout.className = 'font-mono text-[11px] text-amber-300 font-semibold tabular-nums';
-    }
-  }
 
   syncEditTimeShiftUI(tab, true);
 }

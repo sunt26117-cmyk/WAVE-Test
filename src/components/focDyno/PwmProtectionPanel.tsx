@@ -4,19 +4,35 @@ import { getAllSoaPresets } from '../../modules/dynamicSoa';
 import type { MotorParams } from '../../modules/focDyno/motorPhysics';
 import { evaluatePwmTiming, evaluateShutdownSoa } from '../../modules/focDyno/pwmTiming';
 import type { TabState } from '../../types/models';
+import type { ScopeReadTargetKind } from '../../modules/scopeReadoutHelper';
+import { ScopeBoundNumberField, useScopeFieldBindings } from './ScopeBoundNumberField';
 
-const timingFields = [
-  ['fswKhz', 'PWM 频率 (kHz)'],
-  ['dutyA', 'A 相占空比 (%)'],
-  ['dutyB', 'B 相占空比 (%)'],
-  ['dutyC', 'C 相占空比 (%)'],
-  ['deadUs', '死区 (µs)'],
-  ['propagationUs', '开关与驱动延迟 (µs)'],
-  ['settlingUs', '消隐与采样链建立 (µs)'],
-  ['apertureUs', 'ADC 采集时间 (µs)'],
-  ['minPulseUs', '驱动器最小脉宽 (µs)'],
-  ['bootstrapRefreshUs', '自举最短刷新 (µs)'],
-] as const;
+interface TimingFieldDef {
+  key: keyof typeof INITIAL_TIMING;
+  label: string;
+  scope?: {
+    fieldId: string;
+    kind: ScopeReadTargetKind;
+    targetUnit: string;
+    step: number;
+    min?: number;
+    max?: number;
+    precision: number;
+  };
+}
+
+const timingFields: readonly TimingFieldDef[] = [
+  { key: 'fswKhz', label: 'PWM 频率 (kHz)', scope: { fieldId: 'tab5.fswKhz', kind: 'frequency', targetUnit: 'kHz', step: 1, min: 0.01, precision: 2 } },
+  { key: 'dutyA', label: 'A 相占空比 (%)', scope: { fieldId: 'tab5.dutyA', kind: 'duty', targetUnit: '%', step: 1, min: 0, max: 100, precision: 2 } },
+  { key: 'dutyB', label: 'B 相占空比 (%)', scope: { fieldId: 'tab5.dutyB', kind: 'duty', targetUnit: '%', step: 1, min: 0, max: 100, precision: 2 } },
+  { key: 'dutyC', label: 'C 相占空比 (%)', scope: { fieldId: 'tab5.dutyC', kind: 'duty', targetUnit: '%', step: 1, min: 0, max: 100, precision: 2 } },
+  { key: 'deadUs', label: '死区 (µs)', scope: { fieldId: 'tab5.deadUs', kind: 'duration', targetUnit: 'µs', step: 0.05, min: 0, precision: 3 } },
+  { key: 'propagationUs', label: '开关与驱动延迟 (µs)' },
+  { key: 'settlingUs', label: '消隐与采样链建立 (µs)' },
+  { key: 'apertureUs', label: 'ADC 采集时间 (µs)' },
+  { key: 'minPulseUs', label: '驱动器最小脉宽 (µs)' },
+  { key: 'bootstrapRefreshUs', label: '自举最短刷新 (µs)' },
+];
 
 const INITIAL_TIMING = {
   fswKhz: '20',
@@ -47,6 +63,7 @@ export interface PwmProtectionPanelProps {
 }
 
 export function PwmProtectionPanel({ scopeTab, motorParams }: PwmProtectionPanelProps) {
+  const { clearBindings } = useScopeFieldBindings();
   const [timing, setTiming] = useState(INITIAL_TIMING);
   const [adcTriggers, setAdcTriggers] = useState(['', '']);
   const [vdsId, setVdsId] = useState('');
@@ -88,6 +105,7 @@ export function PwmProtectionPanel({ scopeTab, motorParams }: PwmProtectionPanel
 
   const handleSyncFromMotorParams = () => {
     if (!motorParams) return;
+    clearBindings(['tab5.fswKhz', 'tab5.deadUs']);
     setTiming((prev) => ({
       ...prev,
       fswKhz: String(Number(motorParams.fSwKhz.toFixed(2))),
@@ -96,6 +114,7 @@ export function PwmProtectionPanel({ scopeTab, motorParams }: PwmProtectionPanel
   };
 
   const handleResetDemo = () => {
+    clearBindings(['tab5.fswKhz', 'tab5.dutyA', 'tab5.dutyB', 'tab5.dutyC', 'tab5.deadUs']);
     setTiming(INITIAL_TIMING);
     setAdcTriggers(['', '']);
   };
@@ -236,16 +255,33 @@ export function PwmProtectionPanel({ scopeTab, motorParams }: PwmProtectionPanel
 
         {/* Compact Parameter Grid directly on dyno-card surface (matching Tabs 03 & 04) */}
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5 text-xs">
-          {timingFields.map(([key, label]) => (
+          {timingFields.map(({ key, label, scope }) => (
             <label key={key} className="block min-w-0">
               <span className="mb-1 block text-[11px] dyno-text-muted">{label}</span>
-              <input
-                className={inputClass}
-                type="number"
-                step="any"
-                value={timing[key]}
-                onChange={(event) => setTiming({ ...timing, [key]: event.target.value })}
-              />
+              {scope ? (
+                <ScopeBoundNumberField
+                  fieldId={scope.fieldId}
+                  label={label}
+                  kind={scope.kind}
+                  targetUnit={scope.targetUnit}
+                  value={parseNum(timing[key])}
+                  step={scope.step}
+                  min={scope.min}
+                  max={scope.max}
+                  precision={scope.precision}
+                  ariaLabel={label}
+                  onChange={(val) => setTiming((prev) => ({ ...prev, [key]: String(val) }))}
+                  className={inputClass}
+                />
+              ) : (
+                <input
+                  className={inputClass}
+                  type="number"
+                  step="any"
+                  value={timing[key]}
+                  onChange={(event) => setTiming((prev) => ({ ...prev, [key]: event.target.value }))}
+                />
+              )}
             </label>
           ))}
         </div>

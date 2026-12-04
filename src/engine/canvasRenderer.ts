@@ -40,6 +40,7 @@ import { GoldenEvaluationResult } from '../modules/anomalyScanner';
 import { resolveChannelTextColor } from '../modules/themeManager';
 import { buildScopeAxis, formatScopeCoordinate, type ScopeAxis, type ScopeAxisAnchor } from '../modules/scopeAxis';
 import { getTextAnnotationLayout } from '../modules/annotationHitTest';
+import { resolveTabLayoutMode } from '../modules/scopeUxHelpers';
 
 export type { PlotArea, SubplotRect };
 
@@ -373,9 +374,9 @@ export function computeRequiredLeftMargin(
       const visibleChs = tab.drawOrder
         .map((id) => tab.channels[id])
         .filter((c) => c && c.visible);
-      const separate = tab.separateView && visibleChs.length > 1;
+      const isMultiPane = resolveTabLayoutMode(tab) !== 'overlap' && visibleChs.length > 1;
       const activeCh = resolveVisibleYAxisChannel(tab, visibleChs);
-      for (const ch of separate ? visibleChs : activeCh ? [activeCh] : []) {
+      for (const ch of isMultiPane ? visibleChs : activeCh ? [activeCh] : []) {
         ensureChannelScaleOffset(ch);
         syncChannelBoundsFromScaleOffset(ch);
         const axis = buildScopeAxis(ch.vMin, ch.vMax, ch.unit, VERTICAL_DIVISIONS, tab.scopeAxisMode);
@@ -472,9 +473,10 @@ export function getChannelPlotArea(tab: TabState, channelId: string, p: PlotArea
   const visibleChs = tab.drawOrder
     .map((id) => tab.channels[id])
     .filter((c) => c && c.visible);
-  if (!tab.separateView || visibleChs.length <= 1) return p;
+  const layoutMode = resolveTabLayoutMode(tab);
+  if (layoutMode === 'overlap' || visibleChs.length <= 1) return p;
 
-  const rects = getSubplotRects(p, visibleChs, true);
+  const rects = getSubplotRects(p, visibleChs, tab.separateView, layoutMode);
   const found = rects.find((r) => r.channel.id === channelId);
   return found ? found.area : p;
 }
@@ -987,7 +989,7 @@ export function getGndHandlePositions(p: PlotArea, tab: TabState): GndHandlePosi
     .filter((c) => c && c.visible);
   if (visibleChs.length === 0) return [];
 
-  const rects = getSubplotRects(p, visibleChs, tab.separateView);
+  const rects = getSubplotRects(p, visibleChs, tab.separateView, resolveTabLayoutMode(tab));
   const handles: GndHandlePosition[] = [];
 
   rects.forEach((rect) => {
@@ -1032,7 +1034,7 @@ export function drawGndMarkers(
 
   const yAxisCh = resolveVisibleYAxisChannel(tab);
   const topGndId =
-    tab.separateView && handles.length > 1
+    resolveTabLayoutMode(tab) === 'separate' && handles.length > 1
       ? tab.activeChannelId
       : tab.activeChannelId ?? yAxisCh?.id;
   const orderedHandles = orderChannelsActiveLast(handles, topGndId, (h) => h.channelId);
@@ -1905,12 +1907,25 @@ export function drawAxisLabels(
     .map((id) => tab.channels[id])
     .filter((c) => c && c.visible);
 
-  if (tab.separateView && visibleChs.length > 1) {
-    // Separate mode: Each subplot gets its own exact Y-axis graduation & telemetry header
-    const rects = getSubplotRects(p, visibleChs, true);
-    rects.forEach((rect) => {
-      const ch = rect.channel;
-      const area = rect.area;
+  const layoutMode = resolveTabLayoutMode(tab);
+  const rects = getSubplotRects(p, visibleChs, tab.separateView, layoutMode);
+  const paneCount = rects[0]?.paneCount ?? 1;
+
+  if (paneCount > 1) {
+    // Multi-pane mode (Unit-grouped or Separate): each pane renders its own Y-axis & corner header
+    const paneMap = new Map<number, SubplotRect[]>();
+    for (const r of rects) {
+      const pIdx = r.paneIndex ?? r.index;
+      const list = paneMap.get(pIdx);
+      if (list) list.push(r);
+      else paneMap.set(pIdx, [r]);
+    }
+
+    paneMap.forEach((paneRects) => {
+      const activeInPane = paneRects.find((r) => r.channel.id === tab.activeChannelId);
+      const repRect = activeInPane || paneRects[0];
+      const ch = repRect.channel;
+      const area = repRect.area;
       ensureChannelScaleOffset(ch);
       syncChannelBoundsFromScaleOffset(ch);
 
@@ -1924,41 +1939,70 @@ export function drawAxisLabels(
         ctx.fillText(tick.label, area.x - 20, y + 3, area.x - 24);
       }
 
-      // Per-subplot corner channel header
-      const chIdx = tab.drawOrder.indexOf(ch.id);
-      const computed = isComputedChannel(ch);
-      const tag = computed ? `[${ch.derivedBadge || 'fx'}]` : `CH${chIdx + 1}`;
-      const grpPrefix = ch.compareGroupName ? `[${ch.compareGroupName}] ` : '';
-      const flags = `${ch.coupling || 'DC'}${ch.inverted ? ' · INV' : ''}`;
-      const header = `${scopeYAxisLegend(yAxis, tag)} · ${grpPrefix}${ch.name} · ${flags}`;
-
-      ctx.font = yAxis.offset === null ? '600 10px "JetBrains Mono", monospace' : '700 11px "JetBrains Mono", monospace';
-      const tw = Math.min(ctx.measureText(header).width, Math.max(10, area.width - 24));
       const hx = area.x + 6;
       const hy = area.y + 4;
-      ctx.fillStyle = theme.hudBg;
-      ctx.fillRect(hx, hy, tw + 12, 16);
-      ctx.strokeStyle = ch.compareGroupColor || (ch.id === tab.activeChannelId ? ch.color : theme.hudBorder);
-      ctx.lineWidth = 1;
-      ctx.strokeRect(hx, hy, tw + 12, 16);
-      if (ch.compareGroupColor) {
-        ctx.fillStyle = ch.compareGroupColor;
-        ctx.fillRect(hx, hy, 3, 16);
-      } else if (computed) {
-        ctx.save();
-        ctx.strokeStyle = ch.color;
-        ctx.setLineDash([4, 2]);
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(hx + 2, hy + 15);
-        ctx.lineTo(hx + tw + 10, hy + 15);
-        ctx.stroke();
-        ctx.restore();
-      }
 
-      ctx.textAlign = 'left';
-      ctx.fillStyle = axisColor;
-      ctx.fillText(header, hx + 6, hy + 11, tw);
+      if (paneRects.length === 1) {
+        // Single-channel subplot corner header
+        const chIdx = tab.drawOrder.indexOf(ch.id);
+        const computed = isComputedChannel(ch);
+        const tag = computed ? `[${ch.derivedBadge || 'fx'}]` : `CH${chIdx + 1}`;
+        const grpPrefix = ch.compareGroupName ? `[${ch.compareGroupName}] ` : '';
+        const flags = `${ch.coupling || 'DC'}${ch.inverted ? ' · INV' : ''}`;
+        const header = `${scopeYAxisLegend(yAxis, tag)} · ${grpPrefix}${ch.name} · ${flags}`;
+
+        ctx.font = yAxis.offset === null ? '600 10px "JetBrains Mono", monospace' : '700 11px "JetBrains Mono", monospace';
+        const tw = Math.min(ctx.measureText(header).width, Math.max(10, area.width - 24));
+        ctx.fillStyle = theme.hudBg;
+        ctx.fillRect(hx, hy, tw + 12, 16);
+        ctx.strokeStyle = ch.compareGroupColor || (ch.id === tab.activeChannelId ? ch.color : theme.hudBorder);
+        ctx.lineWidth = 1;
+        ctx.strokeRect(hx, hy, tw + 12, 16);
+        if (ch.compareGroupColor) {
+          ctx.fillStyle = ch.compareGroupColor;
+          ctx.fillRect(hx, hy, 3, 16);
+        } else if (computed) {
+          ctx.save();
+          ctx.strokeStyle = ch.color;
+          ctx.setLineDash([4, 2]);
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(hx + 2, hy + 15);
+          ctx.lineTo(hx + tw + 10, hy + 15);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = axisColor;
+        ctx.fillText(header, hx + 6, hy + 11, tw);
+      } else {
+        // Multi-channel unit-grouped pane header with color swatches per trace
+        ctx.font = '600 10px "JetBrains Mono", monospace';
+        const scaleMeta = scopeYAxisLegend(yAxis, repRect.paneLabel || ch.unit || '分组');
+        const namesJoined = paneRects.map((r) => r.channel.name).join(' / ');
+        const fullText = `${scaleMeta} · ${namesJoined}`;
+        const swatchStripW = paneRects.length * 8 + 4;
+        const maxTextW = Math.max(20, area.width - 28 - swatchStripW);
+        const tw = Math.min(ctx.measureText(fullText).width, maxTextW);
+        const boxW = tw + swatchStripW + 12;
+
+        ctx.fillStyle = theme.hudBg;
+        ctx.fillRect(hx, hy, boxW, 17);
+        ctx.strokeStyle = activeInPane ? ch.color : theme.hudBorder;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(hx, hy, boxW, 17);
+
+        // Draw mini colored dots for each channel in this unit group
+        paneRects.forEach((r, i) => {
+          ctx.fillStyle = r.channel.color;
+          ctx.fillRect(hx + 6 + i * 8, hy + 5.5, 5, 6);
+        });
+
+        ctx.textAlign = 'left';
+        ctx.fillStyle = axisColor;
+        ctx.fillText(fullText, hx + 6 + swatchStripW, hy + 11.5, maxTextW);
+      }
     });
   } else {
     // Overlap / single-visible-channel mode: never display a hidden channel's Y-axis;
@@ -2009,7 +2053,9 @@ export function drawOverlapTraceLegend(
   p: PlotArea,
   theme: RenderTheme = DEFAULT_THEME
 ): number {
-  if (tab.plotMode !== 'time' || tab.separateView) return p.y + 8;
+  if (!tab.showCanvasLegend || tab.plotMode !== 'time' || resolveTabLayoutMode(tab) !== 'overlap') {
+    return p.y + 8;
+  }
 
   const visibleChs = tab.drawOrder
     .map((id) => tab.channels[id])
@@ -2100,7 +2146,7 @@ export function drawCompareGroupLegend(
   theme: RenderTheme = DEFAULT_THEME,
   yStart?: number
 ): void {
-  if (tab.plotMode !== 'time' || tab.separateView) return;
+  if (tab.plotMode !== 'time' || resolveTabLayoutMode(tab) !== 'overlap') return;
 
   const grouped = new Map<
     string,
@@ -2320,9 +2366,11 @@ export function generateWaveformSVG(
     }
   } else {
     const visibleChs = tab.drawOrder.map((id) => tab.channels[id]).filter((c) => c && c.visible);
-    const rects = getSubplotRects(p, visibleChs, tab.separateView);
+    const layoutMode = resolveTabLayoutMode(tab);
+    const rects = getSubplotRects(p, visibleChs, tab.separateView, layoutMode);
     const xAxis = getScopeXAxis(tab);
-    const separate = tab.separateView && visibleChs.length > 1;
+    const paneCount = rects[0]?.paneCount ?? 1;
+    const isMultiPane = paneCount > 1;
     const activeCh = resolveVisibleYAxisChannel(tab, visibleChs);
     const drawYAxis = (axis: ScopeAxis, area: PlotArea, ch: WaveformChannel, inside: boolean) => {
       const color = resolveChannelTextColor(ch.color, Boolean(theme.isLight));
@@ -2330,20 +2378,22 @@ export function generateWaveformSVG(
       for (const tick of visibleScopeYLabels(axis, area)) svgLabel(tick.label, area.x - (inside ? 20 : 22), area.y + (1 - tick.fraction) * area.height + 3, color, 'end');
       svgLabel(scopeYAxisLegend(axis, label), area.x + (inside ? 12 : 0), area.y + (inside ? 15 : -8), color);
     };
-    const overlapYAxis = !separate && activeCh ? getScopeYAxis(tab, activeCh) : undefined;
-    if (!separate && tab.plotMode === 'time') drawSvgGrid(p, xAxis, overlapYAxis);
+    const overlapYAxis = !isMultiPane && activeCh ? getScopeYAxis(tab, activeCh) : undefined;
+    if (!isMultiPane && tab.plotMode === 'time') drawSvgGrid(p, xAxis, overlapYAxis);
 
-    const orderedRects = separate
-      ? rects
-      : orderChannelsActiveLast(rects, tab.activeChannelId, (r) => r.channel.id);
+    const drawnPaneGrids = new Set<number>();
+    const orderedRects = orderChannelsActiveLast(rects, tab.activeChannelId, (r) => r.channel.id);
 
     orderedRects.forEach((rect) => {
       const ch = rect.channel;
       const area = rect.area;
-      const yAxis = separate ? getScopeYAxis(tab, ch) : undefined;
-      if (yAxis) {
+      const pIdx = rect.paneIndex ?? rect.index;
+      let paneYAxis: ScopeAxis | undefined;
+      if (isMultiPane && !drawnPaneGrids.has(pIdx)) {
+        drawnPaneGrids.add(pIdx);
+        paneYAxis = getScopeYAxis(tab, ch);
         parts.push(`<rect x="${area.x}" y="${area.y}" width="${area.width}" height="${area.height}" fill="none" stroke="${theme.frame || '#334155'}" stroke-width="1"/>`);
-        if (tab.plotMode === 'time') drawSvgGrid(area, xAxis, yAxis);
+        if (tab.plotMode === 'time') drawSvgGrid(area, xAxis, paneYAxis);
       }
       const { tStart, tSpan } = getTimeBoundsForView(tab, ch);
       const { startIdx, endIdx } = findTimeIndexRange(ch.t, tStart, tStart + tSpan);
@@ -2383,7 +2433,7 @@ export function generateWaveformSVG(
       const opacityAttr = computed && ch.id !== tab.activeChannelId ? ' stroke-opacity="0.88"' : '';
       parts.push(`<polyline fill="none" stroke="${ch.color}"${dashAttr}${opacityAttr} stroke-width="1.5" points="${pts.join(' ')}"/>`);
 
-      if (yAxis) drawYAxis(yAxis, area, ch, true);
+      if (paneYAxis) drawYAxis(paneYAxis, area, ch, true);
     });
 
     // SVG Time X-axis labels + Overlap Y-axis labels
@@ -2834,7 +2884,7 @@ export function drawGoldenToleranceBand(
   ctx.font = '600 10.5px "JetBrains Mono", monospace';
   const tw = ctx.measureText(statusText).width;
   const bx = area.x + 8;
-  const by = area.y + (tab.separateView ? 24 : 8);
+  const by = area.y + (resolveTabLayoutMode(tab) !== 'overlap' ? 24 : 8);
   ctx.fillStyle = isPass
     ? 'rgba(6, 78, 59, 0.88)'
     : isWarn

@@ -7,7 +7,17 @@ import {
   sampleChannelValueAtTime,
 } from '../engine/canvasRenderer';
 
-export type ScopeStatMetric = 'max' | 'min' | 'average' | 'absAverage' | 'rms' | 'vpp';
+export type ScopeStatMetric =
+  | 'max'
+  | 'min'
+  | 'average'
+  | 'absAverage'
+  | 'rms'
+  | 'vpp'
+  | 'frequency'
+  | 'dutyCycle'
+  | 'maxDutyCycle'
+  | 'minDutyCycle';
 
 export type ScopeReadTargetKind =
   | 'voltage'
@@ -16,6 +26,7 @@ export type ScopeReadTargetKind =
   | 'temperature'
   | 'power'
   | 'frequency'
+  | 'duty'
   | 'duration';
 
 export type ScopeSpeedUnitOverride = 'auto' | 'rpm' | 'krpm' | 'rad_s' | 'elec_hz';
@@ -60,7 +71,16 @@ export function initialScopeReadMode(tab: TabState | null, kind: ScopeReadTarget
 }
 
 export const SCOPE_STAT_SHORT: Record<ScopeStatMetric, string> = {
-  average: '均值', max: '最大', min: '最小', absAverage: '均值 |x|', rms: 'RMS', vpp: '峰峰值',
+  average: '均值',
+  max: '最大',
+  min: '最小',
+  absAverage: '均值 |x|',
+  rms: 'RMS',
+  vpp: '峰峰值',
+  frequency: '频率',
+  dutyCycle: '占空比',
+  maxDutyCycle: '最大占空比',
+  minDutyCycle: '最小占空比',
 };
 
 export function scopeReadoutRangeLabel(mode: ScopeFieldSourceMode, kind?: ScopeReadTargetKind): string {
@@ -117,6 +137,10 @@ export interface ScopeChannelQuickStats {
   absAverage: number | null;
   rms: number | null;
   vpp: number | null;
+  frequency: number | null;
+  dutyCycle: number | null;
+  maxDutyCycle: number | null;
+  minDutyCycle: number | null;
   error?: string;
 }
 
@@ -199,6 +223,8 @@ export function getDefaultTargetUnit(kind: ScopeReadTargetKind): string {
       return 'W';
     case 'frequency':
       return 'Hz';
+    case 'duty':
+      return '%';
     case 'duration':
       return 's';
   }
@@ -278,10 +304,16 @@ export function guessScopeChannelForKind(
     return byUnit?.id || '';
   }
   if (kind === 'frequency') {
-    const byName = channels.find((c) => /freq|f_?sw|pwm|hz|频率/i.test(c.name));
+    const byName = channels.find((c) => /freq|f_?sw|pwm|gate|vgs|hz|频率/i.test(c.name));
     if (byName) return byName.id;
     const byUnit = channels.find((c) => /^(hz|khz|mhz|ghz)$/i.test((c.unit || '').trim()));
-    return byUnit?.id || '';
+    return byUnit?.id || channels[0]?.id || '';
+  }
+  if (kind === 'duty') {
+    const byName = channels.find((c) => /duty|pwm|gate|vgs|占空比/i.test(c.name));
+    if (byName) return byName.id;
+    const byUnit = channels.find((c) => /^(%|pct|percent)$/i.test((c.unit || '').trim()));
+    return byUnit?.id || channels[0]?.id || '';
   }
   // duration
   return channels[0]?.id || '';
@@ -311,6 +343,10 @@ export function computeScopeChannelQuickStats(
     absAverage: null,
     rms: null,
     vpp: null,
+    frequency: null,
+    dutyCycle: null,
+    maxDutyCycle: null,
+    minDutyCycle: null,
     error,
   });
 
@@ -364,6 +400,10 @@ export function computeScopeChannelQuickStats(
     absAverage: res.absAverage,
     rms: res.rms,
     vpp: res.vpp,
+    frequency: res.frequency,
+    dutyCycle: res.dutyCycle,
+    maxDutyCycle: res.maxDutyCycle,
+    minDutyCycle: res.minDutyCycle,
   };
 }
 
@@ -382,6 +422,14 @@ export function pickScopeStatValue(stats: ScopeChannelQuickStats, metric: ScopeS
       return stats.rms;
     case 'vpp':
       return stats.vpp;
+    case 'frequency':
+      return stats.frequency;
+    case 'dutyCycle':
+      return stats.dutyCycle;
+    case 'maxDutyCycle':
+      return stats.maxDutyCycle;
+    case 'minDutyCycle':
+      return stats.minDutyCycle;
     default:
       return null;
   }
@@ -519,6 +567,37 @@ export function convertScopeStatToTargetUnit(
       ghz: 1e9,
     };
     return scaleLinearSiUnit(value, token, targetUnit || 'Hz', map, '频率');
+  }
+
+  if (targetKind === 'duty') {
+    if (token === '' || lower === '%' || lower === 'pct' || lower === 'percent') {
+      return {
+        valid: true,
+        value,
+        sourceUnit: token || '%',
+        targetUnit: '%',
+        scaleFactor: 1,
+        note: token === '' ? '原通道未标单位，按 % 读取' : undefined,
+      };
+    }
+    if (lower === 'pu' || lower === 'ratio' || lower === 'norm') {
+      return {
+        valid: true,
+        value: value * 100,
+        sourceUnit: token,
+        targetUnit: '%',
+        scaleFactor: 100,
+        note: `已由 ${token} 换算为 %`,
+      };
+    }
+    return {
+      valid: false,
+      value: null,
+      sourceUnit: token,
+      targetUnit: '%',
+      scaleFactor: 1,
+      error: `通道单位「${token}」与占空比 (%) 不兼容，请选用「占空比」统计项或修改通道单位。`,
+    };
   }
 
   if (targetKind === 'duration') {
@@ -677,9 +756,7 @@ function roundForTarget(value: number, target: ScopeFieldTargetSpec): number {
   const prec =
     typeof target.precision === 'number' && Number.isFinite(target.precision)
       ? Math.max(0, Math.min(8, Math.round(target.precision)))
-      : target.kind === 'speed'
-      ? 2
-      : target.kind === 'temperature'
+      : target.kind === 'speed' || target.kind === 'temperature' || target.kind === 'duty'
       ? 2
       : 4;
   return Number(value.toFixed(prec));
@@ -741,8 +818,14 @@ export function readScopeFieldChoices(
   const isStat = query.sourceMode.startsWith('stat_');
   const gate = query.sourceMode === 'stat_cursors' ? 'cursors' : query.sourceMode === 'stat_view' ? 'view' : 'entire';
   const stats = isStat && tab && query.channelId ? computeScopeChannelQuickStats(tab, query.channelId, gate) : undefined;
+  const statMetrics: readonly ScopeStatMetric[] =
+    target.kind === 'frequency'
+      ? ['frequency', 'average', 'max', 'min', 'rms', 'vpp']
+      : target.kind === 'duty'
+      ? ['dutyCycle', 'maxDutyCycle', 'minDutyCycle', 'average', 'max', 'min']
+      : [...SCOPE_QUICK_METRICS, 'rms', 'vpp'];
   const queries = isStat
-    ? [...SCOPE_QUICK_METRICS, 'rms', 'vpp'].map(statMetric => ({ ...query, statMetric: statMetric as ScopeStatMetric }))
+    ? statMetrics.map(statMetric => ({ ...query, statMetric }))
     : [query];
   return queries.map(query => ({ query, result: readScopeFieldValueWithStats(tab, query, target, stats) }));
 }
@@ -958,7 +1041,18 @@ function readScopeFieldValueWithStats(
     return fail(stats.error || '当前区间无有效统计数据。', ch);
   }
   const rawVal = pickScopeStatValue(stats, metric);
-  const conv = convertScopeStatToTargetUnit(rawVal, stats.unit, target.kind, {
+  const isFrequencyMetric = metric === 'frequency';
+  const isDutyMetric = metric === 'dutyCycle' || metric === 'maxDutyCycle' || metric === 'minDutyCycle';
+  if (rawVal === null || !Number.isFinite(rawVal)) {
+    if (isFrequencyMetric) {
+      return fail('当前区间未检测到完整周期，无法计算波形频率。', ch);
+    }
+    if (isDutyMetric) {
+      return fail('当前区间未检测到有效脉冲周期，无法计算占空比。', ch);
+    }
+  }
+  const metricSourceUnit = isFrequencyMetric ? 'Hz' : isDutyMetric ? '%' : stats.unit;
+  const conv = convertScopeStatToTargetUnit(rawVal, metricSourceUnit, target.kind, {
     targetUnit,
     polePairs: target.polePairs,
     speedUnitOverride: query.speedUnitOverride,
@@ -973,9 +1067,9 @@ function readScopeFieldValueWithStats(
     valid: true,
     value: val,
     rawValue: rawVal,
-    sourceUnit: stats.unit,
+    sourceUnit: metricSourceUnit,
     targetUnit: conv.targetUnit,
-    rawText: formatQuickStatValue(rawVal, stats.unit),
+    rawText: formatQuickStatValue(rawVal, metricSourceUnit),
     summary: `${ch.name} · ${SCOPE_STAT_SHORT[metric]} · ${gateShort} (${rangeStr})`,
     signature: `${tab.id}|${mode}|${metric}|${ch.id}|${ch.coupling}|${ch.inverted ? 1 : 0}|${formatSignatureNum(stats.timeStart)}|${formatSignatureNum(stats.timeEnd)}`,
     tabId: tab.id,

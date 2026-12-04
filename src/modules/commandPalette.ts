@@ -69,7 +69,7 @@ function buildCommands(cb: CommandPaletteCallbacks): CommandPaletteItem[] {
     { id: 'tool-anomaly', group: '分析工具', label: '异常毛刺扫描与容差带', keywords: 'anomaly glitch golden band scan 异常 毛刺 容差', action: () => ensureScopeThenClick('openAnomalyModalBtn') },
     { id: 'tool-bldc', group: '分析工具', label: 'BLDC / 三相电机与 PWM 分析', keywords: 'bldc motor hall pwm deadtime three phase 电机 霍尔 死区', action: () => ensureScopeThenClick('openBldcModalBtn') },
     { id: 'tool-thermal', group: '分析工具', label: '6-MOS 热仿真与结温工作台', keywords: 'thermal mos mosfet tj soa foster loss 热仿真 结温 损耗', action: () => ensureScopeThenClick('openThermalModalBtn') },
-    { id: 'tool-edit', group: '分析工具', label: '波形编辑与参考叠加', keywords: 'edit ref scale offset 波形 编辑 参考', action: () => ensureScopeThenClick('openEditModalBtn') },
+    { id: 'tool-edit', group: '分析工具', label: '波形编辑与时间对齐', keywords: 'edit ref scale offset shift 波形 编辑 对齐 平移', action: () => ensureScopeThenClick('openEditModalBtn') },
     { id: 'tool-batch', group: '分析工具', label: '批量多文件测量', keywords: 'batch multi file report 批量 测量', action: () => ensureScopeThenClick('openBatchModalBtn') },
 
     // 视图与游标
