@@ -2511,16 +2511,40 @@
                   </div>
 
                   <div class="grid grid-cols-2 gap-2">
+                    <div class="col-span-2">
+                      <label for="thermLossPowerSourceSelect" class="block text-[10px] text-fg-muted mb-1">功率输入源模式</label>
+                      <select id="thermLossPowerSourceSelect" class="w-full bg-panel border border-line rounded-sm px-2 py-1 text-cyan-200 font-mono text-[11px]">
+                        <option value="port_vds_ids" selected>端口波形 Vds × Ids（Deskew + Eoss 剥离）</option>
+                        <option value="silicon_direct">直接读取硅片功率 P(t)（4PIN / ET 模型直通）</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div id="thermLossPortInputsWrap" class="grid grid-cols-2 gap-2">
                     <div>
-                      <label class="block text-[10px] text-fg-muted mb-1">漏源电压 Vds (V)</label>
+                      <label for="thermLossVdsSelect" class="block text-[10px] text-fg-muted mb-1">漏源电压 Vds (V)</label>
                       <select id="thermLossVdsSelect" class="w-full bg-panel border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
                     </div>
                     <div>
-                      <label class="block text-[10px] text-fg-muted mb-1">漏极电流 Ids (A)</label>
+                      <label for="thermLossIdsSelect" class="block text-[10px] text-fg-muted mb-1">漏极电流 Ids (A)</label>
                       <select id="thermLossIdsSelect" class="w-full bg-panel border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
                     </div>
+                  </div>
+
+                  <div id="thermLossSiliconInputsWrap" class="hidden grid grid-cols-2 gap-2">
                     <div>
-                      <label class="block text-[10px] text-fg-muted mb-1">时间窗口</label>
+                      <label for="thermLossSiliconPowerSelect" class="block text-[10px] text-fg-muted mb-1">硅片功率通道 P (W)</label>
+                      <select id="thermLossSiliconPowerSelect" class="w-full bg-panel border border-line rounded-sm px-2 py-1 text-cyan-200 font-mono"></select>
+                    </div>
+                    <div>
+                      <label for="thermLossVgsSelect" class="block text-[10px] text-fg-muted mb-1">可选门极 Vgs（三态切分）</label>
+                      <select id="thermLossVgsSelect" class="w-full bg-panel border border-line rounded-sm px-2 py-1 text-purple-200 font-mono"></select>
+                    </div>
+                  </div>
+
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label for="thermLossGateSelect" class="block text-[10px] text-fg-muted mb-1">时间窗口</label>
                       <select id="thermLossGateSelect" class="w-full bg-panel border border-line rounded-sm px-2 py-1 text-white font-mono">
                         <option value="view" selected>当前视图</option>
                         <option value="cursors">游标区间 X1~X2</option>
@@ -2528,16 +2552,16 @@
                       </select>
                     </div>
                     <div>
-                      <label class="block text-[10px] text-fg-muted mb-1" title="环境温度/基准温度；必须与当前热网络的参考节点一致，不得用壳温代替环境温度">T_amb / 基准温度 (°C)</label>
+                      <label for="thermLossTambInput" class="block text-[10px] text-fg-muted mb-1" title="环境温度/基准温度；必须与当前热网络的参考节点一致，不得用壳温代替环境温度">T_amb / 基准温度 (°C)</label>
                       <input id="thermLossTambInput" type="number" step="0.5" value="25" class="w-full bg-panel border border-line rounded-sm px-2 py-1 text-white font-mono" />
                     </div>
                     <div class="col-span-2">
-                      <label class="block text-[10px] text-fg-muted mb-1" title="脉冲前预热初始结温 Tj(0)；留空则等同于 T_amb 冷启动">脉冲前初温 Tj(0) (°C)</label>
+                      <label for="thermLossInitTjInput" class="block text-[10px] text-fg-muted mb-1" title="脉冲前预热初始结温 Tj(0)；留空则等同于 T_amb 冷启动">脉冲前初温 Tj(0) (°C)</label>
                       <input id="thermLossInitTjInput" type="number" step="0.5" placeholder="留空 = T_amb 冷启动" class="w-full bg-panel border border-line rounded-sm px-2 py-1 text-pink-200 font-mono" />
                     </div>
                   </div>
 
-                  <div class="pt-1.5 border-t border-line space-y-2">
+                  <div id="thermLossPortTuningWrap" class="pt-1.5 border-t border-line space-y-2">
                     <div>
                       <div class="flex justify-between text-[10px] text-fg-muted mb-1">
                         <span>探头延迟校正 Deskew Δt (ns, 对齐 Ids/Vds)</span>
@@ -2569,10 +2593,12 @@
                   </div>
 
                   <div class="space-y-2 pt-1.5 border-t border-line">
-                    <label class="flex items-start gap-1.5 text-[10px] text-fg-secondary cursor-pointer" title="默认关闭：Vds×Ids 已直接计入实测导通损耗。只有当 Vds 是 25°C 参考态/模型波形且未包含当前结温增阻时，才勾选；勾选后必须输入本器件 Rds25 与 α。">
-                      <input id="thermLossRdsFeedbackChk" type="checkbox" class="mt-0.5 accent-cyan-400 cursor-pointer" />
-                      <span>叠加 Rds(on)(Tj) 温升修正（默认关闭；仅适用于 25°C 参考态 Vds）</span>
-                    </label>
+                    <div id="thermLossRdsFeedbackWrap">
+                      <label class="flex items-start gap-1.5 text-[10px] text-fg-secondary cursor-pointer" title="默认关闭：Vds×Ids 已直接计入实测导通损耗。只有当 Vds 是 25°C 参考态/模型波形且未包含当前结温增阻时，才勾选；勾选后必须输入本器件 Rds25 与 α。">
+                        <input id="thermLossRdsFeedbackChk" type="checkbox" class="mt-0.5 accent-cyan-400 cursor-pointer" />
+                        <span>叠加 Rds(on)(Tj) 温升修正（默认关闭；仅适用于 25°C 参考态 Vds）</span>
+                      </label>
+                    </div>
                     <button id="thermRunLossBtn" type="button" class="w-full px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm cursor-pointer">计算损耗与闭环 Tj(t)</button>
                   </div>
                 </div>
@@ -2605,6 +2631,186 @@
                   </div>
                   <canvas id="thermLossCanvas" class="w-full h-[300px] block rounded-xs"></canvas>
                 </div>
+
+                <!-- Mode A: Temp-Power Behavioral ROM (Envelope x Real-Time Tj Feedback) -->
+                <section id="thermRomModeACard" class="bg-well border border-line rounded-sm p-2.5 space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-line">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-[11px] font-semibold text-cyan-300">模式 A · 温度相关功率包络行为模型 (LTspice 实时电热闭环)</span>
+                      <span id="thermRomModeASourceTag" class="px-1.5 py-0.5 bg-panel border border-line text-fg-secondary font-mono text-[10px] rounded-xs">功率源: 端口 Vds×Ids 剥离</span>
+                      <span id="thermRomModeAProvenanceBadge" class="px-1.5 py-0.5 bg-panel border border-line text-fg-muted font-mono text-[10px] rounded-xs">PENDING</span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                      <button id="thermRomModeADemoBtn" type="button" class="px-2 py-0.5 bg-cyan-950/60 hover:bg-cyan-900/70 border border-cyan-500/60 text-cyan-200 rounded-xs cursor-pointer">载入 3 温演示波形</button>
+                      <button id="thermRomModeAScanBtn" type="button" class="px-2 py-0.5 bg-elevated hover:bg-hover border border-line text-fg rounded-xs cursor-pointer">扫描通道</button>
+                      <button id="thermRomModeAAddRowBtn" type="button" class="px-2 py-0.5 bg-elevated hover:bg-hover border border-line text-fg rounded-xs cursor-pointer">+ 添加温度行</button>
+                      <input id="thermRomModeALogFileInput" type="file" accept=".log,.txt,text/plain" class="hidden" />
+                      <button id="thermRomModeAImportLogBtn" type="button" class="px-2 py-0.5 bg-elevated hover:bg-hover border border-cyan-700/60 text-cyan-200 rounded-xs cursor-pointer">导入配套 .log</button>
+                    </div>
+                  </div>
+
+                  <!-- Multi-Temperature Channel Mapping Table -->
+                  <div class="overflow-x-auto max-h-40 overflow-y-auto border border-line rounded-xs">
+                    <table class="w-full text-left font-mono text-[10px] tabular-nums">
+                      <thead class="bg-elevated text-fg-muted sticky top-0">
+                        <tr>
+                          <th class="px-1.5 py-1 text-center w-8">启用</th>
+                          <th class="px-1.5 py-1">功率 / Vds·Ids 通道</th>
+                          <th class="px-1.5 py-1 w-20">Tj (°C)</th>
+                          <th class="px-1.5 py-1 w-20 therm-rom-hb-only hidden">Tj_L (°C)</th>
+                          <th class="px-1.5 py-1 therm-rom-hb-only hidden">下管功率通道</th>
+                          <th class="px-1.5 py-1">温度来源</th>
+                          <th class="px-1.5 py-1 text-center w-7"></th>
+                        </tr>
+                      </thead>
+                      <tbody id="thermRomModeAStepBody">
+                        <tr><td colspan="7" class="px-2 py-2 text-center text-fg-muted font-sans">暂无温度映射行；点击「扫描通道」、「+ 添加温度行」或「载入 3 温演示波形」。</td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <!-- Extraction Controls -->
+                  <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[10px] font-mono">
+                    <div>
+                      <label for="thermRomModeATopoSelect" class="block text-fg-muted mb-0.5">导出拓扑</label>
+                      <select id="thermRomModeATopoSelect" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white">
+                        <option value="single_mos" selected>单管 (引脚: Tj)</option>
+                        <option value="half_bridge">半桥 (引脚: Tj_H Tj_L)</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label for="thermRomModeASubcktInput" class="block text-fg-muted mb-0.5">.SUBCKT 名称</label>
+                      <input id="thermRomModeASubcktInput" type="text" value="MOS_LOSS_ENV" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-cyan-200" />
+                    </div>
+                    <div>
+                      <label for="thermRomModeAWinUsInput" class="block text-fg-muted mb-0.5">滑窗 Δt_env (µs)</label>
+                      <input id="thermRomModeAWinUsInput" type="number" step="1" min="1" placeholder="自动" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white" />
+                    </div>
+                    <div>
+                      <label for="thermRomModeAMaxPtsInput" class="block text-fg-muted mb-0.5">PWL 最大点数</label>
+                      <input id="thermRomModeAMaxPtsInput" type="number" step="10" min="10" max="500" value="200" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white" />
+                    </div>
+                    <div class="flex items-end pb-1">
+                      <label class="flex items-center gap-1.5 text-fg-secondary cursor-pointer select-none">
+                        <input id="thermRomModeARepeatChk" type="checkbox" class="accent-cyan-400 cursor-pointer" />
+                        <span>稳态循环 (REPEAT)</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <!-- Single-Temp Component Coefficients (Collapsible details to stay clean) -->
+                  <details id="thermRomModeASingleTempBox" class="bg-panel border border-line rounded-xs p-2 text-[10px]">
+                    <summary class="cursor-pointer font-semibold text-fg-secondary select-none">单温数据按分量系数配置（仅单温时生效；严禁把 Rds(on) 混入总功率单轨）</summary>
+                    <div class="mt-2 space-y-2 font-mono">
+                      <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5 items-end">
+                        <div>
+                          <label for="thermRomModeAC1CondInput" class="block text-fg-muted mb-0.5">导通 c1_cond (%/°C)</label>
+                          <input id="thermRomModeAC1CondInput" type="number" step="0.01" placeholder="仅用于 cond" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-white" />
+                        </div>
+                        <div>
+                          <label for="thermRomModeAC2CondInput" class="block text-fg-muted mb-0.5">导通 c2_cond (%/°C²)</label>
+                          <input id="thermRomModeAC2CondInput" type="number" step="0.0001" placeholder="可选" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-white" />
+                        </div>
+                        <div>
+                          <label for="thermRomModeACondSourceInput" class="block text-fg-muted mb-0.5">cond 来源说明</label>
+                          <input id="thermRomModeACondSourceInput" type="text" placeholder="如手册 Rds(on)-Tj" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-fg" />
+                        </div>
+                        <div>
+                          <button id="thermRomModeAReadTab4RdsBtn" type="button" class="w-full px-2 py-1 bg-elevated hover:bg-hover border border-cyan-700/60 text-cyan-200 rounded-xs cursor-pointer">从 Tab 4 读取 Rds(on)-Tj</button>
+                        </div>
+                      </div>
+                      <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        <div>
+                          <label for="thermRomModeAS1SwInput" class="block text-fg-muted mb-0.5">开关 s1_sw (%/°C)</label>
+                          <input id="thermRomModeAS1SwInput" type="number" step="0.01" placeholder="仅用于 sw" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-white" />
+                        </div>
+                        <div>
+                          <label for="thermRomModeASwSourceInput" class="block text-fg-muted mb-0.5">sw 来源说明</label>
+                          <input id="thermRomModeASwSourceInput" type="text" placeholder="如 DPT 实测" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-fg" />
+                        </div>
+                        <div>
+                          <label for="thermRomModeAD1DtInput" class="block text-fg-muted mb-0.5">死区 d1_dt (%/°C)</label>
+                          <input id="thermRomModeAD1DtInput" type="number" step="0.01" placeholder="仅用于 dt" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-white" />
+                        </div>
+                        <div>
+                          <label for="thermRomModeADtSourceInput" class="block text-fg-muted mb-0.5">dt 来源说明</label>
+                          <input id="thermRomModeADtSourceInput" type="text" placeholder="如 Vsd(Tj) 手册" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-fg" />
+                        </div>
+                      </div>
+                      <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5 pt-1 border-t border-line/70">
+                        <div>
+                          <label for="thermRomModeAC1TotInput" class="block text-fg-muted mb-0.5">总功率 c1_tot (%/°C, 仅无 Vgs 单轨)</label>
+                          <input id="thermRomModeAC1TotInput" type="number" step="0.01" placeholder="留空=固定温度基线" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-amber-200" />
+                        </div>
+                        <div class="sm:col-span-2">
+                          <label for="thermRomModeATotSourceInput" class="block text-fg-muted mb-0.5">tot 系数来源（留空则导出固定温度基线并标注“总功率温度响应未知”）</label>
+                          <input id="thermRomModeATotSourceInput" type="text" placeholder="填写该总功率系数的实测/仿真依据" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-fg" />
+                        </div>
+                      </div>
+                    </div>
+                  </details>
+
+                  <!-- Extract & Export Toolbar -->
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <button id="thermRomModeAExtractBtn" type="button" class="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-xs text-[11px] cursor-pointer">提取并生成模式 A 模型</button>
+                      <button id="thermRomModeACopyLibBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-fg rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">复制 .lib</button>
+                      <button id="thermRomModeADownloadLibBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-cyan-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载 .lib</button>
+                      <button id="thermRomModeADownloadAsyBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-emerald-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载 .asy</button>
+                      <button id="thermRomModeADownloadCirBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-purple-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载校验 .cir</button>
+                      <button id="thermRomModeADownloadPolCirBtn" type="button" class="px-2 py-1 bg-elevated hover:bg-hover border border-line text-fg-secondary rounded-xs text-[10px] cursor-pointer" title="验证 Tamb=25°C, Rth=10°C/W, P=1W 稳态 Tj=35°C">极性自检 .cir</button>
+                      <button id="thermRomModeAWatchBtn" type="button" class="px-2 py-1 bg-accent/10 hover:bg-accent/20 border border-cyan-600/50 text-cyan-300 font-mono text-[10px] rounded-xs cursor-pointer">联动 Watch LTspice</button>
+                    </div>
+                    <span id="thermRomModeASpiceBadge" class="px-1.5 py-0.5 bg-panel border border-line text-fg-muted font-mono text-[10px] rounded-xs">PENDING</span>
+                  </div>
+
+                  <!-- Results Container -->
+                  <div id="thermRomModeAResultWrap" class="hidden space-y-2 pt-1.5 border-t border-line">
+                    <div id="thermRomModeACoverageText" class="text-[10px] font-mono text-fg-secondary tabular-nums"></div>
+                    <div id="thermRomModeAUnknownBanner" class="hidden wvp-alert-warn border px-2.5 py-1.5 rounded-xs text-[10px] font-mono">
+                      ▲ 总功率温度响应未知：当前单温总功率未提供有来源的温度系数，已按固定温度基线导出 (c1=0, c2=0)，禁止将未验证温漂用于高温热失控预测。
+                    </div>
+
+                    <!-- Three Separate Verification Metrics -->
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-[10px] tabular-nums">
+                      <div class="bg-panel border border-line rounded-xs p-1.5">
+                        <div class="text-[9px] text-fg-muted">1. PWL 压缩能量误差 (目标 &lt;0.5%)</div>
+                        <div id="thermRomModeAKpiPwlErr" class="text-emerald-300 font-semibold mt-0.5">--</div>
+                      </div>
+                      <div class="bg-panel border border-line rounded-xs p-1.5">
+                        <div class="text-[9px] text-fg-muted">2. 输入网格最大误差 (目标 &lt;3%)</div>
+                        <div id="thermRomModeAKpiGridErr" class="text-cyan-300 font-semibold mt-0.5">--</div>
+                      </div>
+                      <div class="bg-panel border border-line rounded-xs p-1.5">
+                        <div class="text-[9px] text-fg-muted">3. LTspice vs 软件闭环误差 (目标 &lt;1%)</div>
+                        <div id="thermRomModeAKpiLtspiceErr" class="text-amber-200 font-semibold mt-0.5">待验证</div>
+                      </div>
+                    </div>
+
+                    <!-- Fitted Component Table -->
+                    <div class="overflow-x-auto border border-line rounded-xs">
+                      <table class="w-full text-left font-mono text-[10px] tabular-nums">
+                        <thead class="bg-elevated text-fg-muted">
+                          <tr>
+                            <th class="px-2 py-1">分量</th>
+                            <th class="px-2 py-1">PWL 压缩</th>
+                            <th class="px-2 py-1">p0 (25°C)</th>
+                            <th class="px-2 py-1">c1</th>
+                            <th class="px-2 py-1">c2</th>
+                            <th class="px-2 py-1">k(Tb)</th>
+                            <th class="px-2 py-1">整段/逐窗误差</th>
+                            <th class="px-2 py-1 font-sans">来源与适用条件</th>
+                          </tr>
+                        </thead>
+                        <tbody id="thermRomModeACoeffBody"></tbody>
+                      </table>
+                    </div>
+
+                    <div id="thermRomModeAAuditChecks" class="flex flex-wrap gap-1.5 font-mono text-[10px]"></div>
+                    <div id="thermRomModeAWarningsBox" class="hidden wvp-alert-warn border px-2 py-1.5 rounded-xs font-mono text-[10px] space-y-0.5"></div>
+                    <textarea id="thermRomModeASpiceTextarea" readonly rows="5" aria-label="Mode A LTspice .lib preview" class="w-full bg-stage border border-line rounded-xs p-2 font-mono text-[10px] text-emerald-200 focus:outline-none"></textarea>
+                  </div>
+                </section>
               </div>
             </div>
           </div>
@@ -3479,6 +3685,102 @@
                     </table>
                   </div>
                 </div>
+
+                <!-- Mode B: Parametric Half-Bridge Electro-Thermal ROM (HB_LOSS_ROM) -->
+                <section id="thermRomModeBCard" class="bg-well border border-line rounded-sm p-2.5 space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-line">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-[11px] font-semibold text-cyan-300">模式 B · 通用半桥电热行为模型 (HB_LOSS_ROM)</span>
+                      <span id="thermRomModeBStatusBadge" class="px-1.5 py-0.5 bg-panel border border-line text-fg-muted font-mono text-[10px] rounded-xs">待载入 DPT 矩阵</span>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                      <button id="thermRomModeBDemoBtn" type="button" class="px-2 py-0.5 bg-cyan-950/60 hover:bg-cyan-900/70 border border-cyan-500/60 text-cyan-200 rounded-xs cursor-pointer">载入多温 DPT 演示矩阵</button>
+                      <button id="thermRomModeBSyncTab4Btn" type="button" disabled class="px-2 py-0.5 bg-emerald-950/60 hover:bg-emerald-900/70 disabled:opacity-40 border border-emerald-600/60 text-emerald-200 rounded-xs cursor-pointer disabled:cursor-not-allowed">同步 Rds(on)-Tj 系数到 Tab 4 (FOC)</button>
+                    </div>
+                  </div>
+
+                  <!-- Static Parameters & Physical Convention Inputs -->
+                  <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[10px] font-mono">
+                    <div>
+                      <label for="thermRomModeBSubcktInput" class="block text-fg-muted mb-0.5">.SUBCKT 名称</label>
+                      <input id="thermRomModeBSubcktInput" type="text" value="HB_LOSS_ROM" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-cyan-200" />
+                    </div>
+                    <div>
+                      <label for="thermRomModeBRds25Input" class="block text-fg-muted mb-0.5">Rds(on)@25°C (mΩ)</label>
+                      <input id="thermRomModeBRds25Input" type="number" step="0.1" min="0.05" value="6.0" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white" />
+                    </div>
+                    <div>
+                      <label for="thermRomModeBAlphaInput" class="block text-fg-muted mb-0.5">α_Rds (%/°C)</label>
+                      <input id="thermRomModeBAlphaInput" type="number" step="0.02" value="0.48" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white" />
+                    </div>
+                    <div>
+                      <label for="thermRomModeBIEpsInput" class="block text-fg-muted mb-0.5">过零平滑 I_eps (A)</label>
+                      <input id="thermRomModeBIEpsInput" type="number" step="0.1" min="0.05" value="0.5" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-pink-200" />
+                    </div>
+                    <div>
+                      <label for="thermRomModeBVsdInput" class="block text-fg-muted mb-0.5">续流压降 Vsd@25°C (V)</label>
+                      <input id="thermRomModeBVsdInput" type="number" step="0.05" min="0" value="0.78" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white" />
+                    </div>
+                    <div>
+                      <label for="thermRomModeBVsdSourceInput" class="block text-fg-muted mb-0.5">Vsd 来源</label>
+                      <input id="thermRomModeBVsdSourceInput" type="text" value="手册典型值" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-fg" />
+                    </div>
+                    <div>
+                      <label for="thermRomModeBTdeadInput" class="block text-fg-muted mb-0.5">死区时间 t_dead (ns)</label>
+                      <input id="thermRomModeBTdeadInput" type="number" step="10" min="0" value="250" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white" />
+                    </div>
+                    <div>
+                      <label for="thermRomModeBTdeadSourceInput" class="block text-fg-muted mb-0.5">t_dead 来源</label>
+                      <input id="thermRomModeBTdeadSourceInput" type="text" value="驱动死区设定" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-fg" />
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[10px] font-mono items-end">
+                    <div>
+                      <label for="thermRomModeBKrrInput" class="block text-fg-muted mb-0.5">对管 Qrr 温漂 k_rr (%/°C, 可选手工覆盖)</label>
+                      <input id="thermRomModeBKrrInput" type="number" step="0.05" placeholder="留空=仅非对角交叉点识别" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-amber-200" />
+                    </div>
+                    <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-1.5">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <button id="thermRomModeBExtractBtn" type="button" class="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-xs text-[11px] cursor-pointer">提取 HB_LOSS_ROM</button>
+                        <button id="thermRomModeBCopyLibBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-fg rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">复制 .lib</button>
+                        <button id="thermRomModeBDownloadLibBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-cyan-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载 .lib</button>
+                        <button id="thermRomModeBDownloadAsyBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-emerald-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载 .asy</button>
+                        <button id="thermRomModeBDownloadCirBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-purple-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载校验 .cir</button>
+                        <button id="thermRomModeBWatchBtn" type="button" class="px-2 py-1 bg-accent/10 hover:bg-accent/20 border border-cyan-600/50 text-cyan-300 font-mono text-[10px] rounded-xs cursor-pointer">联动 Watch LTspice</button>
+                      </div>
+                      <span id="thermRomModeBSpiceBadge" class="px-1.5 py-0.5 bg-panel border border-line text-fg-muted font-mono text-[10px] rounded-xs">PENDING</span>
+                    </div>
+                  </div>
+
+                  <!-- Mode B Results Container -->
+                  <div id="thermRomModeBResultWrap" class="hidden space-y-2 pt-1.5 border-t border-line">
+                    <div id="thermRomModeBConventionsBox" class="bg-panel border border-line rounded-xs p-2 font-mono text-[10px] text-fg-secondary space-y-0.5"></div>
+
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[10px] tabular-nums">
+                      <div class="bg-panel border border-line rounded-xs p-1.5">
+                        <div class="text-[9px] text-fg-muted">网格最大误差 (&lt;3%)</div>
+                        <div id="thermRomModeBKpiFitErr" class="text-emerald-300 font-semibold mt-0.5">--</div>
+                      </div>
+                      <div class="bg-panel border border-line rounded-xs p-1.5">
+                        <div class="text-[9px] text-fg-muted">有效/折叠维度</div>
+                        <div id="thermRomModeBKpiAxes" class="text-cyan-300 font-semibold mt-0.5">--</div>
+                      </div>
+                      <div class="bg-panel border border-line rounded-xs p-1.5">
+                        <div class="text-[9px] text-fg-muted">交叉耦合 Qrr(Tj_fw)</div>
+                        <div id="thermRomModeBKpiCross" class="text-fg font-semibold mt-0.5">--</div>
+                      </div>
+                      <div class="bg-panel border border-line rounded-xs p-1.5">
+                        <div class="text-[9px] text-fg-muted">LTspice 实跑误差 (&lt;1%)</div>
+                        <div id="thermRomModeBKpiLtspice" class="text-amber-200 font-semibold mt-0.5">待验证</div>
+                      </div>
+                    </div>
+
+                    <div id="thermRomModeBParamsGrid" class="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[10px] tabular-nums"></div>
+                    <div id="thermRomModeBAuditChecks" class="flex flex-wrap gap-1.5 font-mono text-[10px]"></div>
+                    <div id="thermRomModeBWarningsBox" class="hidden wvp-alert-warn border px-2 py-1.5 rounded-xs font-mono text-[10px] space-y-0.5"></div>
+                    <textarea id="thermRomModeBSpiceTextarea" readonly rows="5" aria-label="Mode B LTspice .lib preview" class="w-full bg-stage border border-line rounded-xs p-2 font-mono text-[10px] text-emerald-200 focus:outline-none"></textarea>
+                  </div>
+                </section>
               </div>
             </div>
           </div>

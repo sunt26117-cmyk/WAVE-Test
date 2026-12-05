@@ -17,6 +17,143 @@ export interface LtspiceParseResult {
   plotName: string;
   title: string;
   stepCount: number;
+  stepParamsList?: Array<Record<string, number>>;
+  /** Total simulation runs detected in the file. */
+  totalRunCount?: number;
+  /** Number of runs that had at least one channel loaded (not truncated). */
+  loadedRunCount?: number;
+  /** Number of channels skipped due to maxChannelsPerFile cap. */
+  truncatedChannelCount?: number;
+  /** Effective max channels cap applied during parse. */
+  maxChannelsLimit?: number;
+}
+
+export interface LtspiceParseOptions {
+  /** Override maximum channels loaded per file (default 24 single-run, up to 256 for multi-.step). */
+  maxChannelsPerFile?: number;
+  /** Optional companion LTspice `.log` file text for verified run-to-step parameter matching. */
+  logText?: string;
+}
+
+export interface LtspiceLogStepRun {
+  runIndex: number;
+  stepLabel: string;
+  stepParams: Record<string, number>;
+}
+
+const SPICE_SI_SUFFIX: Record<string, number> = {
+  f: 1e-15,
+  p: 1e-12,
+  n: 1e-9,
+  u: 1e-6,
+  µ: 1e-6,
+  μ: 1e-6,
+  m: 1e-3,
+  k: 1e3,
+  meg: 1e6,
+  g: 1e9,
+  t: 1e12,
+};
+
+/**
+ * Parses numeric `.step` parameter key-value pairs from LTspice Step Information,
+ * `.log` `.step` lines, or channel labels (e.g. "TjH=125 TjL=25 Id=40", "temp=85C").
+ * Never infers temperatures or parameters from bare Run numbers.
+ */
+export function parseLtspiceStepParams(stepText: string | undefined): Record<string, number> {
+  const out: Record<string, number> = {};
+  if (!stepText) return out;
+  const cleaned = stepText.replace(/\(Run:\s*\d+\/\d+\)/gi, ' ');
+  const pairRe = /\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(meg|[fpnuµμmkgt])?(?:°?c|degc|v|a|w|hz|ohm|Ω)?\b/gi;
+  let m: RegExpExecArray | null;
+  while ((m = pairRe.exec(cleaned)) !== null) {
+    const key = m[1];
+    const base = Number.parseFloat(m[2]);
+    if (!Number.isFinite(base)) continue;
+    const suf = (m[3] || '').toLowerCase();
+    const mul = suf ? SPICE_SI_SUFFIX[suf] ?? 1 : 1;
+    out[key] = base * mul;
+  }
+  return out;
+}
+
+/**
+ * Parses `.step ...` run entries from a companion LTspice `.log` file.
+ * Example lines:
+ *   .step tjh=25 tjl=150
+ *   .step temp=125
+ */
+export function parseLtspiceLogStepRuns(logText: string | undefined): LtspiceLogStepRun[] {
+  if (!logText) return [];
+  const runs: LtspiceLogStepRun[] = [];
+  const lines = logText.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!/^\.step\s+/i.test(line)) continue;
+    const body = line.replace(/^\.step\s+/i, '').trim();
+    const params = parseLtspiceStepParams(body);
+    if (Object.keys(params).length === 0) continue;
+    runs.push({
+      runIndex: runs.length,
+      stepLabel: body,
+      stepParams: params,
+    });
+  }
+  return runs;
+}
+
+/**
+ * Applies verified `.step` parameters from a companion LTspice `.log` file onto a parsed `.raw` result.
+ * Strictly requires exact run count alignment (`logRuns.length === result.stepCount`);
+ * refuses to guess or assign parameters from Run numbers if counts disagree.
+ */
+export function applyLtspiceLogStepParams(
+  result: LtspiceParseResult,
+  logText: string
+): { matched: boolean; matchedRuns: number; logStepCount: number; rawStepCount: number; reason?: string } {
+  const logRuns = parseLtspiceLogStepRuns(logText);
+  const rawStepCount = result.totalRunCount ?? result.stepCount;
+  if (logRuns.length === 0) {
+    return {
+      matched: false,
+      matchedRuns: 0,
+      logStepCount: 0,
+      rawStepCount,
+      reason: '未在 .log 中解析到有效的 .step 参数行，未写入温度映射。',
+    };
+  }
+  if (logRuns.length !== rawStepCount) {
+    return {
+      matched: false,
+      matchedRuns: 0,
+      logStepCount: logRuns.length,
+      rawStepCount,
+      reason: `.log 步进数 (${logRuns.length}) 与 .raw Run 数 (${rawStepCount}) 不一致，拒绝按 Run 编号猜测。`,
+    };
+  }
+
+  for (const chId of result.drawOrder) {
+    const ch = result.channels[chId];
+    if (!ch) continue;
+    const m = /^lt_r(\d+)_v\d+$/i.exec(chId);
+    if (!m) continue;
+    const rIdx = Number.parseInt(m[1], 10);
+    const logRun = logRuns[rIdx];
+    if (!logRun) continue;
+    ch.ltspiceStepLabel = logRun.stepLabel;
+    ch.stepParams = { ...logRun.stepParams };
+    // Replace generic [Run k] suffix in channel name with verified step label
+    if (/\s*\[Run\s+\d+\]\s*$/i.test(ch.name)) {
+      ch.name = ch.name.replace(/\s*\[Run\s+\d+\]\s*$/i, ` [${logRun.stepLabel}]`);
+    }
+  }
+  result.stepParamsList = logRuns.map((r) => ({ ...r.stepParams }));
+  return {
+    matched: true,
+    matchedRuns: logRuns.length,
+    logStepCount: logRuns.length,
+    rawStepCount,
+  };
 }
 
 const SPICE_NUMERIC_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -305,15 +442,29 @@ function parseRawHeader(headerText: string): {
 }
 
 function buildChannelsFromRuns(
-  runs: Array<{ stepLabel?: string; t: number[]; vars: number[][] }>,
+  runs: Array<{ stepLabel?: string; stepParams?: Record<string, number>; t: number[]; vars: number[][] }>,
   varDefs: RawVariableDef[],
   colors: string[],
-  maxChannelsPerFile: number = 24
-): { channels: Record<string, WaveformChannel>; drawOrder: string[] } {
+  maxChannelsPerFile?: number
+): {
+  channels: Record<string, WaveformChannel>;
+  drawOrder: string[];
+  loadedRunCount: number;
+  truncatedChannelCount: number;
+  maxChannelsLimit: number;
+} {
   const channels: Record<string, WaveformChannel> = {};
   const drawOrder: string[] = [];
   let createdCount = 0;
+  let truncatedChannelCount = 0;
+  const loadedRunIndices = new Set<number>();
   const multiStep = runs.length > 1;
+  const effectiveMax =
+    maxChannelsPerFile !== undefined && Number.isFinite(maxChannelsPerFile) && maxChannelsPerFile > 0
+      ? Math.floor(maxChannelsPerFile)
+      : multiStep
+      ? Math.max(24, Math.min(256, runs.length * Math.max(1, varDefs.length - 1)))
+      : 24;
 
   for (let r = 0; r < runs.length; r++) {
     const run = runs[r];
@@ -323,7 +474,10 @@ function buildChannelsFromRuns(
     const baseQuality = analyzeSamplingQuality(rawT, 0);
 
     for (let vIdx = 1; vIdx < varDefs.length; vIdx++) {
-      if (createdCount >= maxChannelsPerFile) break;
+      if (createdCount >= effectiveMax) {
+        truncatedChannelCount++;
+        continue;
+      }
       const vDef = varDefs[vIdx];
       const rawV = Float32Array.from(run.vars[vIdx]);
 
@@ -390,6 +544,12 @@ function buildChannelsFromRuns(
       const chId = `lt_r${r}_v${vIdx}`;
       const color = colors[createdCount % colors.length] || '#22d3ee';
 
+      const parsedStepParams =
+        run.stepParams && Object.keys(run.stepParams).length > 0
+          ? { ...run.stepParams }
+          : parseLtspiceStepParams(run.stepLabel);
+      const hasStepParams = Object.keys(parsedStepParams).length > 0;
+
       channels[chId] = {
         id: chId,
         name: `${vDef.name}${stepSuffix}`,
@@ -403,6 +563,7 @@ function buildChannelsFromRuns(
         isMath: false,
         channelKind: 'raw',
         ltspiceStepLabel: multiStep ? run.stepLabel || `Run ${r + 1}` : undefined,
+        stepParams: hasStepParams ? parsedStepParams : undefined,
         sourceChannelIds: [],
         metadata: chMeta,
         rawT,
@@ -411,25 +572,38 @@ function buildChannelsFromRuns(
         vMax: max + margin,
       };
       drawOrder.push(chId);
+      loadedRunIndices.add(r);
       createdCount++;
     }
   }
 
-  return { channels, drawOrder };
+  return {
+    channels,
+    drawOrder,
+    loadedRunCount: loadedRunIndices.size,
+    truncatedChannelCount,
+    maxChannelsLimit: effectiveMax,
+  };
 }
 
 /**
  * Parses an LTspice Binary or ASCII `.raw` buffer into WaveformChannels.
  */
-export function parseLtspiceRawBuffer(buf: ArrayBuffer, colors: string[]): LtspiceParseResult {
+export function parseLtspiceRawBuffer(
+  buf: ArrayBuffer,
+  colors: string[],
+  options?: LtspiceParseOptions
+): LtspiceParseResult {
   const { headerText, mode, bodyByteOffset, isUtf16Le } = extractRawHeaderAndBody(buf);
   const header = parseRawHeader(headerText);
   const isComplex = header.flags.includes('complex');
   const isDouble = header.flags.includes('double');
 
-  const runs: Array<{ stepLabel?: string; t: number[]; vars: number[][] }> = [];
-  let currentRun: { stepLabel?: string; t: number[]; vars: number[][] } = {
+  const runs: Array<{ stepLabel?: string; stepParams?: Record<string, number>; t: number[]; vars: number[][] }> = [];
+  const headerParams = parseLtspiceStepParams(`${header.title} ${header.plotName}`);
+  let currentRun: { stepLabel?: string; stepParams?: Record<string, number>; t: number[]; vars: number[][] } = {
     stepLabel: 'Run 1',
+    stepParams: Object.keys(headerParams).length > 0 ? { ...headerParams } : undefined,
     t: [],
     vars: Array.from({ length: header.numVars }, () => []),
   };
@@ -532,18 +706,29 @@ export function parseLtspiceRawBuffer(buf: ArrayBuffer, colors: string[]): Ltspi
     if (currentRun.t.length > 0) runs.push(currentRun);
   }
 
-  const { channels, drawOrder } = buildChannelsFromRuns(runs, header.variables, colors);
-  if (drawOrder.length === 0) {
+  const built = buildChannelsFromRuns(runs, header.variables, colors, options?.maxChannelsPerFile);
+  if (built.drawOrder.length === 0) {
     throw new Error('No plottable signal variables found in LTspice .raw file.');
   }
 
-  return {
-    channels,
-    drawOrder,
+  const parsedResult: LtspiceParseResult = {
+    channels: built.channels,
+    drawOrder: built.drawOrder,
     plotName: header.plotName,
     title: header.title,
     stepCount: runs.length,
+    stepParamsList: runs.map((r) => ({ ...(r.stepParams || parseLtspiceStepParams(r.stepLabel)) })),
+    totalRunCount: runs.length,
+    loadedRunCount: built.loadedRunCount,
+    truncatedChannelCount: built.truncatedChannelCount,
+    maxChannelsLimit: built.maxChannelsLimit,
   };
+
+  if (options?.logText) {
+    applyLtspiceLogStepParams(parsedResult, options.logText);
+  }
+
+  return parsedResult;
 }
 
 /**
@@ -569,7 +754,11 @@ export function isLtspiceSteppedExportText(text: string): boolean {
 /**
  * Parses LTspice exported `.txt` (including multi-run "Step Information: ... (Run: 1/3)" blocks).
  */
-export function parseLtspiceText(text: string, colors: string[]): LtspiceParseResult {
+export function parseLtspiceText(
+  text: string,
+  colors: string[],
+  options?: LtspiceParseOptions
+): LtspiceParseResult {
   const clean = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const lines = clean.split(/\r?\n/);
 
@@ -603,8 +792,8 @@ export function parseLtspiceText(text: string, colors: string[]): LtspiceParseRe
     return { index: idx, name, type };
   });
 
-  const runs: Array<{ stepLabel?: string; t: number[]; vars: number[][] }> = [];
-  let currentRun: { stepLabel?: string; t: number[]; vars: number[][] } = {
+  const runs: Array<{ stepLabel?: string; stepParams?: Record<string, number>; t: number[]; vars: number[][] }> = [];
+  let currentRun: { stepLabel?: string; stepParams?: Record<string, number>; t: number[]; vars: number[][] } = {
     stepLabel: 'Run 1',
     t: [],
     vars: Array.from({ length: headerCols.length }, () => []),
@@ -619,8 +808,10 @@ export function parseLtspiceText(text: string, colors: string[]): LtspiceParseRe
         runs.push(currentRun);
       }
       const stepDesc = line.replace('Step Information:', '').replace(/\(Run:\s*\d+\/\d+\)/i, '').trim();
+      const stepParams = parseLtspiceStepParams(stepDesc);
       currentRun = {
         stepLabel: stepDesc || `Run ${runs.length + 1}`,
+        stepParams: Object.keys(stepParams).length > 0 ? stepParams : undefined,
         t: [],
         vars: Array.from({ length: headerCols.length }, () => []),
       };
@@ -652,16 +843,21 @@ export function parseLtspiceText(text: string, colors: string[]): LtspiceParseRe
     runs.push(currentRun);
   }
 
-  const { channels, drawOrder } = buildChannelsFromRuns(runs, varDefs, colors);
-  if (drawOrder.length === 0) {
+  const built = buildChannelsFromRuns(runs, varDefs, colors, options?.maxChannelsPerFile);
+  if (built.drawOrder.length === 0) {
     throw new Error('No waveform samples found in LTspice text export.');
   }
 
   return {
-    channels,
-    drawOrder,
+    channels: built.channels,
+    drawOrder: built.drawOrder,
     plotName: 'LTspice Text Export',
     title: 'LTspice Export',
     stepCount: runs.length,
+    stepParamsList: runs.map((r) => ({ ...(r.stepParams || parseLtspiceStepParams(r.stepLabel)) })),
+    totalRunCount: runs.length,
+    loadedRunCount: built.loadedRunCount,
+    truncatedChannelCount: built.truncatedChannelCount,
+    maxChannelsLimit: built.maxChannelsLimit,
   };
 }

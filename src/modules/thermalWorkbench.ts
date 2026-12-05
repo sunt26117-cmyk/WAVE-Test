@@ -52,9 +52,11 @@ import {
   parseSiUnitScale,
   validateTemperatureChannel,
   computeLossWithDeskewAndEoss,
+  simulateCauerZohWithDiagnostics,
   cauerToSpice,
   validateCauerSpiceNetlist,
 } from './thermalEngine';
+import { TempPowerRomDomController } from './focThermal/tempPowerRomDom';
 import {
   SoaCurveSet,
   SoaPulseKey,
@@ -251,6 +253,7 @@ export class ThermalWorkbenchController {
   private isSyncingGlobalMap: boolean = false;
   private lastPopulatedTabId: string | null = null;
   private scopeFieldBinder: ScopeFieldBinderDom;
+  private tempPowerRomDom: TempPowerRomDomController;
   private quickMeasOverrides: Record<'volt' | 'curr', {
     tabId: string; channelId: string; metric: ScopeStatMetric; value: number; source: string;
   } | null> = { volt: null, curr: null };
@@ -258,9 +261,9 @@ export class ThermalWorkbenchController {
   private static readonly GLOBAL_MAP_BINDINGS: Array<{ globalId: string; targets: string[] }> = [
     { globalId: 'thermMapVdsSelect', targets: ['thermVoltChSelect', 'thermLossVdsSelect', 'thermSoaVdsSelect', 'dptVdsSelect'] },
     { globalId: 'thermMapIdsSelect', targets: ['thermCurrChSelect', 'thermLossIdsSelect', 'thermSoaIdsSelect', 'dptIdsSelect'] },
-    { globalId: 'thermMapVgsSelect', targets: ['dptVgsSelect'] },
+    { globalId: 'thermMapVgsSelect', targets: ['dptVgsSelect', 'thermLossVgsSelect'] },
     { globalId: 'thermMapTempSelect', targets: ['thermTempChSelect'] },
-    { globalId: 'thermMapPowerSelect', targets: ['thermPowerChSelect'] },
+    { globalId: 'thermMapPowerSelect', targets: ['thermPowerChSelect', 'thermLossSiliconPowerSelect'] },
     { globalId: 'thermMapVbusSelect', targets: ['focVbusSelect'] },
     { globalId: 'thermMapIaSelect', targets: ['focIaSelect'] },
     { globalId: 'thermMapIbSelect', targets: ['focIbSelect'] },
@@ -284,6 +287,25 @@ export class ThermalWorkbenchController {
     });
     this.attachCoreScopeFields();
     this.scopeFieldBinder.bindToolbarControls('thermScopeSyncAllBtn', 'thermScopeLiveSyncChk');
+
+    this.tempPowerRomDom = new TempPowerRomDomController({
+      getActiveTab: () => this.app.getActiveTab(),
+      addDemoTab: (tab) => {
+        this.app.addTab(tab);
+        this.lastActiveTabId = tab.id;
+      },
+      getGateRange: (tab, ch, gate) => getChannelGateRange(tab, ch, gate),
+      getDptMatrix: () => this.dptMatrix,
+      setDptMatrix: (pts) => {
+        this.dptMatrix = pts.slice();
+        this.renderDptMatrixTable();
+      },
+      getLastDptResult: () => this.lastDptResult,
+      switchTab: (next) => this.switchTab(next),
+      refreshChannelSelectors: () => this.populateChannelSelectors(),
+      showToast: (msg, level) => this.app.showToast(msg, level || 'info'),
+    });
+    this.tempPowerRomDom.refreshDptState();
   }
 
   private attachCoreScopeFields(): void {
@@ -430,6 +452,8 @@ export class ThermalWorkbenchController {
       'thermCurrChSelect',
       'thermLossVdsSelect',
       'thermLossIdsSelect',
+      'thermLossSiliconPowerSelect',
+      'thermLossVgsSelect',
       'thermSoaVdsSelect',
       'thermSoaIdsSelect',
       'focIaSelect',
@@ -450,6 +474,7 @@ export class ThermalWorkbenchController {
         if (el) el.innerHTML = '<option value="">无可用通道</option>';
       });
       this.syncConstViInputsUI();
+      this.tempPowerRomDom?.refreshChannels();
       return;
     }
 
@@ -513,6 +538,8 @@ export class ThermalWorkbenchController {
     fill('thermCurrChSelect', ch => convertScopeStatToTargetUnit(1, ch.unit, 'current').valid, 0, { value: '__const__', label: '恒定 I' }, true, ch => /i_?ds|i_?mos|drain/i.test(ch.name));
     fill('thermLossVdsSelect', isVoltCh, 0);
     fill('thermLossIdsSelect', isCurrCh, 1);
+    fill('thermLossSiliconPowerSelect', isPowerCh, 0);
+    fill('thermLossVgsSelect', (c) => /vgs|v_gs|gate/i.test(`${c.name}`), -1, { value: '', label: '-- 无 Vgs（总功率单轨）--' });
     fill('thermSoaVdsSelect', isVoltCh, 0);
     fill('thermSoaIdsSelect', isCurrCh, 1);
 
@@ -610,6 +637,7 @@ export class ThermalWorkbenchController {
       });
     }
     this.syncGlobalMapFromTabs();
+    this.tempPowerRomDom?.refreshChannels();
   }
 
   private syncGlobalMapFromTabs(): void {
@@ -2944,6 +2972,145 @@ export class ThermalWorkbenchController {
 
   private runLossAndTjSimulation(): void {
     const tab = this.app.getActiveTab();
+    const powerSourceMode = this.tempPowerRomDom?.getPowerSourceMode() || 'port_vds_ids';
+    const gate = ((document.getElementById('thermLossGateSelect') as HTMLSelectElement)?.value || 'view') as 'entire' | 'view' | 'cursors';
+    const tAmbRaw = (document.getElementById('thermLossTambInput') as HTMLInputElement)?.value?.trim() || '';
+    const tAmbC = tAmbRaw === '' ? this.activeTambC : Number(tAmbRaw);
+    const initTjRaw = (document.getElementById('thermLossInitTjInput') as HTMLInputElement)?.value?.trim() || '';
+    const initTjParsed = initTjRaw === '' ? undefined : Number(initTjRaw);
+
+    if (powerSourceMode === 'silicon_direct') {
+      const pId = (document.getElementById('thermLossSiliconPowerSelect') as HTMLSelectElement)?.value;
+      const pCh = tab?.channels[pId];
+      if (!tab || !pCh) {
+        this.app.showToast('请先选择有效的硅片功率通道 P (W)。', 'warn');
+        return;
+      }
+      try {
+        if (!Number.isFinite(tAmbC) || tAmbC <= -273.15 || tAmbC > 1000) {
+          throw new Error('环境/基准温度必须高于绝对零度且不超过 1000°C。');
+        }
+        if (initTjRaw !== '' && (initTjParsed === undefined || !Number.isFinite(initTjParsed) || initTjParsed <= -273.15 || initTjParsed > 1000)) {
+          throw new Error('初始结温 Tj(0) 必须高于绝对零度且不超过 1000°C。');
+        }
+        const rng = getChannelGateRange(tab, pCh, gate);
+        const tStart = rng.tStart ?? pCh.t[0];
+        const tEnd = rng.tEnd ?? pCh.t[pCh.t.length - 1];
+        const scale = parseSiUnitScale(pCh.unit, 'W') || 1;
+        const tArr: number[] = [];
+        const pArr: number[] = [];
+        for (let i = 0; i < pCh.t.length; i++) {
+          const ti = pCh.t[i];
+          if (ti < tStart || ti > tEnd) continue;
+          const vi = pCh.v[i];
+          if (!Number.isFinite(ti) || !Number.isFinite(vi)) continue;
+          if (tArr.length > 0 && ti <= tArr[tArr.length - 1]) continue;
+          tArr.push(ti);
+          pArr.push(Math.max(0, vi * scale));
+        }
+        if (tArr.length < 2) {
+          throw new Error('选定时间窗口内的硅片功率样本数不足（至少需要 2 个有效点）。');
+        }
+        const time = Float64Array.from(tArr);
+        const pLossW = Float32Array.from(pArr);
+        const simBaseTemp = initTjParsed ?? tAmbC;
+        const cauerDiag = simulateCauerZohWithDiagnostics(time, pLossW, this.activeCauerStages, simBaseTemp);
+        let energyJ = 0;
+        let tjMax = -Infinity;
+        let tjMin = Infinity;
+        let tjSum = 0;
+        for (let i = 0; i < time.length; i++) {
+          if (i > 0) energyJ += 0.5 * (pLossW[i - 1] + pLossW[i]) * (time[i] - time[i - 1]);
+          const tjVal = cauerDiag.tj[i];
+          if (tjVal > tjMax) tjMax = tjVal;
+          if (tjVal < tjMin) tjMin = tjVal;
+          tjSum += tjVal;
+        }
+        const dur = Math.max(1e-12, time[time.length - 1] - time[0]);
+        const pMeanW = energyJ / dur;
+        const res: LossSimulationResult = {
+          time,
+          pLossW,
+          tjC: cauerDiag.tj,
+          pLossMeanW: pMeanW,
+          tjMaxC: tjMax,
+          tjMinC: tjMin,
+          tjMeanC: tjSum / time.length,
+          energyRawMj: energyJ * 1e3,
+          energyDeskewedMj: energyJ * 1e3,
+          energyStrippedMj: energyJ * 1e3,
+          switchingEvents: 0,
+          zvsTurnOnCount: 0,
+          incomplete: false,
+          incompleteReasons: [],
+          nonFiniteMasked: 0,
+          outOfCoverageCount: 0,
+          thermalPathMode: this.activePathMode,
+          warnings: [
+            '当前采用「硅片功率直通模式」：已跳过 Vds×Ids 乘法、Deskew 与 Eoss 剥离。',
+            ...cauerDiag.warnings,
+          ],
+          maxThermalSubsteps: cauerDiag.maxSubsteps,
+          minThermalStepSec: cauerDiag.minActualStepSec,
+          peakThermalStepErrorC: cauerDiag.peakTempErrorC,
+          thermalSolverStatus: cauerDiag.solverStatus,
+        };
+
+        this.lastLossResult = res;
+        this.syncLossPathLabels(res.thermalPathMode);
+        const isPadPath = res.thermalPathMode === 'pad_ambient' || this.activePathMode === 'pad_ambient';
+        const setText = (id: string, txt: string) => {
+          const el = document.getElementById(id);
+          if (el) el.innerText = txt;
+        };
+        setText('thermLossRawE', `${res.energyRawMj.toFixed(4)} mJ`);
+        setText('thermLossDeskewE', `${res.energyDeskewedMj.toFixed(4)} mJ (直通)`);
+        setText('thermLossStrippedE', `${res.energyStrippedMj.toFixed(4)} mJ`);
+        setText('thermLossPmean', `${res.pLossMeanW.toFixed(3)} W`);
+        setText('thermLossTjMax', `${res.tjMaxC.toFixed(2)} °C`);
+        setText('thermLossDeltaTj', `${(res.tjMaxC - tAmbC).toFixed(2)} °C`);
+        setText('thermLossSwCount', '直通');
+
+        const lossWarnBox = document.getElementById('thermLossWarningsBox');
+        if (lossWarnBox) {
+          const msgs: string[] = [];
+          if (this.focModelSource === 'fallback_default') {
+            msgs.push('▲ 当前使用的是系统默认 Fallback 热网络 (非实测器件反演)，所得温升仅作演示参考。');
+          }
+          for (const w of res.warnings) msgs.push(`▲ ${w}`);
+          lossWarnBox.classList.remove('hidden');
+          lossWarnBox.innerHTML = msgs.map((m) => `<div>${escapeHtml(m)}</div>`).join('');
+        }
+        this.drawLossPreviewCanvas();
+
+        const tempTraceName = isPadPath ? 'Tpad (Pad-Amb Equiv)' : 'Tj (Silicon Direct)';
+        this.app.injectThermalTraces(
+          [
+            {
+              replaceKey: isPadPath ? 'tpad_closed' : 'tj_closed',
+              name: tempTraceName,
+              unit: '°C',
+              t: res.time,
+              values: res.tjC,
+              color: '#f472b6',
+              badge: isPadPath ? 'TPAD' : 'TJ',
+              expr: `Cauer(${this.activeCauerStages.length}RC)[SiliconDirect]`,
+              sourceIds: [pId],
+              baseChannelId: pId,
+              pinMetrics: ['max'],
+            },
+          ],
+          {
+            separateView: true,
+            toastMessage: `硅片直通仿真完成：${tempTraceName} Max=${res.tjMaxC.toFixed(2)} °C, Pmean=${res.pLossMeanW.toFixed(3)} W。`,
+          }
+        );
+      } catch (err: any) {
+        this.app.showToast(`硅片功率直通仿真失败: ${err?.message || err}`, 'error');
+      }
+      return;
+    }
+
     const vdsId = (document.getElementById('thermLossVdsSelect') as HTMLSelectElement)?.value;
     const idsId = (document.getElementById('thermLossIdsSelect') as HTMLSelectElement)?.value;
     const vdsCh = tab?.channels[vdsId];
@@ -2953,11 +3120,6 @@ export class ThermalWorkbenchController {
       return;
     }
 
-    const gate = ((document.getElementById('thermLossGateSelect') as HTMLSelectElement)?.value || 'view') as 'entire' | 'view' | 'cursors';
-    const tAmbRaw = (document.getElementById('thermLossTambInput') as HTMLInputElement)?.value?.trim() || '';
-    const tAmbC = tAmbRaw === '' ? this.activeTambC : Number(tAmbRaw);
-    const initTjRaw = (document.getElementById('thermLossInitTjInput') as HTMLInputElement)?.value?.trim() || '';
-    const initTjParsed = initTjRaw === '' ? undefined : Number(initTjRaw);
     const deskewRaw = (document.getElementById('thermLossDeskewInput') as HTMLInputElement)?.value?.trim() || '';
     const deskewNs = deskewRaw === '' ? 0 : Number(deskewRaw);
     const eossRaw = (document.getElementById('thermLossEossInput') as HTMLInputElement)?.value?.trim() || '';
@@ -5868,6 +6030,7 @@ export class ThermalWorkbenchController {
         vBusOverrideV: vbusRaw && Number.isFinite(vbusVal) && vbusVal > 0 ? vbusVal : undefined,
       });
       this.lastDptResult = res;
+      this.tempPowerRomDom?.refreshDptState();
 
       const setText = (id: string, txt: string) => {
         const el = document.getElementById(id);
@@ -6058,6 +6221,7 @@ export class ThermalWorkbenchController {
         }
       });
     });
+    this.tempPowerRomDom?.refreshDptState();
   }
 
   private applyDptMatrixToFoc(): void {

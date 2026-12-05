@@ -116,6 +116,8 @@ export interface WaveformChannel {
   derivedKind?: DerivedKind;
   derivedBadge?: string;
   ltspiceStepLabel?: string;
+  /** Parsed numeric .step parameter key-value pairs (e.g. { TjH: 125, TjL: 25, temp: 85, Id: 40 }). */
+  stepParams?: Record<string, number>;
   mathExpression?: string;
   sourceChannelIds: string[];
 
