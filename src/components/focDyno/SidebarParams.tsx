@@ -1,29 +1,54 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
+import { DEMO_MOTOR_PARAMS } from '../../modules/focDyno/demoData';
 import { MotorParams, calcLqH, calcRsAnchorOhm, getEffectiveRsOhm } from '../../modules/focDyno/motorPhysics';
 import { ScopeReadTargetKind } from '../../modules/scopeReadoutHelper';
 import { SmoothNumberInput } from './SmoothNumberInput';
 import { ScopeBoundNumberField } from './ScopeBoundNumberField';
 
+export type FocDynoActiveTab = 'tab1' | 'tab2' | 'tab3' | 'tab4' | 'protection';
+
 interface SidebarParamsProps {
   params: MotorParams;
+  activeTab?: FocDynoActiveTab;
+  isParamsDemo?: boolean;
   onChange: (next: MotorParams) => void;
   onResetDemoParams: () => void;
 }
 
+type SectionKey = 'motor' | 'calib' | 'inv' | 'drop';
+
+const TAB_DEFAULT_SECTIONS: Record<FocDynoActiveTab, Record<SectionKey, boolean>> = {
+  tab1: { motor: true, calib: true, inv: false, drop: false },
+  tab2: { motor: true, calib: false, inv: true, drop: true },
+  tab3: { motor: true, calib: false, inv: true, drop: true },
+  tab4: { motor: true, calib: false, inv: false, drop: false },
+  protection: { motor: false, calib: false, inv: false, drop: true },
+};
+
+const differs = (a: number, b: number, eps = 1e-7) => Math.abs(a - b) > eps;
+
 const SectionHeader: React.FC<{
   title: string;
   open: boolean;
+  modified?: boolean;
   onToggle: () => void;
-}> = ({ title, open, onToggle }) => (
+}> = ({ title, open, modified, onToggle }) => (
   <button
     type="button"
     onClick={onToggle}
     aria-expanded={open}
-    className="flex w-full items-center justify-between py-2 text-left text-xs font-semibold tracking-wide dyno-text-secondary hover:dyno-accent-text transition-colors cursor-pointer"
+    className="flex w-full items-center justify-between gap-2 py-2 text-left text-xs font-semibold tracking-wide dyno-text-secondary hover:dyno-accent-text transition-colors cursor-pointer"
   >
-    <span>{title}</span>
-    {open ? <ChevronDown className="h-3.5 w-3.5 opacity-70" /> : <ChevronRight className="h-3.5 w-3.5 opacity-70" />}
+    <span className="flex items-center gap-1.5 min-w-0">
+      <span className="truncate">{title}</span>
+      {modified && (
+        <span className="rounded-xs px-1.5 py-0.5 font-mono text-[9.5px] font-medium dyno-alert-info shrink-0">
+          已修改
+        </span>
+      )}
+    </span>
+    {open ? <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />}
   </button>
 );
 
@@ -93,15 +118,49 @@ const NumberField: React.FC<{
 
 export const SidebarParams: React.FC<SidebarParamsProps> = ({
   params,
+  activeTab = 'tab1',
+  isParamsDemo = false,
   onChange,
   onResetDemoParams,
 }) => {
-  const [openSec, setOpenSec] = useState({
-    motor: true,
-    calib: true,
-    inv: true,
-    drop: true,
-  });
+  const [openSec, setOpenSec] = useState<Record<SectionKey, boolean>>(
+    () => TAB_DEFAULT_SECTIONS[activeTab]
+  );
+
+  useEffect(() => {
+    setOpenSec(TAB_DEFAULT_SECTIONS[activeTab]);
+  }, [activeTab]);
+
+  const modifiedMap = useMemo(() => {
+    if (isParamsDemo) {
+      return { motor: false, calib: false, inv: false, drop: false };
+    }
+    const d = DEMO_MOTOR_PARAMS;
+    return {
+      motor:
+        differs(params.polePairs, d.polePairs, 0.5) ||
+        differs(params.kePrime, d.kePrime, 1e-4) ||
+        differs(params.rLL25Ohm, d.rLL25Ohm, 1e-4) ||
+        differs(params.tCoilC, d.tCoilC, 0.05) ||
+        differs(params.lLLmH, d.lLLmH, 1e-4),
+      calib:
+        differs(params.n0Rpm, d.n0Rpm, 1) ||
+        differs(params.betaSat, d.betaSat, 1e-4) ||
+        differs(params.p0A, d.p0A, 1e-5) ||
+        differs(params.p0B, d.p0B, 1e-7) ||
+        params.rsEffOverrideOhm !== null,
+      inv:
+        differs(params.iIdleA, d.iIdleA, 1e-4) ||
+        differs(params.etaInv, d.etaInv, 1e-4) ||
+        differs(params.iDeadbandA, d.iDeadbandA, 1e-4) ||
+        differs(params.rLineOhm, d.rLineOhm, 1e-4),
+      drop:
+        differs(params.rdsOnMOhm, d.rdsOnMOhm, 0.05) ||
+        differs(params.tDeadNs, d.tDeadNs, 1) ||
+        differs(params.fSwKhz, d.fSwKhz, 0.05) ||
+        differs(params.vSdV, d.vSdV, 1e-3),
+    };
+  }, [params, isParamsDemo]);
 
   const rsAnchor = calcRsAnchorOhm(params.rLL25Ohm, params.tCoilC);
   const rsEff = getEffectiveRsOhm(params);
@@ -170,6 +229,7 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
           <SectionHeader
             title="电机铭牌与绕组基准"
             open={openSec.motor}
+            modified={modifiedMap.motor}
             onToggle={() => setOpenSec((s) => ({ ...s, motor: !s.motor }))}
           />
           {openSec.motor && (
@@ -222,11 +282,11 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 precision={3}
                 onChange={(v) => update({ lLLmH: Math.max(0, v) })}
               />
-              <div className="dyno-well mt-2 flex items-center justify-between rounded-sm border px-2.5 py-1.5 font-mono text-[10px] tabular-nums dyno-text-muted">
+              <div className="dyno-well mt-2 flex items-center justify-between rounded-sm px-2.5 py-1.5 font-mono text-[10px] tabular-nums dyno-text-muted">
                 <span>Rs_anchor: {rsAnchor.toFixed(4)} Ω</span>
                 <span>Lq≈L_LL/2: {lqMh.toFixed(3)} mH</span>
               </div>
-              <p className="px-1 pb-1 text-[10px] leading-relaxed dyno-text-muted">模型边界：Rs 温度修正固定按铜绕组 0.00393/°C 近似；T_coil 应是绕组温度，不是壳温。Lq=L_LL/2 是非凸极/简化换算，不包含独立 Ld、凸极效应及交叉饱和；IPMSM、弱磁或高电流工况应导入实测 Ld/Lq/磁链图，不能把本值当作完整电机磁模型。</p>
+              <p className="px-1 pt-1 pb-1 text-[10px] leading-relaxed dyno-text-muted">模型边界：Rs 温度修正固定按铜绕组 0.00393/°C 近似；T_coil 应是绕组温度，不是壳温。Lq=L_LL/2 是非凸极/简化换算，不包含独立 Ld、凸极效应及交叉饱和；IPMSM、弱磁或高电流工况应导入实测 Ld/Lq/磁链图。</p>
             </div>
           )}
         </div>
@@ -236,6 +296,7 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
           <SectionHeader
             title="标定参数（随速空载损 / 饱和）"
             open={openSec.calib}
+            modified={modifiedMap.calib}
             onToggle={() => setOpenSec((s) => ({ ...s, calib: !s.calib }))}
           />
           {openSec.calib && (
@@ -280,7 +341,7 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
                 precision={8}
                 onChange={(v) => update({ p0B: Math.max(0, v) })}
               />
-              <div className="dyno-well mt-2 flex items-center justify-between rounded-sm border px-2.5 py-1.5 font-mono text-[10px] tabular-nums">
+              <div className="dyno-well mt-2 flex items-center justify-between rounded-sm px-2.5 py-1.5 font-mono text-[10px] tabular-nums">
                 <span className="dyno-text-muted">当前 Rs_eff</span>
                 <span className="font-semibold dyno-accent-text">
                   {rsEff.toFixed(4)} Ω {params.rsEffOverrideOhm ? '(±15% 微调)' : '(锁定基准)'}
@@ -295,6 +356,7 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
           <SectionHeader
             title="驱动器与母线线损"
             open={openSec.inv}
+            modified={modifiedMap.inv}
             onToggle={() => setOpenSec((s) => ({ ...s, inv: !s.inv }))}
           />
           {openSec.inv && (
@@ -349,6 +411,7 @@ export const SidebarParams: React.FC<SidebarParamsProps> = ({
           <SectionHeader
             title="Vq_cmd 管压降与死区"
             open={openSec.drop}
+            modified={modifiedMap.drop}
             onToggle={() => setOpenSec((s) => ({ ...s, drop: !s.drop }))}
           />
           {openSec.drop && (

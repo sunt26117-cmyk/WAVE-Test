@@ -12,7 +12,7 @@
  */
 
 import type { WaveformChannel } from '../../types/models';
-import { parseSiUnitScale } from '../thermalEngine';
+import { evaluateNonlinearEossUj, parseSiUnitScale } from '../thermalEngine';
 import { computeChannelMean } from '../oscilloscopeScale';
 import { parseLtspiceStepParams } from '../../parsers/ltspiceParser';
 import type { DptOperatingPoint } from '../dptAnalyzer';
@@ -250,6 +250,7 @@ interface ExtractedWaveRails {
   meanPowers: Partial<Record<PowerRailKey, number>>;
   detectedFswHz: number | null;
   eossAppliedUj: number;
+  zvsTurnOnCount: number;
   warnings: string[];
 }
 
@@ -275,8 +276,10 @@ function extractStepInstantaneousRails(
   let baseT: Float64Array;
   let pTotal: Float64Array;
   let vdsArr: Float64Array | null = null;
+  let idsArr: Float64Array | null = null;
   let vgsArr: Float64Array | null = null;
   let eossAppliedUj = 0;
+  let zvsTurnOnCount = 0;
 
   if (step.powerSource === 'silicon_direct') {
     if (!pCh) {
@@ -295,10 +298,20 @@ function extractStepInstantaneousRails(
 
     baseT = new Float64Array(len);
     pTotal = new Float64Array(len);
+    let pPeakAbs = 0;
+    let negMin = 0;
     for (let k = 0; k < len; k++) {
       baseT[k] = rawT[i0 + k];
       const val = getScaledDisplayValue(pCh, rawV[i0 + k], pMeanAc, pScale);
-      pTotal[k] = Number.isFinite(val) ? val : 0;
+      const pv = Number.isFinite(val) ? val : 0;
+      pTotal[k] = pv;
+      if (Math.abs(pv) > pPeakAbs) pPeakAbs = Math.abs(pv);
+      if (pv < negMin) negMin = pv;
+    }
+    if (pPeakAbs > 1e-6 && Math.abs(negMin) > 0.02 * pPeakAbs) {
+      warnings.push(
+        `温度点 ${step.tjC}°C 的硅片功率通道出现负值 (min=${negMin.toFixed(2)}W)；已保留带符号原始积分以防整流偏置，请核查通道极性或零偏。`
+      );
     }
 
     if (vgsCh) {
@@ -320,7 +333,7 @@ function extractStepInstantaneousRails(
       }
     }
   } else {
-    // port_vds_ids mode: Deskew + half-bridge Eoss transfer correction
+    // port_vds_ids mode: Deskew + half-bridge Eoss transfer correction (signed port energy + ZVS guard + optional nonlinear Eoss(V))
     if (!vdsCh || !idsCh) {
       throw new Error(`温度点 ${step.tjC}°C 在 port_vds_ids 模式下需要同时提供 Vds 与 Ids 通道。`);
     }
@@ -342,12 +355,14 @@ function extractStepInstantaneousRails(
     baseT = new Float64Array(len);
     pTotal = new Float64Array(len);
     vdsArr = new Float64Array(len);
+    idsArr = new Float64Array(len);
     for (let k = 0; k < len; k++) {
       const tk = vt[i0 + k];
       baseT[k] = tk;
       const vVal = getScaledDisplayValue(vdsCh, vv[i0 + k], vMean, vScale);
       const iVal = getScaledDisplayValue(idsCh, sampleSeriesLinear(it, iv, tk - deskewSec), iMean, iScale);
       vdsArr[k] = Number.isFinite(vVal) ? vVal : 0;
+      idsArr[k] = Number.isFinite(iVal) ? iVal : 0;
       pTotal[k] = Number.isFinite(vVal) && Number.isFinite(iVal) ? vVal * iVal : 0;
     }
 
@@ -362,11 +377,10 @@ function extractStepInstantaneousRails(
     }
 
     // Half-bridge Coss energy transfer correction:
-    // E_off,heat = max(0, E_off,port - E_oss), E_on,heat = E_on,port + E_oss
-    const eossUj = Math.max(0, opts.eossUj ?? 0);
-    if (eossUj > 0) {
-      eossAppliedUj = eossUj;
-      const eossJ = eossUj * 1e-6;
+    // E_off,heat = max(0, E_off,port - E_oss), E_on,heat = E_on,port + E_oss (hard turn-on only; ZVS skips +E_oss)
+    const eossUjScalar = Math.max(0, opts.eossUj ?? 0);
+    const hasEossCorrection = Boolean(opts.eossCurve) || eossUjScalar > 0;
+    if (hasEossCorrection) {
       let vMin = Infinity;
       let vMax = -Infinity;
       for (let k = 0; k < len; k++) {
@@ -374,6 +388,42 @@ function extractStepInstantaneousRails(
         if (vdsArr[k] > vMax) vMax = vdsArr[k];
       }
       const vSpan = vMax - vMin;
+
+      // Exact 1.0x trapezoidal time-weighted energy adjustment helper (mirrors Tab 2 computeLossWithDeskewAndEoss)
+      const applyExactEdgeEnergyDelta = (startIdx: number, endIdx: number, deltaEnergyJ: number) => {
+        if (deltaEnergyJ === 0 || endIdx < startIdx) return;
+        let trapWeight = 0;
+        for (let j = startIdx; j <= endIdx; j++) {
+          const dtPrev = j > 0 ? Math.max(0, baseT[j] - baseT[j - 1]) : 0;
+          const dtNext = j < len - 1 ? Math.max(0, baseT[j + 1] - baseT[j]) : 0;
+          trapWeight += 0.5 * (dtPrev + dtNext);
+        }
+        if (trapWeight <= 1e-15) return;
+        const pAdj = deltaEnergyJ / trapWeight;
+        for (let j = startIdx; j <= endIdx; j++) {
+          pTotal[j] += pAdj;
+        }
+      };
+
+      const computeEdgeEossJ = (startIdx: number, endIdx: number): number => {
+        if (!opts.eossCurve) {
+          eossAppliedUj = eossUjScalar;
+          return eossUjScalar * 1e-6;
+        }
+        let eVLo = Infinity;
+        let eVHi = -Infinity;
+        for (let j = Math.max(0, startIdx - 1); j <= Math.min(len - 1, endIdx + 1); j++) {
+          const vj = Math.max(0, vdsArr![j]);
+          if (vj < eVLo) eVLo = vj;
+          if (vj > eVHi) eVHi = vj;
+        }
+        const rHi = evaluateNonlinearEossUj(opts.eossCurve, eVHi, { allowOutOfDomainClamp: true });
+        const rLo = evaluateNonlinearEossUj(opts.eossCurve, eVLo, { allowOutOfDomainClamp: true });
+        const diffUj = Math.max(0, rHi.eossUj - rLo.eossUj);
+        if (diffUj > eossAppliedUj) eossAppliedUj = diffUj;
+        return diffUj * 1e-6;
+      };
+
       if (vSpan > 1.0) {
         const vLo = vMin + 0.2 * vSpan;
         const vHi = vMin + 0.8 * vSpan;
@@ -386,19 +436,28 @@ function extractStepInstantaneousRails(
             state = 'rising';
             edgeStart = Math.max(0, k - 1);
           } else if (state === 'rising' && vk >= vHi) {
-            // Turn-Off edge completed: subtract E_oss from positive port energy in [edgeStart..k]
-            const edgeEnd = Math.min(len - 1, k + 1);
+            // Turn-Off edge completed: extend into current tail if Ids still > 5% peak (bounded to <= 2x edge width)
+            const coreWidth = Math.max(1, k - edgeStart);
+            let edgeEnd = Math.min(len - 1, k + 1);
+            let iPeakEdge = 0;
+            for (let j = edgeStart; j <= edgeEnd; j++) {
+              const ia = Math.abs(idsArr[j]);
+              if (ia > iPeakEdge) iPeakEdge = ia;
+            }
+            const maxTailIdx = Math.min(len - 1, k + Math.max(2, coreWidth));
+            while (edgeEnd < maxTailIdx && Math.abs(idsArr[edgeEnd]) > 0.05 * iPeakEdge) {
+              edgeEnd++;
+            }
+            // Integrate SIGNED port energy so reactive Coss/L ringing cancels instead of inflating ePort
             let ePort = 0;
             for (let j = edgeStart + 1; j <= edgeEnd; j++) {
               const dt = baseT[j] - baseT[j - 1];
-              if (dt > 0) ePort += 0.5 * (Math.max(0, pTotal[j - 1]) + Math.max(0, pTotal[j])) * dt;
+              if (dt > 0) ePort += 0.5 * (pTotal[j - 1] + pTotal[j]) * dt;
             }
-            if (ePort > 1e-15) {
-              const eHeat = Math.max(0, ePort - eossJ);
-              const scale = eHeat / ePort;
-              for (let j = edgeStart; j <= edgeEnd; j++) {
-                if (pTotal[j] > 0) pTotal[j] *= scale;
-              }
+            const edgeEossJ = computeEdgeEossJ(edgeStart, edgeEnd);
+            if (ePort > 1e-15 && edgeEossJ > 0) {
+              const eSub = Math.min(ePort, edgeEossJ);
+              applyExactEdgeEnergyDelta(edgeStart, edgeEnd, -eSub);
             }
             state = 'high';
           } else if (state === 'rising' && vk <= vLo) {
@@ -407,39 +466,31 @@ function extractStepInstantaneousRails(
             state = 'falling';
             edgeStart = Math.max(0, k - 1);
           } else if (state === 'falling' && vk <= vLo) {
-            // Turn-On edge completed: add E_oss heat into [edgeStart..k]
+            // Turn-On edge completed: in hard inductive turn-on, Ids rises to +Iload BEFORE Vds collapses;
+            // in ZVS soft turn-on, Ids <= 0 throughout active Vds collapse [edgeStart, k - 1].
             const edgeEnd = Math.min(len - 1, k + 1);
-            const dur = baseT[edgeEnd] - baseT[edgeStart];
-            if (dur > 1e-15) {
-              const pAdd = eossJ / dur;
-              // Trapezoidal weight on interior samples so integral of added power equals exact E_oss
-              let wSum = 0;
-              for (let j = edgeStart + 1; j <= edgeEnd; j++) {
-                const dt = baseT[j] - baseT[j - 1];
-                if (dt > 0) wSum += dt;
+            let maxForwardIds = -Infinity;
+            const zvsCheckEnd = Math.max(edgeStart, k - 1);
+            for (let j = edgeStart; j <= zvsCheckEnd; j++) {
+              if (idsArr[j] > maxForwardIds) maxForwardIds = idsArr[j];
+            }
+            if (maxForwardIds > 0.05) {
+              const edgeEossJ = computeEdgeEossJ(edgeStart, edgeEnd);
+              if (edgeEossJ > 0) {
+                applyExactEdgeEnergyDelta(edgeStart, edgeEnd, +edgeEossJ);
               }
-              const addW = wSum > 1e-15 ? eossJ / wSum : pAdd;
-              for (let j = edgeStart; j <= edgeEnd; j++) {
-                // Keep exact boundary weighting: interior gets addW, endpoints get 0.5*addW if multi-step
-                pTotal[j] += addW;
-              }
-              // Compensate endpoint over-counting if edgeEnd - edgeStart >= 2
-              if (edgeEnd > edgeStart) {
-                const addedEnergy = computeTrapezoidalEnergy(
-                  baseT.subarray(edgeStart, edgeEnd + 1),
-                  new Float64Array(edgeEnd - edgeStart + 1).fill(addW)
-                );
-                if (Math.abs(addedEnergy - eossJ) > 1e-15 && addedEnergy > 0) {
-                  // Adjust uniformly across window so exact integral delta = eossJ
-                  const corr = (eossJ - addedEnergy) / wSum;
-                  for (let j = edgeStart; j <= edgeEnd; j++) pTotal[j] += corr;
-                }
-              }
+            } else {
+              zvsTurnOnCount++;
             }
             state = 'low';
           } else if (state === 'falling' && vk >= vHi) {
             state = 'high';
           }
+        }
+        if (zvsTurnOnCount > 0) {
+          warnings.push(
+            `温度点 ${step.tjC}°C 检测到 ${zvsTurnOnCount} 次零/反向电流软开通 (ZVS)，已跳过 +Eoss 补偿以避免虚增开通损耗。`
+          );
         }
       }
     }
@@ -468,6 +519,7 @@ function extractStepInstantaneousRails(
       meanPowers: { tot: eTot / durationSec },
       detectedFswHz: null,
       eossAppliedUj,
+      zvsTurnOnCount,
       warnings,
     };
   }
@@ -488,6 +540,7 @@ function extractStepInstantaneousRails(
       meanPowers: { tot: eTot / durationSec },
       detectedFswHz: null,
       eossAppliedUj,
+      zvsTurnOnCount,
       warnings,
     };
   }
@@ -536,18 +589,31 @@ function extractStepInstantaneousRails(
   }
 
   // Three-state classification preserving exact pointwise sum P_cond + P_sw + P_dt = P_total
+  // Includes 1-sample spike debounce on steady-on Vds ringing and 3rd-quadrant freewheeling awareness.
   const pCond = new Float64Array(len);
   const pSw = new Float64Array(len);
   const pDt = new Float64Array(len);
+
+  const isVdsMid = (idx: number): boolean =>
+    vdsArr !== null && idx >= 0 && idx < len && vdsArr[idx] > vdsOnThresh && vdsArr[idx] < vdsOffThresh;
+  const isVdsHigh = (idx: number): boolean =>
+    vdsArr !== null && idx >= 0 && idx < len && vdsArr[idx] > vdsOnThresh;
 
   for (let k = 0; k < len; k++) {
     const pk = pTotal[k];
     const g = vgsArr[k];
     const inGateTransition = g > vgsTransLo && g < vgsTransHi;
-    const inVdsTransition = vdsArr !== null && vdsArr[k] > vdsOnThresh && vdsArr[k] < vdsOffThresh;
-    const highVdsWhileGateOn = vdsArr !== null && g >= vgsThresh && vdsArr[k] > vdsOnThresh;
+    const rawVdsMid = isVdsMid(k);
+    // Debounce isolated 1-sample Vds ringing spikes during steady gate-on/off plateaus
+    const debouncedVdsMid = rawVdsMid && (inGateTransition || isVdsMid(k - 1) || isVdsMid(k + 1));
+    const highVdsWhileGateOn =
+      g >= vgsThresh && isVdsHigh(k) && (inGateTransition || isVdsHigh(k - 1) || isVdsHigh(k + 1));
+    const reverseFreewheel =
+      g < vgsThresh && ((idsArr !== null && idsArr[k] < -0.05) || (vdsArr !== null && vdsArr[k] < -0.2));
 
-    if (inGateTransition || inVdsTransition || highVdsWhileGateOn) {
+    if (reverseFreewheel && !inGateTransition) {
+      pDt[k] = pk;
+    } else if (inGateTransition || debouncedVdsMid || highVdsWhileGateOn) {
       pSw[k] = pk;
     } else if (g >= vgsThresh) {
       pCond[k] = pk;
@@ -572,8 +638,79 @@ function extractStepInstantaneousRails(
     },
     detectedFswHz,
     eossAppliedUj,
+    zvsTurnOnCount,
     warnings,
   };
+}
+
+/**
+ * Computes exact window-averaged power envelope over a fixed uniform bin grid `[b * binDt, (b + 1) * binDt]`
+ * for `b = 0..numBins-1`, guaranteeing identical bin timestamps across multi-temperature runs.
+ */
+function computeWindowAveragedEnvelopeOnGrid(
+  tRel: Float64Array,
+  p: Float64Array,
+  binDt: number,
+  numBins: number
+): PowerRailPoint[] {
+  const n = tRel.length;
+  if (n < 2 || numBins < 1 || !(binDt > 0)) return [];
+  const tGridEnd = numBins * binDt;
+
+  if (numBins === 1) {
+    let e = 0;
+    for (let i = 1; i < n; i++) {
+      const segL = Math.max(0, tRel[i - 1]);
+      const segR = Math.min(tGridEnd, tRel[i]);
+      if (!(segR > segL)) continue;
+      const dt = tRel[i] - tRel[i - 1];
+      const fL = dt > 1e-18 ? (segL - tRel[i - 1]) / dt : 0;
+      const fR = dt > 1e-18 ? (segR - tRel[i - 1]) / dt : 1;
+      const pL = p[i - 1] + fL * (p[i] - p[i - 1]);
+      const pR = p[i - 1] + fR * (p[i] - p[i - 1]);
+      if (Number.isFinite(pL) && Number.isFinite(pR)) e += 0.5 * (pL + pR) * (segR - segL);
+    }
+    const meanP = e / tGridEnd;
+    return [
+      { t: 0, p: meanP },
+      { t: tGridEnd, p: meanP },
+    ];
+  }
+
+  const binEnergy = new Float64Array(numBins);
+  for (let i = 1; i < n; i++) {
+    const tA = tRel[i - 1];
+    const tB = tRel[i];
+    const dt = tB - tA;
+    if (!(dt > 0) || tB <= 0 || tA >= tGridEnd) continue;
+    const pA = p[i - 1];
+    const pB = p[i];
+    if (!Number.isFinite(pA) || !Number.isFinite(pB)) continue;
+
+    let bStart = Math.floor(Math.max(0, tA) / binDt);
+    let bEnd = Math.floor(Math.min(tGridEnd, tB) / binDt);
+    bStart = Math.max(0, Math.min(numBins - 1, bStart));
+    bEnd = Math.max(0, Math.min(numBins - 1, bEnd));
+
+    for (let b = bStart; b <= bEnd; b++) {
+      const segL = Math.max(tA, b * binDt);
+      const segR = Math.min(tB, (b + 1) * binDt);
+      if (!(segR > segL)) continue;
+      const fracL = (segL - tA) / dt;
+      const fracR = (segR - tA) / dt;
+      const valL = pA + fracL * (pB - pA);
+      const valR = pA + fracR * (pB - pA);
+      binEnergy[b] += 0.5 * (valL + valR) * (segR - segL);
+    }
+  }
+
+  const pts: PowerRailPoint[] = [];
+  pts.push({ t: 0, p: binEnergy[0] / binDt });
+  for (let b = 0; b < numBins; b++) {
+    pts.push({ t: (b + 0.5) * binDt, p: binEnergy[b] / binDt });
+  }
+  pts.push({ t: tGridEnd, p: binEnergy[numBins - 1] / binDt });
+  return pts;
 }
 
 /**
@@ -593,53 +730,7 @@ export function computeWindowAveragedEnvelope(
   const effWin = Math.max(tEnd / 20000, Math.min(tEnd, windowSec));
   const numBins = Math.max(1, Math.round(tEnd / effWin));
   const binDt = tEnd / numBins;
-
-  if (numBins === 1) {
-    const meanP = computeTrapezoidalEnergy(tRel, p) / tEnd;
-    return [
-      { t: 0, p: meanP },
-      { t: tEnd, p: meanP },
-    ];
-  }
-
-  // Exact analytical bin integration over piecewise-linear segments
-  const binEnergy = new Float64Array(numBins);
-  for (let i = 1; i < n; i++) {
-    const tA = tRel[i - 1];
-    const tB = tRel[i];
-    const dt = tB - tA;
-    if (!(dt > 0)) continue;
-    const pA = p[i - 1];
-    const pB = p[i];
-    if (!Number.isFinite(pA) || !Number.isFinite(pB)) continue;
-
-    let bStart = Math.floor(tA / binDt);
-    let bEnd = Math.floor(tB / binDt);
-    bStart = Math.max(0, Math.min(numBins - 1, bStart));
-    bEnd = Math.max(0, Math.min(numBins - 1, bEnd));
-
-    for (let b = bStart; b <= bEnd; b++) {
-      const segL = Math.max(tA, b * binDt);
-      const segR = Math.min(tB, (b + 1) * binDt);
-      if (!(segR > segL)) continue;
-      const fracL = (segL - tA) / dt;
-      const fracR = (segR - tA) / dt;
-      const valL = pA + fracL * (pB - pA);
-      const valR = pA + fracR * (pB - pA);
-      binEnergy[b] += 0.5 * (valL + valR) * (segR - segL);
-    }
-  }
-
-  const pts: PowerRailPoint[] = [];
-  const firstAvg = binEnergy[0] / binDt;
-  pts.push({ t: 0, p: firstAvg });
-  for (let b = 0; b < numBins; b++) {
-    const tMid = (b + 0.5) * binDt;
-    pts.push({ t: tMid, p: binEnergy[b] / binDt });
-  }
-  const lastAvg = binEnergy[numBins - 1] / binDt;
-  pts.push({ t: tEnd, p: lastAvg });
-  return pts;
+  return computeWindowAveragedEnvelopeOnGrid(tRel, p, binDt, numBins);
 }
 
 /**
@@ -1539,13 +1630,6 @@ export function extractTempPowerRomModeA(
   }
   tempPointsC.sort((a, b) => a - b);
 
-  // Explicit recovery metric check for half-bridge Qrr cross-coupling
-  const modeAHasRecoveryMetric = steps.every(
-    (s) =>
-      (s.recoveryMeasurement?.qRrNc !== undefined && Number.isFinite(s.recoveryMeasurement.qRrNc) && s.recoveryMeasurement.qRrNc > 0) ||
-      (s.recoveryMeasurement?.eRecUj !== undefined && Number.isFinite(s.recoveryMeasurement.eRecUj) && s.recoveryMeasurement.eRecUj > 0)
-  );
-
   const buildSingleSpec = (rk: PowerRailKey): SingleTempComponentSpec => {
     if (rk === 'cond') {
       const provided = fb?.c1CondPerC !== undefined || fb?.c2CondPerC2 !== undefined;
@@ -1592,9 +1676,10 @@ export function extractTempPowerRomModeA(
   const fitArm = (captures: typeof extractedHigh) => {
     let crossCoupling: CrossCouplingFit = {
       status: 'NOT_APPLICABLE',
+      attributionKind: 'none',
       kRrSlopePerC: 0,
       offDiagonalCount: 0,
-      hasRecoveryMetric: modeAHasRecoveryMetric,
+      hasRecoveryMetric: false,
       rankVerified: false,
       note: '单管模型无对管交叉热耦合。',
     };
@@ -1610,25 +1695,107 @@ export function extractTempPowerRomModeA(
           tjC: item.step.tjC,
           tjLowC: item.step.tjLowC,
           pMeanW,
+          recoveryMeasurement: item.step.recoveryMeasurement,
         };
       });
 
       const singleSpec = buildSingleSpec(rk);
 
-      if (topology === 'half_bridge' && (rk === 'sw' || rk === 'tot')) {
+      if (topology === 'half_bridge' && rk === 'tot') {
+        // Single-rail total power mixes cond + sw + dt; NEVER attribute tot power to Qrr or fit cross-coupling on tot!
+        const hasManual = fb?.qrrCrossSlopePerC !== undefined && Number.isFinite(fb.qrrCrossSlopePerC) && fb.qrrCrossSlopePerC !== 0;
+        crossCoupling = {
+          status: hasManual ? 'DEGRADED_MANUAL_COEFF' : 'DEGRADED_NO_RECOVERY_METRIC',
+          attributionKind: 'none',
+          kRrSlopePerC: hasManual ? fb!.qrrCrossSlopePerC! : 0,
+          offDiagonalCount: samples.filter((s) => s.tjLowC !== undefined && Math.abs(s.tjLowC - s.tjC) > 1.0).length,
+          hasRecoveryMetric: false,
+          rankVerified: false,
+          note: hasManual
+            ? `单轨总功率 tot 未经 Vgs 隔离 sw 轨；交叉斜率仅采用手工值 ${(fb!.qrrCrossSlopePerC! * 100).toFixed(3)} %/°C（非实测辨识）。`
+            : '单轨总功率 tot 混合导通/开关/死区损耗，无法分离开关对管敏感度或 Qrr 贡献，已显式降级为 k_rr = 0。',
+        };
+      } else if (topology === 'half_bridge' && rk === 'sw') {
+        // Step 1: Fit switching-rail partner-temperature sensitivity on the isolated `sw` rail
         const swSamples = samples.map((s) => ({
           tjSelfC: s.tjC,
           tjPartnerC: s.tjLowC,
           pSwW: s.pMeanW,
         }));
         const crossRes = fitHalfBridgeSwitchingCrossCoupling(swSamples, tRefC, {
-          hasRecoveryMetric: modeAHasRecoveryMetric,
+          hasRecoveryMetric: true,
           manualSlopePerC: fb?.qrrCrossSlopePerC,
-          recoveryMetricLabel: '显式恢复测量量 Qrr/Erec',
+          recoveryMetricLabel: '隔离 sw 开关功率轨',
         });
-        crossCoupling = crossRes.cross;
+
+        // Step 2: Check independent recovery measurement (eRecUj preferred, else qRrNc) on a full-rank subset
+        // Actually regress the independent recovery quantity itself rather than using it as a bare boolean gate!
+        const recEvidenceSamples = samples
+          .map((s) => {
+            const eRec = s.recoveryMeasurement?.eRecUj;
+            const qRr = s.recoveryMeasurement?.qRrNc;
+            const hasE = eRec !== undefined && Number.isFinite(eRec) && eRec > 0;
+            const hasQ = qRr !== undefined && Number.isFinite(qRr) && qRr > 0;
+            if (!hasE && !hasQ) return null;
+            return {
+              tjSelfC: s.tjC,
+              tjPartnerC: s.tjLowC,
+              metricVal: hasE ? (eRec as number) : (qRr as number),
+              metricKind: hasE ? 'Erec' : 'Qrr',
+            };
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null);
+
+        // Require consistent metric kind across the recovery evidence subset (>= 3 full-rank points)
+        const recKind = recEvidenceSamples[0]?.metricKind;
+        const consistentRec = recEvidenceSamples.filter((r) => r.metricKind === recKind);
+        let qrrEvidenceVerified = false;
+        let recEvidenceSlope: number | undefined;
+
+        if (consistentRec.length >= 3) {
+          const recFit = fitHalfBridgeSwitchingCrossCoupling(
+            consistentRec.map((r) => ({
+              tjSelfC: r.tjSelfC,
+              tjPartnerC: r.tjPartnerC,
+              pSwW: r.metricVal,
+            })),
+            tRefC,
+            { hasRecoveryMetric: true, recoveryMetricLabel: recKind }
+          );
+          if (recFit.cross.status === 'IDENTIFIED_OFF_DIAGONAL') {
+            recEvidenceSlope = recFit.cross.kRrSlopePerC;
+            // Verify sign agreement between independent Qrr/Erec slope and sw-rail partner slope when both are non-trivial
+            const signConsistent =
+              Math.abs(crossRes.cross.kRrSlopePerC) < 1e-5 ||
+              Math.abs(recEvidenceSlope) < 1e-5 ||
+              crossRes.cross.kRrSlopePerC * recEvidenceSlope > 0;
+            if (signConsistent) {
+              qrrEvidenceVerified = true;
+            } else {
+              warnings.push(
+                `独立恢复测量量 (${recKind}) 对管斜率 (${(recEvidenceSlope * 100).toFixed(3)}%/°C) 与 sw 轨对管斜率 (${(crossRes.cross.kRrSlopePerC * 100).toFixed(3)}%/°C) 方向不一致，暂不将 sw 对管敏感度归因于 Qrr。`
+              );
+            }
+          }
+        }
 
         if (crossRes.cross.status === 'IDENTIFIED_OFF_DIAGONAL') {
+          crossCoupling = qrrEvidenceVerified
+            ? {
+                ...crossRes.cross,
+                attributionKind: 'qrr_verified',
+                hasRecoveryMetric: true,
+                recoveryEvidenceSlopePerC: recEvidenceSlope,
+                note: `由 ${swSamples.length} 组满秩异温 sw 轨拟合对管温漂 ${(crossRes.cross.kRrSlopePerC * 100).toFixed(3)} %/°C，并经 ${consistentRec.length} 点独立 ${recKind} 回归验证（${recKind} 对管斜率 ${((recEvidenceSlope ?? 0) * 100).toFixed(3)} %/°C），可归因于对管反向恢复 Qrr(Tj_fw)。`,
+              }
+            : {
+                ...crossRes.cross,
+                attributionKind: 'sw_partner_sensitivity_only',
+                hasRecoveryMetric: false,
+                recoveryEvidenceSlopePerC: recEvidenceSlope,
+                note: `由 ${swSamples.length} 组满秩异温隔离 sw 轨拟合得到开关损耗对管温度敏感度 ${(crossRes.cross.kRrSlopePerC * 100).toFixed(3)} %/°C（最大误差 ${crossRes.maxRelErrPct.toFixed(2)}%）；缺少满秩独立 Qrr/Erec 恢复测量证据，仅表征 sw 对管敏感度而不直接归因于 Qrr。`,
+              };
+
           const samplePoints = samples.map((s) => {
             const dS = s.tjC - tRefC;
             const dF = (s.tjLowC ?? s.tjC) - tRefC;
@@ -1659,11 +1826,20 @@ export function extractTempPowerRomModeA(
             rmseRelPct: rmse,
             downgradedToLinear: false,
             componentProvenance: 'MEASURED_MULTI_TEMP',
-            sourceNote: crossRes.cross.note,
-            applicability: '双管独立温度交叉扫参，覆盖已验证 Tj_H / Tj_L 组合',
+            sourceNote: crossCoupling.note,
+            applicability: qrrEvidenceVerified
+              ? '双管独立温度交叉扫参（已获独立 Qrr/Erec 恢复证据校验）'
+              : '双管独立温度交叉扫参（隔离 sw 轨对管敏感度，未单独归因 Qrr）',
             samplePoints,
           };
           continue;
+        } else {
+          crossCoupling = {
+            ...crossRes.cross,
+            attributionKind: 'none',
+            hasRecoveryMetric: qrrEvidenceVerified,
+            recoveryEvidenceSlopePerC: recEvidenceSlope,
+          };
         }
       }
 
@@ -1692,10 +1868,12 @@ export function extractTempPowerRomModeA(
     return Math.max(0.1, kSelf + kCross);
   };
 
-  // Compute aligned window-by-window errors across all temperature steps on the same window grid!
+  // Compute aligned window-by-window errors across all temperature steps on a SINGLE FIXED binDt grid!
   let globalMaxWindowErrPct = 0;
   let globalWindowSqSum = 0;
   let globalWindowCount = 0;
+  let maxDurationDiffPct = 0;
+  let minShapeCorr = 1.0;
 
   const getRailArray = (d: ExtractedWaveRails, rk: PowerRailKey): Float64Array => {
     if (rk === 'tot' && d.splitMode === 'three_rail') {
@@ -1709,12 +1887,46 @@ export function extractTempPowerRomModeA(
     return d.rails[rk]!;
   };
 
+  const computePearsonCorr = (a: PowerRailPoint[], b: PowerRailPoint[], count: number): number | null => {
+    if (count < 5) return null;
+    let sumA = 0;
+    let sumB = 0;
+    for (let i = 0; i < count; i++) {
+      sumA += a[i].p;
+      sumB += b[i].p;
+    }
+    const meanA = sumA / count;
+    const meanB = sumB / count;
+    let varA = 0;
+    let varB = 0;
+    let cov = 0;
+    for (let i = 0; i < count; i++) {
+      const da = a[i].p - meanA;
+      const db = b[i].p - meanB;
+      varA += da * da;
+      varB += db * db;
+      cov += da * db;
+    }
+    const stdA = Math.sqrt(varA / count);
+    const stdB = Math.sqrt(varB / count);
+    // Skip correlation check on nearly constant envelopes (variance dominated by numerical floor)
+    if (stdA < Math.max(1e-6, Math.abs(meanA) * 0.05) || stdB < Math.max(1e-6, Math.abs(meanB) * 0.05)) {
+      return null;
+    }
+    return cov / Math.sqrt(varA * varB);
+  };
+
   const auditWindows = (captures: typeof extractedHigh, arm: ReturnType<typeof fitArm>) => {
-    const { step, data: baseData } = captures[baseIdx];
+    const { step, data: armBaseData } = captures[baseIdx];
+    const baseDur = armBaseData.durationSec;
+    const effWin = Math.max(baseDur / 20000, Math.min(baseDur, envelopeWindowSec!));
+    const baseNumBins = Math.max(1, Math.round(baseDur / effWin));
+    const commonBinDt = baseDur / baseNumBins;
+
     const envelopes: Partial<Record<PowerRailKey, PowerRailPoint[]>> = {};
     for (const rk of railKeys) {
       const fit = arm.fits[rk]!;
-      const baseEnv = computeWindowAveragedEnvelope(baseData.tRel, getRailArray(baseData, rk), envelopeWindowSec!);
+      const baseEnv = computeWindowAveragedEnvelopeOnGrid(armBaseData.tRel, getRailArray(armBaseData, rk), commonBinDt, baseNumBins);
       envelopes[rk] = baseEnv;
 
       const kAtTb = evalRailMultiplier(rk, fit, step.tjC, step.tjLowC, arm.crossCoupling.kRrSlopePerC);
@@ -1724,19 +1936,31 @@ export function extractTempPowerRomModeA(
 
       for (let sIdx = 0; sIdx < captures.length; sIdx++) {
         const item = captures[sIdx];
-        const stepEnv = computeWindowAveragedEnvelope(item.data.tRel, getRailArray(item.data, rk), envelopeWindowSec!);
+        const stepDur = item.data.durationSec;
+        const durDiffPct = (Math.abs(stepDur - baseDur) / Math.max(1e-18, baseDur)) * 100;
+        if (durDiffPct > maxDurationDiffPct) maxDurationDiffPct = durDiffPct;
+
+        // Integrate step onto the EXACT SAME fixed commonBinDt grid over the overlapping time span
+        const overlapBins = Math.max(1, Math.min(baseNumBins, Math.floor(stepDur / commonBinDt + 1e-9)));
+        const stepEnv = computeWindowAveragedEnvelopeOnGrid(item.data.tRel, getRailArray(item.data, rk), commonBinDt, overlapBins);
         const kAtTi = evalRailMultiplier(rk, fit, item.step.tjC, item.step.tjLowC, arm.crossCoupling.kRrSlopePerC);
         const ratio = kAtTi / kAtTb;
+
+        // Compare interior bin-center points (indices 1..overlapBins) representing identical [b*dt, (b+1)*dt] bins
+        const nCompare = Math.min(baseEnv.length, stepEnv.length);
+        if (sIdx !== baseIdx) {
+          const corr = computePearsonCorr(baseEnv, stepEnv, nCompare);
+          if (corr !== null && corr < minShapeCorr) minShapeCorr = corr;
+        }
 
         let stepPeak = 0;
         for (const pt of stepEnv) if (Math.abs(pt.p) > stepPeak) stepPeak = Math.abs(pt.p);
         const floorRef = Math.max(1e-6, stepPeak * 0.05);
 
-        const nAligned = Math.min(baseEnv.length, stepEnv.length);
         let stepWinMax = 0;
         let stepWinSq = 0;
         let stepWinCnt = 0;
-        for (let b = 0; b < nAligned; b++) {
+        for (let b = 0; b < nCompare; b++) {
           const pMeas = stepEnv[b].p;
           const pPred = baseEnv[b].p * ratio;
           if (Math.abs(pMeas) < floorRef && Math.abs(pPred) < floorRef) continue;
@@ -1766,6 +1990,23 @@ export function extractTempPowerRomModeA(
   };
   const baseEnvelopesHigh = auditWindows(extractedHigh, { fits, crossCoupling });
   const baseEnvelopesLow = extractedLow && lowArm && auditWindows(extractedLow, lowArm);
+
+  let windowAlignmentStatus: TempPowerRomModeAResult['windowAlignmentStatus'] = 'aligned';
+  let windowAlignmentNote: string | undefined;
+  if (tempPointsC.length <= 1) {
+    windowAlignmentStatus = 'single_temp';
+    windowAlignmentNote = '单温数据，无需跨温逐窗对齐。';
+  } else if (maxDurationDiffPct > 1.0) {
+    windowAlignmentStatus = 'duration_mismatch';
+    windowAlignmentNote = `多温波形时长差异达 ${maxDurationDiffPct.toFixed(2)}% (>1%)；虽已统一按相同 binDt 在重叠时段积分，逐窗对齐误差仍不可靠，请优先以整段能量误差为准或对齐各温采集窗。`;
+    warnings.push(windowAlignmentNote);
+  } else if (minShapeCorr < 0.85) {
+    windowAlignmentStatus = 'phase_misaligned';
+    windowAlignmentNote = `多温波形包络相关性偏低 (min r=${minShapeCorr.toFixed(2)} < 0.85)，疑似触发相位偏移或工况漂移，逐窗对齐误差仅供参考，请核查触发对齐。`;
+    warnings.push(windowAlignmentNote);
+  } else {
+    windowAlignmentNote = `多温波形已在统一固定窗格宽度上对齐（时长差 ${maxDurationDiffPct.toFixed(2)}%，形状相关 r≥${minShapeCorr.toFixed(2)}）。`;
+  }
 
   // Compress P_base(t) directly at capture temperature Tb (NOT pre-divided), storing k(Tb) so output = P_base(t) * k(Tj) / k(Tb)
   const buildCompressedRails = (
@@ -1863,6 +2104,10 @@ export function extractTempPowerRomModeA(
     extraWarnings: warnings,
   });
 
+  const totalZvsCount =
+    extractedHigh.reduce((acc, x) => acc + x.data.zvsTurnOnCount, 0) +
+    (extractedLow ? extractedLow.reduce((acc, x) => acc + x.data.zvsTurnOnCount, 0) : 0);
+
   return {
     topology,
     powerSource,
@@ -1881,6 +2126,8 @@ export function extractTempPowerRomModeA(
     maxIntegralRelErrPct,
     maxWindowRelErrPct: globalMaxWindowErrPct,
     rmseWindowRelErrPct,
+    windowAlignmentStatus,
+    windowAlignmentNote,
     railsHigh,
     railsLow,
     fits,
@@ -1889,6 +2136,7 @@ export function extractTempPowerRomModeA(
     crossCoupling,
     physicsAudit,
     eossAppliedUj: baseData.eossAppliedUj,
+    zvsTurnOnCount: totalZvsCount,
     warnings: physicsAudit.warnings,
     subcktName,
     deviceLabel,
@@ -2189,16 +2437,57 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
     throw new Error('Rds(on) 样本外推到 25°C 后无有效正阻值，请核对静态数据。');
   }
 
-  // 2) Fit switching energy temperature slopes (s1_on, s1_off) & current curves at Tref, VbusRef
+  // 2) Sweep-coverage-gated voltage scaling exponent betaVbus in (Vbus / Vbus_ref)^beta
+  // Only fitted when >= 2 distinct voltages with span >= 15% share an (I_load, Tj) operating slice.
+  let betaVbus = 1.0;
+  let betaVbusFitted = false;
+  if (uniqueV.length >= 2 && vVals[vVals.length - 1] / Math.max(1e-3, vVals[0]) >= 1.15) {
+    const betaEstimates: number[] = [];
+    for (const iLvl of uniqueI) {
+      for (const tLvl of uniqueT) {
+        const slice = input.dptPoints.filter(
+          (p) => Math.abs(p.iLoadA - iLvl) < 0.5 && Math.abs(p.tjC - tLvl) < 0.5 && p.vBusV > 1 && p.eOnUj + p.eOffUj > 1e-6
+        );
+        const sliceVs = uniqueCount(slice.map((s) => s.vBusV), 0.2);
+        if (sliceVs.length < 2) continue;
+        const xs = slice.map((s) => Math.log(s.vBusV));
+        const ys = slice.map((s) => Math.log(s.eOnUj + s.eOffUj));
+        const mx = xs.reduce((a, b) => a + b, 0) / xs.length;
+        const my = ys.reduce((a, b) => a + b, 0) / ys.length;
+        let num = 0;
+        let den = 0;
+        for (let k = 0; k < xs.length; k++) {
+          num += (xs[k] - mx) * (ys[k] - my);
+          den += (xs[k] - mx) * (xs[k] - mx);
+        }
+        if (den > 1e-9) {
+          const b = num / den;
+          if (Number.isFinite(b) && b >= 0.5 && b <= 2.5) betaEstimates.push(b);
+        }
+      }
+    }
+    if (betaEstimates.length > 0) {
+      const avgBeta = betaEstimates.reduce((a, b) => a + b, 0) / betaEstimates.length;
+      if (Math.abs(avgBeta - 1.0) > 0.03) {
+        betaVbus = Number(avgBeta.toFixed(4));
+        betaVbusFitted = true;
+      }
+    }
+  }
+
+  // 3) Fit switching energy temperature slopes (s1_on, s2_on, s1_off, s2_off) & current curves at Tref, VbusRef
   let s1OnPerC = 0;
+  let s2OnPerC2 = 0;
   let s1OffPerC = 0;
+  let s2OffPerC2 = 0;
+  let switchingTempOrder: 0 | 1 | 2 = 0;
 
   // Traceable E_on_sans_qrr decomposition per DPT point (zero double counting)
   const hasDptEonSansQrr = input.dptPoints.every(
     (p) => p.eOnSansQrrUj !== undefined && Number.isFinite(p.eOnSansQrrUj) && p.eOnSansQrrUj >= 0
   );
   const normPts = input.dptPoints.map((p) => {
-    const vFactor = vBusRefV / Math.max(1e-3, p.vBusV);
+    const vFactor = Math.pow(vBusRefV / Math.max(1e-3, p.vBusV), betaVbus);
     const eOnJ = p.eOnUj * 1e-6 * vFactor;
     const eOffJ = p.eOffUj * 1e-6 * vFactor;
     const qRrC = Math.max(0, p.qRrNc) * 1e-9;
@@ -2223,29 +2512,64 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
     };
   });
 
+  const isPositiveAcrossRange = (c1: number, c2: number): boolean => {
+    for (let T = TEMP_AUDIT_MIN_C; T <= TEMP_AUDIT_MAX_C; T += TEMP_AUDIT_STEP_C) {
+      if (evalTempMultiplier(T, tRefC, c1, c2) <= 0.1) return false;
+    }
+    return true;
+  };
+
   if (uniqueT.length >= 2) {
-    const onSlopes: number[] = [];
-    const offSlopes: number[] = [];
+    switchingTempOrder = 1;
+    const onFits: TempPolyFit[] = [];
+    const offFits: TempPolyFit[] = [];
     for (const iLvl of uniqueI) {
       const grp = normPts.filter((p) => Math.abs(p.iLoadA - iLvl) < 0.5);
       const grpTemps = uniqueCount(grp.map((g) => g.tjC), 0.5);
       if (grpTemps.length < 2) continue;
-      const fitOn = fitTemperaturePolynomialForRail(
-        'sw',
-        grp.map((g) => ({ tjC: g.tjC, pMeanW: g.eOnJ })),
-        tRefC
+      onFits.push(
+        fitTemperaturePolynomialForRail(
+          'sw',
+          grp.map((g) => ({ tjC: g.tjC, pMeanW: g.eOnJ })),
+          tRefC
+        )
       );
-      const fitOff = fitTemperaturePolynomialForRail(
-        'sw',
-        grp.map((g) => ({ tjC: g.tjC, pMeanW: g.eOffJ })),
-        tRefC
+      offFits.push(
+        fitTemperaturePolynomialForRail(
+          'sw',
+          grp.map((g) => ({ tjC: g.tjC, pMeanW: g.eOffJ })),
+          tRefC
+        )
       );
-      onSlopes.push(fitOn.c1);
-      offSlopes.push(fitOff.c1);
     }
-    if (onSlopes.length > 0) {
-      s1OnPerC = onSlopes.reduce((a, b) => a + b, 0) / onSlopes.length;
-      s1OffPerC = offSlopes.reduce((a, b) => a + b, 0) / offSlopes.length;
+    if (onFits.length > 0) {
+      s1OnPerC = onFits.reduce((a, f) => a + f.c1, 0) / onFits.length;
+      s1OffPerC = offFits.reduce((a, f) => a + f.c1, 0) / offFits.length;
+      // Sweep-coverage-gated 2nd-order switching temp drift: only enable when >= 3 temps exist per slice,
+      // quadratic fit passes [-55, 200]°C positivity, and curvature is non-trivial.
+      if (uniqueT.length >= 3) {
+        const quadOn = onFits.filter((f) => f.order === 2);
+        const quadOff = offFits.filter((f) => f.order === 2);
+        if (quadOn.length > 0) {
+          const candS1 = quadOn.reduce((a, f) => a + f.c1, 0) / quadOn.length;
+          const candS2 = quadOn.reduce((a, f) => a + f.c2, 0) / quadOn.length;
+          // Require meaningful curvature (> 0.5% over 100°C, i.e. |s2| > 5e-7) to avoid fitting rounding noise
+          if (Math.abs(candS2) > 5e-7 && isPositiveAcrossRange(candS1, candS2)) {
+            s1OnPerC = candS1;
+            s2OnPerC2 = candS2;
+            switchingTempOrder = 2;
+          }
+        }
+        if (quadOff.length > 0) {
+          const candS1 = quadOff.reduce((a, f) => a + f.c1, 0) / quadOff.length;
+          const candS2 = quadOff.reduce((a, f) => a + f.c2, 0) / quadOff.length;
+          if (Math.abs(candS2) > 5e-7 && isPositiveAcrossRange(candS1, candS2)) {
+            s1OffPerC = candS1;
+            s2OffPerC2 = candS2;
+            switchingTempOrder = 2;
+          }
+        }
+      }
     } else {
       const fitOn = fitTemperaturePolynomialForRail(
         'sw',
@@ -2267,19 +2591,28 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
   }
 
   // Collapse points back to T_ref to fit E_on(I) and E_off(I)
-  const onAtRef = normPts.map((p) => ({
-    iA: p.iLoadA,
-    eJ: p.eOnJ / Math.max(0.1, 1 + s1OnPerC * (p.tjC - tRefC)),
-  }));
-  const offAtRef = normPts.map((p) => ({
-    iA: p.iLoadA,
-    eJ: p.eOffJ / Math.max(0.1, 1 + s1OffPerC * (p.tjC - tRefC)),
-  }));
+  const onAtRef = normPts.map((p) => {
+    const dt = p.tjC - tRefC;
+    return {
+      iA: p.iLoadA,
+      eJ: p.eOnJ / Math.max(0.1, 1 + s1OnPerC * dt + s2OnPerC2 * dt * dt),
+    };
+  });
+  const offAtRef = normPts.map((p) => {
+    const dt = p.tjC - tRefC;
+    return {
+      iA: p.iLoadA,
+      eJ: p.eOffJ / Math.max(0.1, 1 + s1OffPerC * dt + s2OffPerC2 * dt * dt),
+    };
+  });
 
   const onCurve = fitCurrentEnergyCurve(onAtRef);
   const offCurve = fitCurrentEnergyCurve(offAtRef);
+  const evalCurve = (c: { e0: number; e1: number; e2: number }, iA: number) =>
+    Math.max(1e-9, c.e0 + c.e1 * iA + c.e2 * iA * iA);
 
-  // 3) Cross-coupling Qrr(Tj_fw) identification with strict rank + recovery metric verification
+  // 4) Cross-coupling Qrr(Tj_fw) identification with strict rank + recovery metric verification
+  // Normalizes multi-current cross-points by fitted current curve (or per-current slice) so e0 / e2*I^2 never leak into temp slopes!
   let crossCoupling: CrossCouplingFit;
   let separatedQrrMode = false;
   let eonSansQrrSource: 'dpt_measured' | 'dpt_input' | 'estimated_from_qrr' | 'lumped_eon' = 'lumped_eon';
@@ -2290,11 +2623,16 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
         (Number.isFinite(cp.qRrNc) && cp.qRrNc > 0) ||
         (cp.eOnSansQrrUj !== undefined && Number.isFinite(cp.eOnSansQrrUj) && cp.eOnUj > cp.eOnSansQrrUj)
     );
-    const crossSamples = input.dptCrossPoints.map((cp) => ({
-      tjSelfC: cp.tjActiveC,
-      tjPartnerC: cp.tjFreewheelC,
-      pSwW: (cp.eOnUj * 1e-6 * vBusRefV) / Math.max(1e-3, cp.vBusV) / Math.max(1, cp.iLoadA),
-    }));
+    const crossSamples = input.dptCrossPoints.map((cp) => {
+      const vFac = Math.pow(vBusRefV / Math.max(1e-3, cp.vBusV), betaVbus);
+      const eOnNorm = cp.eOnUj * 1e-6 * vFac;
+      const iBaseline = evalCurve(onCurve, cp.iLoadA);
+      return {
+        tjSelfC: cp.tjActiveC,
+        tjPartnerC: cp.tjFreewheelC,
+        pSwW: eOnNorm / iBaseline,
+      };
+    });
     const res = fitHalfBridgeSwitchingCrossCoupling(crossSamples, tRefC, {
       hasRecoveryMetric: hasCrossRecoveryMetric,
       manualSlopePerC: input.qrrCrossSlopePerC,
@@ -2304,32 +2642,85 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
     if (res.cross.status === 'IDENTIFIED_OFF_DIAGONAL') {
       separatedQrrMode = true;
       eonSansQrrSource = hasDptEonSansQrr ? 'dpt_measured' : 'estimated_from_qrr';
-      // If cross points carry explicit eOnSansQrrUj, fit self slope on eOnSansQrr and partner slope on eQrrCh directly!
+      // If cross points carry explicit eOnSansQrrUj, fit self slope on eOnSansQrr and partner slope on eQrrCh
+      // grouped per current level (or normalized by fitted current curves) to avoid e0/e2*I^2 nonlinearity leakage!
       const allCrossHaveSq = input.dptCrossPoints.every(
         (cp) => cp.eOnSansQrrUj !== undefined && Number.isFinite(cp.eOnSansQrrUj) && cp.eOnUj > cp.eOnSansQrrUj
       );
       if (allCrossHaveSq) {
-        const sqFit = fitTemperaturePolynomialForRail(
-          'sw',
-          input.dptCrossPoints.map((cp) => ({
-            tjC: cp.tjActiveC,
-            pMeanW: ((cp.eOnSansQrrUj as number) * 1e-6 * vBusRefV) / Math.max(1e-3, cp.vBusV) / Math.max(1, cp.iLoadA),
-          })),
-          tRefC
-        );
-        const qrrFit = fitTemperaturePolynomialForRail(
-          'sw',
-          input.dptCrossPoints.map((cp) => ({
-            tjC: cp.tjFreewheelC,
-            pMeanW: ((cp.eOnUj - (cp.eOnSansQrrUj as number)) * 1e-6 * vBusRefV) / Math.max(1e-3, cp.vBusV) / Math.max(1, cp.iLoadA),
-          })),
-          tRefC
-        );
-        s1OnPerC = sqFit.c1;
+        const crossIList = uniqueCount(input.dptCrossPoints.map((c) => c.iLoadA), 0.25);
+        const sqSlopes: number[] = [];
+        const qrrSlopes: number[] = [];
+
+        for (const iLvl of crossIList) {
+          const grp = input.dptCrossPoints.filter((cp) => Math.abs(cp.iLoadA - iLvl) < 0.5);
+          const grpActT = uniqueCount(grp.map((g) => g.tjActiveC), 0.5);
+          const grpFwT = uniqueCount(grp.map((g) => g.tjFreewheelC), 0.5);
+          if (grpActT.length >= 2) {
+            const fitSq = fitTemperaturePolynomialForRail(
+              'sw',
+              grp.map((cp) => ({
+                tjC: cp.tjActiveC,
+                pMeanW: (cp.eOnSansQrrUj as number) * 1e-6 * Math.pow(vBusRefV / Math.max(1e-3, cp.vBusV), betaVbus),
+              })),
+              tRefC
+            );
+            sqSlopes.push(fitSq.c1);
+          }
+          if (grpFwT.length >= 2) {
+            const fitQrr = fitTemperaturePolynomialForRail(
+              'sw',
+              grp.map((cp) => ({
+                tjC: cp.tjFreewheelC,
+                pMeanW: (cp.eOnUj - (cp.eOnSansQrrUj as number)) * 1e-6 * Math.pow(vBusRefV / Math.max(1e-3, cp.vBusV), betaVbus),
+              })),
+              tRefC
+            );
+            qrrSlopes.push(fitQrr.c1);
+          }
+        }
+
+        // Fallback when cross-points have distinct currents per temperature: normalize by main LUT curves eOnSansQrr(I) / eQrr(I)
+        if (sqSlopes.length === 0 || qrrSlopes.length === 0) {
+          const prelimSqCurve = fitCurrentEnergyCurve(normPts.map((p) => ({ iA: p.iLoadA, eJ: p.eOnSansQrrJ })));
+          const prelimQrrCurve = fitCurrentEnergyCurve(normPts.map((p) => ({ iA: p.iLoadA, eJ: p.eQrrChJ })));
+          if (sqSlopes.length === 0) {
+            const fitSq = fitTemperaturePolynomialForRail(
+              'sw',
+              input.dptCrossPoints.map((cp) => ({
+                tjC: cp.tjActiveC,
+                pMeanW:
+                  ((cp.eOnSansQrrUj as number) * 1e-6 * Math.pow(vBusRefV / Math.max(1e-3, cp.vBusV), betaVbus)) /
+                  evalCurve(prelimSqCurve, cp.iLoadA),
+              })),
+              tRefC
+            );
+            sqSlopes.push(fitSq.c1);
+          }
+          if (qrrSlopes.length === 0) {
+            const fitQrr = fitTemperaturePolynomialForRail(
+              'sw',
+              input.dptCrossPoints.map((cp) => ({
+                tjC: cp.tjFreewheelC,
+                pMeanW:
+                  ((cp.eOnUj - (cp.eOnSansQrrUj as number)) * 1e-6 * Math.pow(vBusRefV / Math.max(1e-3, cp.vBusV), betaVbus)) /
+                  evalCurve(prelimQrrCurve, cp.iLoadA),
+              })),
+              tRefC
+            );
+            qrrSlopes.push(fitQrr.c1);
+          }
+        }
+
+        s1OnPerC = sqSlopes.reduce((a, b) => a + b, 0) / sqSlopes.length;
+        s2OnPerC2 = 0; // Keep separated EonSansQrr linear consistent with cross-temp decomposition
+        const kRrFitted = qrrSlopes.reduce((a, b) => a + b, 0) / qrrSlopes.length;
         crossCoupling = {
           ...res.cross,
-          kRrSlopePerC: qrrFit.c1,
-          note: `由 ${input.dptCrossPoints.length} 组满秩异温 DPT 数据基于可追溯 EonSansQrr 独立分离：主动管 s1_on=${(s1OnPerC * 100).toFixed(3)}%/°C，对管 Qrr k_rr=${(qrrFit.c1 * 100).toFixed(3)}%/°C（无重复计入）。`,
+          attributionKind: 'qrr_verified',
+          kRrSlopePerC: kRrFitted,
+          recoveryEvidenceSlopePerC: kRrFitted,
+          note: `由 ${input.dptCrossPoints.length} 组满秩异温 DPT 数据基于可追溯 EonSansQrr 按电流分组独立分离：主动管 s1_on=${(s1OnPerC * 100).toFixed(3)}%/°C，对管 Qrr k_rr=${(kRrFitted * 100).toFixed(3)}%/°C（无重复计入）。`,
         };
       } else {
         // Scale total bivariate slopes onto EonSansQrr and EqrrCh preserving exact total slope
@@ -2337,8 +2728,10 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
         const totalQrrRef = normPts.reduce((a, p) => a + p.eQrrChJ, 0);
         const fQrr = totalOnRef > 1e-12 ? Math.max(0.05, Math.min(0.6, totalQrrRef / totalOnRef)) : 0.2;
         s1OnPerC = res.s1Self / Math.max(0.1, 1 - fQrr);
+        s2OnPerC2 = 0;
         crossCoupling = {
           ...res.cross,
+          attributionKind: 'qrr_verified',
           kRrSlopePerC: res.cross.kRrSlopePerC / fQrr,
         };
       }
@@ -2350,6 +2743,7 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
     eonSansQrrSource = hasManual ? (hasDptEonSansQrr ? 'dpt_measured' : 'estimated_from_qrr') : 'lumped_eon';
     crossCoupling = {
       status: hasManual ? 'DEGRADED_MANUAL_COEFF' : 'DEGRADED_DIAGONAL_ONLY',
+      attributionKind: 'none',
       kRrSlopePerC: hasManual ? manual! : 0,
       offDiagonalCount: 0,
       hasRecoveryMetric: input.dptPoints.some((p) => p.qRrNc > 0),
@@ -2372,10 +2766,13 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
   let eOnSansQrrCurve = { ...onCurve };
   let eQrrChCurve = { e0: 0, e1: 0, e2: 0 };
   if (separatedQrrMode) {
-    const sqAtRef = normPts.map((p) => ({
-      iA: p.iLoadA,
-      eJ: p.eOnSansQrrJ / Math.max(0.1, 1 + s1OnPerC * (p.tjC - tRefC)),
-    }));
+    const sqAtRef = normPts.map((p) => {
+      const dt = p.tjC - tRefC;
+      return {
+        iA: p.iLoadA,
+        eJ: p.eOnSansQrrJ / Math.max(0.1, 1 + s1OnPerC * dt + s2OnPerC2 * dt * dt),
+      };
+    });
     const qrrAtRef = normPts.map((p) => ({
       iA: p.iLoadA,
       eJ: p.eQrrChJ / Math.max(0.1, 1 + crossCoupling.kRrSlopePerC * (p.tjC - tRefC)),
@@ -2387,17 +2784,18 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
   // Evaluate max relative error across DPT points (using exact zero-double-count formula)
   let maxFitRelErrPct = 0;
   const swSamplePoints = input.dptPoints.map((p) => {
-    const vRatio = p.vBusV / Math.max(1e-3, vBusRefV);
+    const vRatio = Math.pow(Math.max(1e-3, p.vBusV / Math.max(1e-3, vBusRefV)), betaVbus);
     const dT = p.tjC - tRefC;
     const eOnSqBase =
       (eOnSansQrrCurve.e0 + eOnSansQrrCurve.e1 * p.iLoadA + eOnSansQrrCurve.e2 * p.iLoadA * p.iLoadA) * vRatio;
     const eQrrBase = (eQrrChCurve.e0 + eQrrChCurve.e1 * p.iLoadA + eQrrChCurve.e2 * p.iLoadA * p.iLoadA) * vRatio;
     const eOnPred =
-      eOnSqBase * Math.max(0.1, 1 + s1OnPerC * dT) + eQrrBase * Math.max(0.1, 1 + crossCoupling.kRrSlopePerC * dT);
+      eOnSqBase * Math.max(0.1, 1 + s1OnPerC * dT + s2OnPerC2 * dT * dT) +
+      eQrrBase * Math.max(0.1, 1 + crossCoupling.kRrSlopePerC * dT);
     const eOffPred =
       (offCurve.e0 + offCurve.e1 * p.iLoadA + offCurve.e2 * p.iLoadA * p.iLoadA) *
       vRatio *
-      Math.max(0.1, 1 + s1OffPerC * dT);
+      Math.max(0.1, 1 + s1OffPerC * dT + s2OffPerC2 * dT * dT);
     const eSwMeas = (p.eOnUj + p.eOffUj) * 1e-6;
     const eSwPred = eOnPred + eOffPred;
     const rel = (Math.abs(eSwPred - eSwMeas) / Math.max(1e-9, eSwMeas)) * 100;
@@ -2416,8 +2814,8 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
     tRefC,
     pRefW: Math.max(1e-9, onCurve.e0 + onCurve.e1 * iRefA + offCurve.e0 + offCurve.e1 * iRefA),
     c1: 0.5 * (s1OnPerC + s1OffPerC),
-    c2: 0,
-    order: uniqueT.length >= 2 ? 1 : 0,
+    c2: 0.5 * (s2OnPerC2 + s2OffPerC2),
+    order: switchingTempOrder,
     maxRelErrPct: maxFitRelErrPct,
     maxIntegralRelErrPct: maxFitRelErrPct,
     rmseRelPct: Math.sqrt(
@@ -2425,8 +2823,8 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
     ),
     downgradedToLinear: false,
     componentProvenance: uniqueT.length >= 2 ? 'MEASURED_MULTI_TEMP' : 'FIXED_BASELINE_UNKNOWN_TEMP_RESPONSE',
-    sourceNote: `DPT 开关矩阵 (${input.dptPoints.length} 点, ${uniqueT.length} 结温)`,
-    applicability: `适用电流 ${iVals[0].toFixed(1)}~${iVals[iVals.length - 1].toFixed(1)}A, 母线 ~${vBusRefV.toFixed(1)}V`,
+    sourceNote: `DPT 开关矩阵 (${input.dptPoints.length} 点, ${uniqueT.length} 结温${betaVbusFitted ? `, β_Vbus=${betaVbus.toFixed(2)}` : ''}${switchingTempOrder === 2 ? ', 二阶开关温漂' : ''})`,
+    applicability: `适用电流 ${iVals[0].toFixed(1)}~${iVals[iVals.length - 1].toFixed(1)}A, 母线 ${vVals[0].toFixed(1)}~${vVals[vVals.length - 1].toFixed(1)}V`,
     samplePoints: swSamplePoints,
   };
 
@@ -2442,7 +2840,7 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
   } else if (rdsFit.downgradedToLinear) {
     provenance = 'DEGRADED_LINEAR_SAFEGUARD';
     provenanceLabel = `DEGRADED_LINEAR (${input.dptPoints.length} DPT pts, ${uniqueT.length} Temps)`;
-  } else if (rdsFit.order === 2 && uniqueT.length >= 3) {
+  } else if ((rdsFit.order === 2 || switchingTempOrder === 2) && uniqueT.length >= 3) {
     provenance = 'MEASURED_MULTI_TEMP_QUADRATIC';
     provenanceLabel = `MEASURED_QUADRATIC (${input.dptPoints.length} DPT pts, ${uniqueT.length} Temps)`;
   } else {
@@ -2455,9 +2853,10 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
 
   const conventions: import('./tempPowerRomTypes').ModeBPhysicalConventions = {
     iPhPositiveDirection: 'I_ph > 0 表示相电流由半桥中点流向感性负载（上管为主动硬开关管，下管为同步整流/死区体二极管续流管）；I_ph < 0 则反之。',
-    dutyArmMapping: 'Duty ∈ [0, 1] 为上管 High-Side 占空比 (D_H = Duty, D_L = 1 - Duty)。',
+    dutyArmMapping: 'Duty ∈ [0, 1] 为上管 High-Side 占空比 (D_H = Duty, D_L = 1 - Duty)；同步整流导通占空比已扣除 2·t_dead·Fsw 防死区重复计损。',
     hardSwitchEventsPerCycle: 1,
     deadTimeIntervalsPerCycle: 2,
+    deadTimeDeductedFromSyncConduction: true,
     tDeadSource: input.tDeadSource || `用户输入死区时间 (${input.tDeadNs.toFixed(1)} ns)`,
     vsdSource: input.vsdSource || `用户输入/手册体二极管压降 Vsd@25°C=${input.vsd25V.toFixed(2)} V (TC=${(vsdSlopeVPerC * 1e3).toFixed(2)} mV/°C)`,
     eonQrrAttributionMode: separatedQrrMode ? 'separated_eon_sans_qrr' : 'lumped_eon_no_double_count',
@@ -2493,6 +2892,8 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
     conventions,
     tRefC,
     vBusRefV,
+    betaVbus,
+    betaVbusFitted,
     iRefA,
     rdsOn25Ohm,
     c1Cond: rdsFit.c1,
@@ -2514,7 +2915,10 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
     eOff1JPerA: offCurve.e1,
     eOff2JPerA2: offCurve.e2,
     s1OnPerC,
+    s2OnPerC2,
     s1OffPerC,
+    s2OffPerC2,
+    switchingTempOrder,
     qrrRefC,
     crossCoupling,
     iEpsA,
@@ -2529,7 +2933,8 @@ export function extractTempPowerRomModeB(input: TempPowerRomModeBInput): TempPow
 
 /**
  * Evaluates Mode B (`HB_LOSS_ROM`) High-Side and Low-Side power losses using the exact same
- * smooth equations emitted in the LTspice `.lib` (including tanh quadrant blending and [-55, 200]°C clamp).
+ * smooth equations emitted in the LTspice `.lib` (including tanh quadrant blending, dead-time
+ * deduction from synchronous conduction, optional voltage exponent & 2nd-order sw drift, and [-55, 200]°C clamp).
  */
 export function evaluateModeBPowerAtPoint(
   result: TempPowerRomModeBResult,
@@ -2550,40 +2955,49 @@ export function evaluateModeBPowerAtPoint(
   const vsdH = Math.max(0.2, result.vsd25V + result.vsdSlopeVPerC * dtH);
   const vsdL = Math.max(0.2, result.vsd25V + result.vsdSlopeVPerC * dtL);
 
-  const pCondH = op.iPhA * op.iPhA * rdsH * duty;
-  const pCondL = op.iPhA * op.iPhA * rdsL * (1 - duty);
+  // Dead-time fraction per cycle (clamped to [0, 1]); deduct from complementary synchronous rectifier conduction duty
+  const dDead = Math.max(0, Math.min(1, 2 * result.tDeadSec * fsw));
+  const dCondH = Math.max(0, duty - dDead * sigN);
+  const dCondL = Math.max(0, 1 - duty - dDead * sigP);
 
-  // Dead-time body-diode loss: complementary switch conducts during both dead-time intervals (2 * t_dead * f_sw)
-  const pDtH = 2 * result.tDeadSec * fsw * iAbs * vsdH * sigN;
-  const pDtL = 2 * result.tDeadSec * fsw * iAbs * vsdL * sigP;
+  const pCondH = op.iPhA * op.iPhA * rdsH * dCondH;
+  const pCondL = op.iPhA * op.iPhA * rdsL * dCondL;
 
-  const vRatio = vBus / Math.max(1e-3, result.vBusRefV);
+  // Dead-time body-diode loss: complementary switch conducts during both dead-time intervals (dDead = 2 * t_dead * f_sw)
+  const pDtH = dDead * iAbs * vsdH * sigN;
+  const pDtL = dDead * iAbs * vsdL * sigP;
+
+  const vBaseRatio = vBus / Math.max(1e-3, result.vBusRefV);
+  const vScale =
+    Math.abs(result.betaVbus - 1.0) > 1e-6
+      ? Math.pow(Math.max(1e-6, vBaseRatio), result.betaVbus)
+      : vBaseRatio;
   const eOnSqBase = Math.max(
     0,
-    (result.eOnSansQrr0J + result.eOnSansQrr1JPerA * iAbs + result.eOnSansQrr2JPerA2 * iAbs * iAbs) * vRatio
+    (result.eOnSansQrr0J + result.eOnSansQrr1JPerA * iAbs + result.eOnSansQrr2JPerA2 * iAbs * iAbs) * vScale
   );
   const eQrrBase = Math.max(
     0,
-    (result.eQrrCh0J + result.eQrrCh1JPerA * iAbs + result.eQrrCh2JPerA2 * iAbs * iAbs) * vRatio
+    (result.eQrrCh0J + result.eQrrCh1JPerA * iAbs + result.eQrrCh2JPerA2 * iAbs * iAbs) * vScale
   );
   const eOffBase = Math.max(
     0,
-    (result.eOff0J + result.eOff1JPerA * iAbs + result.eOff2JPerA2 * iAbs * iAbs) * vRatio
+    (result.eOff0J + result.eOff1JPerA * iAbs + result.eOff2JPerA2 * iAbs * iAbs) * vScale
   );
 
   // Active switch gets E_on_sans_qrr(Tj_active) + E_qrr_ch(Tj_partner) + E_off(Tj_active) — zero double counting
   const pSwH =
     fsw *
     sigP *
-    (eOnSqBase * Math.max(0.1, 1 + result.s1OnPerC * dtH) +
+    (eOnSqBase * Math.max(0.1, 1 + result.s1OnPerC * dtH + result.s2OnPerC2 * dtH * dtH) +
       eQrrBase * Math.max(0.1, 1 + result.crossCoupling.kRrSlopePerC * dtL) +
-      eOffBase * Math.max(0.1, 1 + result.s1OffPerC * dtH));
+      eOffBase * Math.max(0.1, 1 + result.s1OffPerC * dtH + result.s2OffPerC2 * dtH * dtH));
   const pSwL =
     fsw *
     sigN *
-    (eOnSqBase * Math.max(0.1, 1 + result.s1OnPerC * dtL) +
+    (eOnSqBase * Math.max(0.1, 1 + result.s1OnPerC * dtL + result.s2OnPerC2 * dtL * dtL) +
       eQrrBase * Math.max(0.1, 1 + result.crossCoupling.kRrSlopePerC * dtH) +
-      eOffBase * Math.max(0.1, 1 + result.s1OffPerC * dtL));
+      eOffBase * Math.max(0.1, 1 + result.s1OffPerC * dtL + result.s2OffPerC2 * dtL * dtL));
 
   return {
     sigP,

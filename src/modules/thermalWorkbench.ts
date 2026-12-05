@@ -87,7 +87,6 @@ import {
   FocDeratingLimitReason,
   RdsOnTempCurve,
   parseRdsOnTempCurveImportJson,
-  createRdsOnTempCurveImportTemplate,
   splitCauerToFocModel,
   focModelToSpice,
   validateFocSpiceNetlist,
@@ -109,6 +108,7 @@ import {
   DptAnalysisResult,
   DptOperatingPoint,
   analyzeDoublePulseTest,
+  computeDptAveragedPowers,
   generateDptDemoChannels,
   interpolateDptSwitchingLoss,
   createDptLutImportTemplate,
@@ -117,6 +117,20 @@ import {
   summarizeDptLutCoverage,
   serializeDptLutToJson,
 } from './dptAnalyzer';
+import { computeMeasurements } from './measurements';
+import {
+  PhysicalUnitKind,
+  ROLE_REQUIRED_UNIT,
+  ThermalChannelRole,
+  UNIT_KIND_LABEL_ZH,
+  filterChannelsByPhysicalUnit,
+  isChannelUnitCompatible,
+  matchBestChannelForRole,
+} from './thermalChannelMatcher';
+import {
+  SharedRdsOnTjController,
+  evaluateSharedRdsFactorAtTj,
+} from './sharedRdsOnTjController';
 import { FocThermalHandoffPayload } from './focDyno/scopeBridge';
 
 type WorkbenchTabKey = 'deconv' | 'loss' | 'soa' | 'foc' | 'dpt';
@@ -254,19 +268,36 @@ export class ThermalWorkbenchController {
   private lastPopulatedTabId: string | null = null;
   private scopeFieldBinder: ScopeFieldBinderDom;
   private tempPowerRomDom: TempPowerRomDomController;
+  private sharedRdsOnTj: SharedRdsOnTjController;
+  private dptFieldManualOverride: { fsw: boolean; duty: boolean } = { fsw: false, duty: false };
+  private lastDptMeasuredParams: {
+    fswKhz: number | null;
+    dutyPct: number | null;
+    fswSourceLabel: string;
+    dutySourceLabel: string;
+  } = {
+    fswKhz: null,
+    dutyPct: null,
+    fswSourceLabel: '全窗 T',
+    dutySourceLabel: '波形导通',
+  };
   private quickMeasOverrides: Record<'volt' | 'curr', {
     tabId: string; channelId: string; metric: ScopeStatMetric; value: number; source: string;
   } | null> = { volt: null, curr: null };
 
-  private static readonly GLOBAL_MAP_BINDINGS: Array<{ globalId: string; targets: string[] }> = [
-    { globalId: 'thermMapVdsSelect', targets: ['thermVoltChSelect', 'thermLossVdsSelect', 'thermSoaVdsSelect', 'dptVdsSelect'] },
-    { globalId: 'thermMapIdsSelect', targets: ['thermCurrChSelect', 'thermLossIdsSelect', 'thermSoaIdsSelect', 'dptIdsSelect'] },
-    { globalId: 'thermMapVgsSelect', targets: ['dptVgsSelect', 'thermLossVgsSelect'] },
-    { globalId: 'thermMapTempSelect', targets: ['thermTempChSelect'] },
-    { globalId: 'thermMapPowerSelect', targets: ['thermPowerChSelect', 'thermLossSiliconPowerSelect'] },
-    { globalId: 'thermMapVbusSelect', targets: ['focVbusSelect'] },
-    { globalId: 'thermMapIaSelect', targets: ['focIaSelect'] },
-    { globalId: 'thermMapIbSelect', targets: ['focIbSelect'] },
+  private static readonly GLOBAL_MAP_BINDINGS: Array<{
+    globalId: string;
+    targets: string[];
+    unit: PhysicalUnitKind;
+  }> = [
+    { globalId: 'thermMapVdsSelect', targets: ['thermVoltChSelect', 'thermLossVdsSelect', 'thermSoaVdsSelect', 'dptVdsSelect'], unit: 'voltage' },
+    { globalId: 'thermMapIdsSelect', targets: ['thermCurrChSelect', 'thermLossIdsSelect', 'thermSoaIdsSelect', 'dptIdsSelect'], unit: 'current' },
+    { globalId: 'thermMapVgsSelect', targets: ['dptVgsSelect', 'thermLossVgsSelect'], unit: 'voltage' },
+    { globalId: 'thermMapTempSelect', targets: ['thermTempChSelect'], unit: 'temperature' },
+    { globalId: 'thermMapPowerSelect', targets: ['thermPowerChSelect', 'thermLossSiliconPowerSelect'], unit: 'power' },
+    { globalId: 'thermMapVbusSelect', targets: ['focVbusSelect'], unit: 'voltage' },
+    { globalId: 'thermMapIaSelect', targets: ['focIaSelect'], unit: 'current' },
+    { globalId: 'thermMapIbSelect', targets: ['focIbSelect'], unit: 'current' },
   ];
 
   constructor(app: OscilloscopeApp, private readonly scopeCursorPicker: ScopeCursorPicker) {
@@ -279,6 +310,16 @@ export class ThermalWorkbenchController {
     this.refreshFocModelAndSpice();
     this.switchFocAnalysisMode(this.focAnalysisMode);
     this.syncDockHint();
+
+    this.sharedRdsOnTj = new SharedRdsOnTjController({
+      onSharedStateChanged: (_ev, source) => {
+        if (source !== 'external') {
+          this.invalidateFocCaches(true);
+          this.updateFocDataFlowBar();
+        }
+      },
+      showToast: (msg, level) => this.app.showToast(msg, level || 'info'),
+    });
 
     this.scopeFieldBinder = new ScopeFieldBinderDom({
       getActiveTab: () => this.app.getActiveTab(),
@@ -397,6 +438,7 @@ export class ThermalWorkbenchController {
 
   public closeModal(): void {
     this.scopeFieldBinder.closePopover();
+    this.sharedRdsOnTj.closeModalToFocSlot();
     const modal = document.getElementById('thermalModal');
     if (this.cursorPickActive) {
       this.scopeCursorPicker.cancel();
@@ -409,6 +451,10 @@ export class ThermalWorkbenchController {
 
   public switchTab(next: WorkbenchTabKey): void {
     this.activeTab = next;
+    if (next === 'foc') {
+      // Ensure the shared Target MOS Rds(on)-Tj card is docked back in Tab 4 FOC
+      this.sharedRdsOnTj.closeModalToFocSlot();
+    }
     const map: Array<[WorkbenchTabKey, string, string]> = [
       ['deconv', 'thermalTabDeconvBtn', 'thermalPanelDeconv'],
       ['loss', 'thermalTabLossBtn', 'thermalPanelLoss'],
@@ -423,6 +469,9 @@ export class ThermalWorkbenchController {
         btn.setAttribute('aria-selected', key === next ? 'true' : 'false');
       }
       if (panel) panel.classList.toggle('hidden', key !== next);
+    }
+    if (next === 'dpt') {
+      this.syncDptMeasuredParamsFromScope(false);
     }
     this.updateFocDataFlowBar();
     this.syncDockHint();
@@ -475,125 +524,147 @@ export class ThermalWorkbenchController {
         if (el) el.innerHTML = '<option value="">无可用通道</option>';
       });
       this.syncConstViInputsUI();
+      this.refreshEmptyStateGuards(false);
+      this.updateGlobalMapSummary();
       this.tempPowerRomDom?.refreshChannels();
       return;
     }
 
     const sameTab = this.lastPopulatedTabId === tab.id;
     this.lastPopulatedTabId = tab.id;
+    if (!sameTab) {
+      this.dptFieldManualOverride = { fsw: false, duty: false };
+    }
     const chs = tab.drawOrder.map((id) => tab.channels[id]).filter(Boolean);
-    const fill = (
+
+    // Strictly filter every channel selector by physical unit & auto-pick by naming priority
+    const fillByRole = (
       id: string,
-      matcher: (ch: WaveformChannel) => boolean,
-      fallbackIdx: number,
-      extraOption?: { value: string; label: string },
-      restrict = false,
-      prefer?: (channel: WaveformChannel) => boolean,
-    ) => {
+      role: ThermalChannelRole,
+      options?: {
+        extraOption?: { value: string; label: string };
+        placeholderOption?: { value: string; label: string };
+        excludeIds?: string[];
+        allowAnyCompatibleFallback?: boolean;
+      }
+    ): string => {
       const el = document.getElementById(id) as HTMLSelectElement | null;
-      if (!el) return;
+      if (!el) return '';
+      const requiredUnit = ROLE_REQUIRED_UNIT[role];
       const prev = el.value;
+      const eligible = filterChannelsByPhysicalUnit(chs, requiredUnit);
       el.innerHTML = '';
-      if (restrict) el.add(new Option(`请选择${id === 'thermVoltChSelect' ? '电压' : '电流'}通道`, ''));
-      if (extraOption) {
+
+      if (options?.placeholderOption) {
+        el.add(new Option(options.placeholderOption.label, options.placeholderOption.value));
+      }
+      if (options?.extraOption) {
         const ex = document.createElement('option');
-        ex.value = extraOption.value;
-        ex.text = extraOption.label;
+        ex.value = options.extraOption.value;
+        ex.text = options.extraOption.label;
         el.appendChild(ex);
       }
-      const candidates = restrict ? chs.filter(matcher) : chs;
-      candidates.forEach((ch) => {
+
+      if (eligible.length === 0 && !options?.extraOption && !options?.placeholderOption) {
+        const emptyOpt = document.createElement('option');
+        emptyOpt.value = '';
+        emptyOpt.text = `无匹配单位通道（需 ${UNIT_KIND_LABEL_ZH[requiredUnit]}）`;
+        emptyOpt.disabled = true;
+        emptyOpt.selected = true;
+        el.appendChild(emptyOpt);
+        return '';
+      }
+
+      eligible.forEach((ch) => {
         const opt = document.createElement('option');
         opt.value = ch.id;
         opt.text = scopeChannelLabel(ch);
         el.appendChild(opt);
       });
-      if (prev && (!restrict || sameTab) && ((sameTab && prev === extraOption?.value) || candidates.some(ch => ch.id === prev))) {
+
+      const prevIsExtra = Boolean(sameTab && prev && (prev === options?.extraOption?.value || prev === options?.placeholderOption?.value));
+      const prevStillEligible = Boolean(sameTab && prev && eligible.some((ch) => ch.id === prev));
+
+      if (prevIsExtra || prevStillEligible) {
         el.value = prev;
-      } else {
-        const hit = (prefer && candidates.find(prefer)) || chs.find(matcher);
-        if (hit) el.value = hit.id;
-        else if (restrict) el.value = '';
-        else if (extraOption) el.value = extraOption.value;
-        else if (chs.length > 0) el.value = chs[Math.min(fallbackIdx, chs.length - 1)].id;
+        return el.value;
       }
+
+      const best = matchBestChannelForRole(chs, role, {
+        excludeIds: options?.excludeIds,
+        allowAnyCompatibleFallback: options?.allowAnyCompatibleFallback ?? true,
+      });
+      if (best) {
+        el.value = best.id;
+      } else if (options?.extraOption) {
+        el.value = options.extraOption.value;
+      } else if (options?.placeholderOption) {
+        el.value = options.placeholderOption.value;
+      } else if (eligible.length > 0) {
+        el.value = eligible[0].id;
+      } else {
+        el.value = '';
+      }
+      return el.value;
     };
 
-    const isTempCh = (c: WaveformChannel) => /temp|tj|tsep|t_pcb|tpcb|t_pad|tpad|pcb|pad|ntc|tc|th|°c|deg/i.test(`${c.name} ${c.unit}`);
-    const isPowerCh = (c: WaveformChannel) =>
-      /^[munµk]?W$/i.test(c.unit.trim()) || /\b(pwr|power|p_mos|pmos|ploss|p_loss|watt)\b|^w$|mw$|kw$/i.test(`${c.name} ${c.unit}`.trim()) && !isTempCh(c);
-    const isVoltCh = (c: WaveformChannel) =>
-      (/vds|v_ds|vin|vbus|v_mos|vmos|vgs|volt|^v|mv$|uv$|kv$/i.test(`${c.name} ${c.unit}`.trim()) ||
-        /^v$/i.test((c.unit || '').trim())) &&
-      !isTempCh(c) &&
-      !isPowerCh(c);
-    const isCurrCh = (c: WaveformChannel) =>
-      (/ids|i_ds|i_mos|imos|idrain|curr|^i_|ma$|ua$|ka$/i.test(`${c.name} ${c.unit}`.trim()) ||
-        /^a$/i.test((c.unit || '').trim())) &&
-      !isTempCh(c) &&
-      !isPowerCh(c);
+    fillByRole('thermTempChSelect', 'temp', { allowAnyCompatibleFallback: true });
+    fillByRole('thermPowerChSelect', 'power', { allowAnyCompatibleFallback: true });
+    fillByRole('thermVoltChSelect', 'vds', {
+      placeholderOption: { value: '', label: '请选择电压通道 (V)' },
+      extraOption: { value: '__const__', label: '恒定 V' },
+      allowAnyCompatibleFallback: true,
+    });
+    fillByRole('thermCurrChSelect', 'ids', {
+      placeholderOption: { value: '', label: '请选择电流通道 (A)' },
+      extraOption: { value: '__const__', label: '恒定 I' },
+      allowAnyCompatibleFallback: true,
+    });
 
-    fill('thermTempChSelect', isTempCh, 0);
-    fill('thermPowerChSelect', isPowerCh, Math.min(1, Math.max(0, chs.length - 1)));
-    fill('thermVoltChSelect', ch => convertScopeStatToTargetUnit(1, ch.unit, 'voltage').valid, 0, { value: '__const__', label: '恒定 V' }, true, ch => /v_?ds|v_?mos/i.test(ch.name));
-    fill('thermCurrChSelect', ch => convertScopeStatToTargetUnit(1, ch.unit, 'current').valid, 0, { value: '__const__', label: '恒定 I' }, true, ch => /i_?ds|i_?mos|drain/i.test(ch.name));
-    fill('thermLossVdsSelect', isVoltCh, 0, undefined, false, ch => /v_?ds/i.test(ch.name));
-    fill('thermLossIdsSelect', isCurrCh, 1, undefined, false, ch => /i_?ds|^id\(/i.test(ch.name));
-    fill('thermLossSiliconPowerSelect', isPowerCh, 0);
-    fill('thermLossVgsSelect', (c) => /vgs|v_gs|gate/i.test(`${c.name}`), -1, { value: '', label: '-- 无 Vgs（总功率单轨）--' });
-    fill('thermSoaVdsSelect', isVoltCh, 0);
-    fill('thermSoaIdsSelect', isCurrCh, 1);
+    fillByRole('thermLossVdsSelect', 'vds', { allowAnyCompatibleFallback: true });
+    fillByRole('thermLossIdsSelect', 'ids', { allowAnyCompatibleFallback: true });
+    fillByRole('thermLossSiliconPowerSelect', 'power', { allowAnyCompatibleFallback: true });
+    fillByRole('thermLossVgsSelect', 'vgs', {
+      extraOption: { value: '', label: '-- 无 Vgs（总功率单轨）--' },
+      allowAnyCompatibleFallback: false,
+    });
+    fillByRole('thermSoaVdsSelect', 'vds', { allowAnyCompatibleFallback: true });
+    fillByRole('thermSoaIdsSelect', 'ids', { allowAnyCompatibleFallback: true });
 
-    fill('dptVgsSelect', (c) => /vgs|v_gs|gate/i.test(`${c.name}`), 0);
-    fill('dptVdsSelect', (c) => /vds|v_ds|drain/i.test(`${c.name}`) || isVoltCh(c), Math.min(1, Math.max(0, chs.length - 1)));
-    fill('dptIdsSelect', (c) => /ids|i_ds|idrain/i.test(`${c.name}`) || isCurrCh(c), Math.min(2, Math.max(0, chs.length - 1)));
+    const pickedDptVgs = fillByRole('dptVgsSelect', 'vgs', { allowAnyCompatibleFallback: true });
+    const dptVdsExclude = pickedDptVgs && filterChannelsByPhysicalUnit(chs, 'voltage').length > 1 ? [pickedDptVgs] : [];
+    fillByRole('dptVdsSelect', 'vds', { excludeIds: dptVdsExclude, allowAnyCompatibleFallback: true });
+    fillByRole('dptIdsSelect', 'ids', { allowAnyCompatibleFallback: true });
 
-    fill(
-      'focIaSelect',
-      (c) => !isTempCh(c) && (/\bia\b|i_a|phase.?a/i.test(`${c.name} ${c.unit}`) || /^ia$/i.test(c.name)),
-      -1,
-      { value: '', label: '-- 请选择相电流 Ia (A/mA) --' }
-    );
-    const selectedIaId = (document.getElementById('focIaSelect') as HTMLSelectElement | null)?.value || '';
-    fill(
-      'focIbSelect',
-      (c) =>
-        c.id !== selectedIaId &&
-        !isTempCh(c) &&
-        (/\bib\b|i_b|phase.?b/i.test(`${c.name} ${c.unit}`) || /^ib$/i.test(c.name)),
-      -1,
-      { value: '', label: '-- 请选择相电流 Ib (A/mA) --' }
-    );
-    fill(
-      'focIcSelect',
-      (c) => /\bic\b|i_c|phase.?c.*a/i.test(`${c.name} ${c.unit}`) || /^ic$/i.test(c.name),
-      2,
-      { value: '__auto__', label: 'Auto: Ic = -(Ia + Ib)' }
-    );
-    fill(
-      'focVbusSelect',
-      (c) => /vbus|v_bus|vdc|v_dc|dc.?link/i.test(`${c.name} ${c.unit}`),
-      3,
-      { value: '__const__', label: '使用固定 Vbus (V)' }
-    );
-    fill(
-      'focDaSelect',
-      (c) => /(?:duty|pwm)[\s_-]*(?:a|u)(?:$|[\s_(\[])|^d_?(?:a|u)(?:$|[\s_(\[])/i.test(c.name.trim()),
-      -1,
-      { value: '__auto__', label: 'Auto: 无传感器重构' }
-    );
-    fill(
-      'focDbSelect',
-      (c) => /(?:duty|pwm)[\s_-]*(?:b|v)(?:$|[\s_(\[])|^d_?(?:b|v)(?:$|[\s_(\[])/i.test(c.name.trim()),
-      -1,
-      { value: '__auto__', label: 'Auto: 无传感器重构' }
-    );
-    fill(
-      'focDcSelect',
-      (c) => /(?:duty|pwm)[\s_-]*(?:c|w)(?:$|[\s_(\[])|^d_?(?:c|w)(?:$|[\s_(\[])/i.test(c.name.trim()),
-      -1,
-      { value: '__auto__', label: 'Auto: 无传感器重构' }
-    );
+    const pickedFocIa = fillByRole('focIaSelect', 'ia', {
+      extraOption: { value: '', label: '-- 请选择相电流 Ia (A/mA) --' },
+      allowAnyCompatibleFallback: false,
+    });
+    fillByRole('focIbSelect', 'ib', {
+      extraOption: { value: '', label: '-- 请选择相电流 Ib (A/mA) --' },
+      excludeIds: pickedFocIa ? [pickedFocIa] : [],
+      allowAnyCompatibleFallback: false,
+    });
+    fillByRole('focIcSelect', 'ic', {
+      extraOption: { value: '__auto__', label: 'Auto: Ic = -(Ia + Ib)' },
+      allowAnyCompatibleFallback: false,
+    });
+    fillByRole('focVbusSelect', 'vbus', {
+      extraOption: { value: '__const__', label: '使用固定 Vbus (V)' },
+      allowAnyCompatibleFallback: false,
+    });
+    fillByRole('focDaSelect', 'duty_a', {
+      extraOption: { value: '__auto__', label: 'Auto: 无传感器重构' },
+      allowAnyCompatibleFallback: false,
+    });
+    fillByRole('focDbSelect', 'duty_b', {
+      extraOption: { value: '__auto__', label: 'Auto: 无传感器重构' },
+      allowAnyCompatibleFallback: false,
+    });
+    fillByRole('focDcSelect', 'duty_c', {
+      extraOption: { value: '__auto__', label: 'Auto: 无传感器重构' },
+      allowAnyCompatibleFallback: false,
+    });
 
     // Smart auto-detection of Thermal Path (PCB/Pad vs Junction) & Power Source (Auto V*I vs Power Ch)
     if (!this.userSetPathMode) {
@@ -608,9 +679,9 @@ export class ThermalWorkbenchController {
     this.syncThermalPathUI();
 
     if (!this.userSetPowerMode) {
-      const hasPower = chs.some(isPowerCh);
-      const hasV = chs.some(isVoltCh);
-      const hasI = chs.some(isCurrCh);
+      const hasPower = chs.some((c) => isChannelUnitCompatible(c, 'power'));
+      const hasV = chs.some((c) => isChannelUnitCompatible(c, 'voltage'));
+      const hasI = chs.some((c) => isChannelUnitCompatible(c, 'current'));
       const pModeSel = document.getElementById('thermPowerModeSelect') as HTMLSelectElement | null;
       if (pModeSel) {
         if ((hasV || hasI) && !hasPower) pModeSel.value = 'auto_vi';
@@ -621,23 +692,27 @@ export class ThermalWorkbenchController {
     }
     this.syncPowerSourceUI(true);
 
-    // Populate Global Channel Mapping Bar
+    // Populate Global Channel Mapping Bar (strictly filtered by each binding's physical unit)
     for (const binding of ThermalWorkbenchController.GLOBAL_MAP_BINDINGS) {
       const globalEl = document.getElementById(binding.globalId) as HTMLSelectElement | null;
       if (!globalEl) continue;
+      const eligible = filterChannelsByPhysicalUnit(chs, binding.unit);
       globalEl.innerHTML = '';
       const unsetOpt = document.createElement('option');
       unsetOpt.value = '';
-      unsetOpt.text = '-- 沿用各页 --';
+      unsetOpt.text = eligible.length > 0 ? '-- 沿用各页 --' : `-- 无${UNIT_KIND_LABEL_ZH[binding.unit]}通道 --`;
       globalEl.appendChild(unsetOpt);
-      chs.forEach((ch) => {
+      eligible.forEach((ch) => {
         const opt = document.createElement('option');
         opt.value = ch.id;
-        opt.text = `${ch.name} (${ch.unit || 'V'})`;
+        opt.text = scopeChannelLabel(ch);
         globalEl.appendChild(opt);
       });
     }
     this.syncGlobalMapFromTabs();
+    this.refreshEmptyStateGuards(chs.length > 0);
+    this.updateGlobalMapSummary();
+    this.syncDptMeasuredParamsFromScope(false);
     this.tempPowerRomDom?.refreshChannels();
   }
 
@@ -660,6 +735,83 @@ export class ThermalWorkbenchController {
       }
     } finally {
       this.isSyncingGlobalMap = false;
+      this.updateGlobalMapSummary();
+    }
+  }
+
+
+
+  private refreshEmptyStateGuards(hasChannels: boolean): void {
+    const guardedButtons: Array<{ id: string; defaultTitle: string }> = [
+      { id: 'thermRunDeconvBtn', defaultTitle: '执行热阻抗反演与 Foster/Cauer 转换' },
+      { id: 'thermRunLossBtn', defaultTitle: '运行 Deskew、Eoss 剥离与闭环 Tj(t) 仿真' },
+      { id: 'thermRunSoaBtn', defaultTitle: '运行 Dynamic SOA 安全边界评估' },
+      { id: 'dptRunBtn', defaultTitle: '执行双脉冲 DPT 开关损耗提取' },
+    ];
+    for (const item of guardedButtons) {
+      const btn = document.getElementById(item.id) as HTMLButtonElement | null;
+      if (!btn) continue;
+      btn.disabled = !hasChannels;
+      btn.classList.toggle('opacity-45', !hasChannels);
+      btn.classList.toggle('cursor-not-allowed', !hasChannels);
+      btn.title = hasChannels
+        ? item.defaultTitle
+        : '示波器暂无已加载波形：请先导入波形文件，或点击顶部“载入热阻+开关演示数据”';
+    }
+  }
+
+  private updateGlobalMapSummary(): void {
+    const summaryEl = document.getElementById('thermGlobalMapSummary');
+    if (!summaryEl) return;
+    const tab = this.app.getActiveTab();
+    if (!tab || tab.drawOrder.length === 0) {
+      summaryEl.textContent = '未加载示波器波形 · 可点击顶部“载入热阻+开关演示数据”或切至 4. FOC 恒定工况';
+      return;
+    }
+    const labels: Array<[string, string]> = [
+      ['Vds', 'thermMapVdsSelect'],
+      ['Ids', 'thermMapIdsSelect'],
+      ['Vgs', 'thermMapVgsSelect'],
+      ['T', 'thermMapTempSelect'],
+      ['P', 'thermMapPowerSelect'],
+      ['Vbus', 'thermMapVbusSelect'],
+      ['Ia', 'thermMapIaSelect'],
+      ['Ib', 'thermMapIbSelect'],
+    ];
+    const parts: string[] = [];
+    for (const [tag, id] of labels) {
+      const sel = document.getElementById(id) as HTMLSelectElement | null;
+      if (!sel || !sel.value) continue;
+      const ch = tab.channels[sel.value];
+      if (ch) parts.push(`${tag}=${ch.name}`);
+    }
+    summaryEl.textContent =
+      parts.length > 0
+        ? `${parts.join(' · ')} (${tab.drawOrder.length} 通道)`
+        : `已加载 ${tab.drawOrder.length} 通道（按各页独立选择）`;
+  }
+
+  private updateThermalTabBadges(): void {
+    const badge = document.getElementById('thermTabBadgeFoc');
+    if (!badge) return;
+    const model = this.getActiveFocModel();
+    const rdsConfirmed = (document.getElementById('focRdsConfirmedChk') as HTMLInputElement | null)?.checked ?? false;
+    if (model.splitFeasible === false) {
+      badge.textContent = '▲阻塞';
+      badge.className = 'ml-1 inline-block align-middle rounded-xs border px-1 text-[9.5px] font-mono wvp-alert-danger';
+      badge.title = '物理热阻拆分不可行，已阻止 SPICE 导出';
+    } else if (this.activeFocHandoffNote) {
+      badge.textContent = 'Dyno';
+      badge.className = 'ml-1 inline-block align-middle rounded-xs border px-1 text-[9.5px] font-mono wvp-alert-info';
+      badge.title = '已接入来自 FOC 测功台的恒定工况交接数据';
+    } else if (!rdsConfirmed || this.focModelSource === 'fallback_default') {
+      badge.textContent = '▲';
+      badge.className = 'ml-1 inline-block align-middle text-[10px] font-mono wvp-text-warn';
+      badge.title = '包含未核对的 Rds25 或软件回退热模型';
+    } else {
+      badge.textContent = '';
+      badge.className = 'hidden';
+      badge.title = '';
     }
   }
 
@@ -726,6 +878,7 @@ export class ThermalWorkbenchController {
   }
 
   private updateFocDataFlowBar(): void {
+    this.updateThermalTabBadges();
     const thermEl = document.getElementById('focFlowThermalStatus');
     const swEl = document.getElementById('focFlowSwStatus');
     const rdsEl = document.getElementById('focFlowRdsStatus');
@@ -1142,7 +1295,7 @@ export class ThermalWorkbenchController {
     if (!tab || !ch) {
       if (inp) inp.value = '0';
       if (metaEl) metaEl.innerText = 'Power Ch: 未找到有效的功率通道。';
-      if (showToast) this.app.showToast('Select a valid Power channel first.', 'warn');
+      if (showToast) this.app.showToast('请先选择有效的功率通道。', 'warn');
       return null;
     }
     const gate = ((document.getElementById('thermGateSelect') as HTMLSelectElement)?.value || 'entire') as 'entire' | 'view' | 'cursors';
@@ -1160,7 +1313,7 @@ export class ThermalWorkbenchController {
         metaEl.innerText = `Power Ch "${ch.name}" 耗散均值 = 0 W (无效或全零区间)，已阻止反演回退。`;
       }
       if (showToast) {
-        this.app.showToast(`Power channel "${ch.name}" dissipation mean is <= 0 W.`, 'warn');
+        this.app.showToast(`功率通道「${ch.name}」平均耗散功率 ≤ 0 W。`, 'warn');
       }
       return null;
     }
@@ -1169,7 +1322,7 @@ export class ThermalWorkbenchController {
       metaEl.innerText = `Power Ch "${ch.name}" (${ch.unit || 'W'}, ×${scaleW}): 非负耗散均ΔP = ${meanDissW.toFixed(3)} W`;
     }
     if (showToast) {
-      this.app.showToast(`Power step set from "${ch.name}" dissipation mean = ${meanDissW.toFixed(3)} W`, 'info');
+      this.app.showToast(`已从功率通道「${ch.name}」设定阶跃功率 ΔP = ${meanDissW.toFixed(3)} W。`, 'info');
     }
     return meanDissW;
   }
@@ -1249,6 +1402,15 @@ export class ThermalWorkbenchController {
       if (this.quickMeasOverrides.curr) this.syncQuickMeasButtonUI('curr');
     });
     window.addEventListener('resize', () => this.syncDockHint());
+    document.getElementById('thermGlobalMapToggleBtn')?.addEventListener('click', () => {
+      const row = document.getElementById('thermGlobalMapSelectsRow');
+      const btn = document.getElementById('thermGlobalMapToggleBtn');
+      if (!row || !btn) return;
+      const willOpen = row.classList.contains('hidden');
+      row.classList.toggle('hidden', !willOpen);
+      btn.setAttribute('aria-expanded', String(willOpen));
+      btn.textContent = willOpen ? '收起映射 ▴' : '展开映射 ▾';
+    });
 
     // Global Channel Mapping Bar <-> Tab Selects
     for (const binding of ThermalWorkbenchController.GLOBAL_MAP_BINDINGS) {
@@ -1269,6 +1431,7 @@ export class ThermalWorkbenchController {
           }
         } finally {
           this.isSyncingGlobalMap = false;
+          this.updateGlobalMapSummary();
         }
       });
       for (const targetId of binding.targets) {
@@ -1506,16 +1669,16 @@ export class ThermalWorkbenchController {
     document.getElementById('thermCopySpiceBtn')?.addEventListener('click', async () => {
       const box = document.getElementById('thermSpiceTextarea') as HTMLTextAreaElement | null;
       if (!box || !box.value.trim()) {
-        this.app.showToast('Run deconvolution first to generate SPICE .subckt.', 'warn');
+        this.app.showToast('请先运行热阻反演以生成 SPICE .subckt 网表。', 'warn');
         return;
       }
       try {
         await navigator.clipboard.writeText(box.value);
-        this.app.showToast('Copied LTspice .subckt MOS_THERM to clipboard.', 'info');
+        this.app.showToast('已复制 LTspice .subckt MOS_THERM 到剪贴板。', 'info');
       } catch {
         box.select();
         document.execCommand('copy');
-        this.app.showToast('Copied LTspice .subckt to clipboard.', 'info');
+        this.app.showToast('已复制 LTspice .subckt 到剪贴板。', 'info');
       }
     });
 
@@ -1523,7 +1686,7 @@ export class ThermalWorkbenchController {
       const box = document.getElementById('thermSpiceTextarea') as HTMLTextAreaElement | null;
       const subName = this.lastDeconv?.thermalPathMode === 'pad_ambient' ? 'PAD_THERM' : 'MOS_THERM';
       if (!box || !box.value.trim()) {
-        this.app.showToast(`Run deconvolution first to generate ${subName}.lib.`, 'warn');
+        this.app.showToast(`请先运行热阻反演以生成 ${subName}.lib。`, 'warn');
         return;
       }
       const blob = new Blob([box.value], { type: 'text/plain;charset=utf-8' });
@@ -1533,12 +1696,12 @@ export class ThermalWorkbenchController {
       a.download = `${subName}.lib`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      this.app.showToast(`Downloaded ${subName}.lib for LTspice.`, 'info');
+      this.app.showToast(`已下载 LTspice 模型文件 ${subName}.lib。`, 'info');
     });
 
     document.getElementById('thermApplyToSimBtn')?.addEventListener('click', () => {
       if (!this.lastDeconv) {
-        this.app.showToast('Run deconvolution first.', 'warn');
+        this.app.showToast('请先运行热阻反演。', 'warn');
         return;
       }
       if (this.lastDeconv.physicsAudit.status === 'failed') {
@@ -1560,12 +1723,12 @@ export class ThermalWorkbenchController {
       this.refreshFocModelAndSpice();
       this.invalidateFocCaches(true);
       this.switchTab('loss');
-      this.app.showToast('Applied Cauer RC ladder to Closed-Loop simulator.', 'info');
+      this.app.showToast('已将 Cauer RC 热网络应用到闭环结温仿真。', 'info');
     });
 
     document.getElementById('thermInjectSmoothBtn')?.addEventListener('click', () => {
       if (!this.lastDeconv) {
-        this.app.showToast('Run deconvolution first.', 'warn');
+        this.app.showToast('请先运行热阻反演。', 'warn');
         return;
       }
       if (this.lastDeconv.physicsAudit.status === 'failed') {
@@ -1677,12 +1840,12 @@ export class ThermalWorkbenchController {
     });
     document.getElementById('thermSoaJumpBtn')?.addEventListener('click', () => {
       if (!this.lastSoaResult || this.lastSoaResult.worstIndex === null || !this.lastSoaVdsChId) {
-        this.app.showToast('No violation or worst stress sample index available.', 'warn');
+        this.app.showToast('当前没有可跳转的越限或最严苛应力采样点。', 'warn');
         return;
       }
       this.app.jumpToSampleIndex(this.lastSoaVdsChId, this.lastSoaResult.worstIndex);
       this.app.showToast(
-        `Jumped to worst SOA point @ ${formatEng(this.lastSoaResult.worstTime || 0, 's', 4)} (Vds=${this.lastSoaResult.worstVds.toFixed(1)}V, Id=${this.lastSoaResult.worstId.toFixed(1)}A)`,
+        `已跳转至最严苛 SOA 采样点 @ ${formatEng(this.lastSoaResult.worstTime || 0, 's', 4)} (Vds=${this.lastSoaResult.worstVds.toFixed(1)}V, Id=${this.lastSoaResult.worstId.toFixed(1)}A)`,
         this.lastSoaResult.pass ? 'info' : 'warn'
       );
     });
@@ -1706,6 +1869,7 @@ export class ThermalWorkbenchController {
         const input = document.getElementById(id) as HTMLInputElement | HTMLSelectElement | null;
         if (input) input.value = value;
       }
+      this.sharedRdsOnTj.syncFromExternal(false);
       this.invalidateFocCaches(true);
       this.refreshFocModelAndSpice();
       this.app.showToast('已应用 12V 汽车供电起算工况（标称 13.5V，常用边界 9～16V）；器件损耗与热参数仍须按实际 MOS/DPT/PCB 数据填写。', 'warn');
@@ -1996,33 +2160,14 @@ export class ThermalWorkbenchController {
         ].map((line) => `<div class="mb-1">${line}</div>`).join('');
       }
       this.activeFocHandoffNote = '已载入 Nexperia BUK7Q6R0-40H 数据手册预设；六管共用该器件参数。DPT LUT 若已启用，请确认其器件型号和测试口径一致。';
+      this.sharedRdsOnTj.syncFromExternal(false);
       this.invalidateFocCaches(true);
       this.refreshFocModelAndSpice();
       this.renderFocWarnings();
       this.app.showToast('已载入 BUK7Q6R0-40H 数据手册参数；Eon/Eoff 未伪造，仍需实际 DPT 数据。', 'success');
     });
 
-    document.getElementById('focRdsTempCurveJsonInput')?.addEventListener('input', () => this.invalidateFocCaches(true));
-    document.getElementById('focRdsTempCurveTemplateBtn')?.addEventListener('click', () => {
-      const target = document.getElementById('focRdsTempCurveJsonInput') as HTMLTextAreaElement | null;
-      if (target) target.value = JSON.stringify(createRdsOnTempCurveImportTemplate(), null, 2);
-      this.invalidateFocCaches(true);
-      this.app.showToast('已生成 Rds(on)-Tj JSON 模板；请替换为目标 MOS 数据手册/实测曲线，不能直接把空模板作为计算输入。', 'info');
-    });
-    document.getElementById('focRdsTempCurveJsonFileInput')?.addEventListener('change', async (ev) => {
-      const file = (ev.target as HTMLInputElement).files?.[0];
-      if (!file) return;
-      try {
-        const raw = await file.text();
-        parseRdsOnTempCurveImportJson(raw);
-        const target = document.getElementById('focRdsTempCurveJsonInput') as HTMLTextAreaElement | null;
-        if (target) target.value = raw;
-        this.invalidateFocCaches(true);
-        this.app.showToast(`已载入 Rds(on)-Tj 曲线：${file.name}`, 'info');
-      } catch (err) {
-        this.app.showToast(`Rds(on)-Tj 曲线导入失败：${err instanceof Error ? err.message : String(err)}`, 'error');
-      }
-    });
+    // Note: focRdsTempCurveJsonInput / TemplateBtn / FileInput are owned once by SharedRdsOnTjController
     document.getElementById('focEonIncludesQrrChk')?.addEventListener('change', () => this.invalidateFocCaches(true));
     document.getElementById('focEossCurveJsonInput')?.addEventListener('change', () => this.invalidateFocCaches(true));
     document.getElementById('focEossCurveJsonTemplateBtn')?.addEventListener('click', () => {
@@ -2094,6 +2239,33 @@ export class ThermalWorkbenchController {
       const confirmation = document.getElementById('dptMatrixConditionConfirmedChk') as HTMLInputElement | null;
       if (confirmation) confirmation.checked = false;
       this.runDptAnalysis();
+    });
+    document.getElementById('dptAvgFswInput')?.addEventListener('input', () => {
+      this.dptFieldManualOverride.fsw = true;
+      this.updateDptMeasuredBadges();
+      this.refreshDptAveragedPowerDisplays();
+    });
+    document.getElementById('dptDutyInput')?.addEventListener('input', () => {
+      this.dptFieldManualOverride.duty = true;
+      this.updateDptMeasuredBadges();
+      this.refreshDptAveragedPowerDisplays();
+    });
+    for (const id of ['dptDeadTimeNsInput', 'dptVsdInput']) {
+      document.getElementById(id)?.addEventListener('input', () => {
+        this.refreshDptAveragedPowerDisplays();
+      });
+    }
+    for (const id of ['dptVgsSelect', 'dptGateSelect']) {
+      document.getElementById(id)?.addEventListener('change', () => {
+        this.syncDptMeasuredParamsFromScope(false);
+        this.refreshDptAveragedPowerDisplays();
+      });
+    }
+    document.getElementById('dptResetMeasuredParamsBtn')?.addEventListener('click', () => {
+      this.dptFieldManualOverride = { fsw: false, duty: false };
+      this.syncDptMeasuredParamsFromScope(true);
+      this.refreshDptAveragedPowerDisplays();
+      this.app.showToast('已恢复示波器 Measure 自动读取的 f_sw 与 Duty 实测值。', 'info');
     });
     document.getElementById('dptApplyToFocBtn')?.addEventListener('click', () => this.applyDptResultsToFoc());
     document.getElementById('dptAddToMatrixBtn')?.addEventListener('click', () => this.addCurrentDptPointToMatrix());
@@ -2228,11 +2400,11 @@ export class ThermalWorkbenchController {
       if (!box || !box.value.trim()) return;
       try {
         await navigator.clipboard.writeText(box.value);
-        this.app.showToast('Copied 7-port .subckt INV_6MOS_THERM to clipboard.', 'info');
+        this.app.showToast('已复制 7 端口 .subckt INV_6MOS_THERM 到剪贴板。', 'info');
       } catch {
         box.select();
         document.execCommand('copy');
-        this.app.showToast('Copied INV_6MOS_THERM .subckt to clipboard.', 'info');
+        this.app.showToast('已复制 INV_6MOS_THERM .subckt 到剪贴板。', 'info');
       }
     });
     document.getElementById('focDownloadSpiceBtn')?.addEventListener('click', () => {
@@ -2245,7 +2417,7 @@ export class ThermalWorkbenchController {
       a.download = 'INV_6MOS_THERM.lib';
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      this.app.showToast('Downloaded INV_6MOS_THERM.lib for LTspice.', 'info');
+      this.app.showToast('已下载 LTspice 模型文件 INV_6MOS_THERM.lib。', 'info');
     });
 
     const scheduleRedrawIfVisible = () => {
@@ -2416,12 +2588,12 @@ export class ThermalWorkbenchController {
         );
       } else {
         this.app.showToast(
-          `Extracted ${res.reducedCauer.length}-stage Cauer RC (R²=${res.rSquared.toFixed(4)}, ${rthTag}=${res.totalRthCauer.toFixed(3)} °C/W)`,
+          `已提取 ${res.reducedCauer.length} 阶 Cauer RC 热网络 (R²=${res.rSquared.toFixed(4)}, ${rthTag}=${res.totalRthCauer.toFixed(3)} °C/W)`,
           'info'
         );
       }
     } catch (err: any) {
-      this.app.showToast(`Thermal Deconvolution failed: ${err?.message || err}`, 'error');
+      this.app.showToast(`热阻反演失败：${err?.message || err}`, 'error');
     }
   }
 
@@ -2994,38 +3166,66 @@ export class ThermalWorkbenchController {
         if (initTjRaw !== '' && (initTjParsed === undefined || !Number.isFinite(initTjParsed) || initTjParsed <= -273.15 || initTjParsed > 1000)) {
           throw new Error('初始结温 Tj(0) 必须高于绝对零度且不超过 1000°C。');
         }
+        const srcT = !pCh.hasEdits && pCh.rawT && pCh.rawV ? pCh.rawT : pCh.t;
+        const srcV = !pCh.hasEdits && pCh.rawT && pCh.rawV ? pCh.rawV : pCh.v;
         const rng = getChannelGateRange(tab, pCh, gate);
-        const tStart = rng.tStart ?? pCh.t[0];
-        const tEnd = rng.tEnd ?? pCh.t[pCh.t.length - 1];
-        const scale = parseSiUnitScale(pCh.unit, 'W') || 1;
+        const tStart = rng.tStart ?? srcT[0];
+        const tEnd = rng.tEnd ?? srcT[srcT.length - 1];
+        const scale = parseSiUnitScale(pCh.unit, 'W', pCh.name) || 1;
+        const acMean = pCh.coupling === 'AC' ? computeChannelMean(pCh) : 0;
+        const invSign = pCh.inverted ? -1 : 1;
         const tArr: number[] = [];
-        const pArr: number[] = [];
-        for (let i = 0; i < pCh.t.length; i++) {
-          const ti = pCh.t[i];
+        const pSignedArr: number[] = [];
+        const pHeatArr: number[] = [];
+        let nonFiniteMasked = 0;
+        for (let i = 0; i < srcT.length; i++) {
+          const ti = srcT[i];
           if (ti < tStart || ti > tEnd) continue;
-          const vi = pCh.v[i];
-          if (!Number.isFinite(ti) || !Number.isFinite(vi)) continue;
+          const vi = srcV[i];
+          if (!Number.isFinite(ti) || !Number.isFinite(vi)) {
+            nonFiniteMasked++;
+            continue;
+          }
           if (tArr.length > 0 && ti <= tArr[tArr.length - 1]) continue;
+          const pSigned = (vi - acMean) * invSign * scale;
           tArr.push(ti);
-          pArr.push(Math.max(0, vi * scale));
+          pSignedArr.push(pSigned);
+          pHeatArr.push(Math.max(0, pSigned));
         }
         if (tArr.length < 2) {
           throw new Error('选定时间窗口内的硅片功率样本数不足（至少需要 2 个有效点）。');
         }
         const time = Float64Array.from(tArr);
-        const pLossW = Float32Array.from(pArr);
-        const simBaseTemp = initTjParsed ?? tAmbC;
-        const cauerDiag = simulateCauerZohWithDiagnostics(time, pLossW, this.activeCauerStages, simBaseTemp);
+        const pSignedW = Float32Array.from(pSignedArr);
+        const pLossW = Float32Array.from(pHeatArr);
+        const cauerDiag = simulateCauerZohWithDiagnostics(time, pLossW, this.activeCauerStages, tAmbC, {
+          initialTjC: initTjParsed,
+        });
         let energyJ = 0;
+        let posEnergyJ = 0;
+        let negEnergyJ = 0;
         let tjMax = -Infinity;
         let tjMin = Infinity;
         let tjSum = 0;
         for (let i = 0; i < time.length; i++) {
-          if (i > 0) energyJ += 0.5 * (pLossW[i - 1] + pLossW[i]) * (time[i] - time[i - 1]);
+          if (i > 0) {
+            const eSeg = 0.5 * (pSignedW[i - 1] + pSignedW[i]) * (time[i] - time[i - 1]);
+            energyJ += eSeg;
+            if (eSeg >= 0) posEnergyJ += eSeg;
+            else negEnergyJ += -eSeg;
+          }
           const tjVal = cauerDiag.tj[i];
           if (tjVal > tjMax) tjMax = tjVal;
           if (tjVal < tjMin) tjMin = tjVal;
           tjSum += tjVal;
+        }
+        const extraWarnings: string[] = [
+          '当前采用「硅片功率直通模式」：已跳过 Vds×Ids 乘法、Deskew 与 Eoss 剥离。',
+        ];
+        if (posEnergyJ > 1e-12 && negEnergyJ / posEnergyJ > 0.02) {
+          extraWarnings.push(
+            `硅片功率通道存在 ${((negEnergyJ / posEnergyJ) * 100).toFixed(1)}% 负功率能量（可能含无功环流或探头极性反转）；积分能量保留带符号抵消，热网络注入已做非负钳位。`
+          );
         }
         const dur = Math.max(1e-12, time[time.length - 1] - time[0]);
         const pMeanW = energyJ / dur;
@@ -3044,11 +3244,11 @@ export class ThermalWorkbenchController {
           zvsTurnOnCount: 0,
           incomplete: false,
           incompleteReasons: [],
-          nonFiniteMasked: 0,
+          nonFiniteMasked,
           outOfCoverageCount: 0,
           thermalPathMode: this.activePathMode,
           warnings: [
-            '当前采用「硅片功率直通模式」：已跳过 Vds×Ids 乘法、Deskew 与 Eoss 剥离。',
+            ...extraWarnings,
             ...cauerDiag.warnings,
           ],
           maxThermalSubsteps: cauerDiag.maxSubsteps,
@@ -3130,6 +3330,7 @@ export class ThermalWorkbenchController {
     const rdsOn25Mohm = rdsRaw === '' ? 0 : Number(rdsRaw);
     const alphaPct = alphaRaw === '' ? 0 : Number(alphaRaw);
     const rdsFeedbackEnabled = (document.getElementById('thermLossRdsFeedbackChk') as HTMLInputElement)?.checked ?? false;
+    const sharedRdsEv = this.sharedRdsOnTj.getEvaluation();
 
     const rng = getChannelGateRange(tab, vdsCh, gate);
     try {
@@ -3142,8 +3343,13 @@ export class ThermalWorkbenchController {
       if (!Number.isFinite(deskewNs)) {
         throw new Error('探头 Deskew 必须为有限数值（ns）；留空表示 0 ns。');
       }
-      if (rdsFeedbackEnabled && (!(rdsOn25Mohm > 0) || !(alphaPct > 0) || !Number.isFinite(rdsOn25Mohm) || !Number.isFinite(alphaPct))) {
-        throw new Error('已启用 Rds(on)(Tj) 反馈，但 Rds25 或 α 为空/无效。请填入对应器件在 25°C 的 Rds(on) 与温度系数；不得使用通用默认值代替。');
+      if (rdsFeedbackEnabled && sharedRdsEv.curveError) {
+        throw new Error(`共享目标 MOS Rds(on)-Tj 曲线无效：${sharedRdsEv.curveError}。请点击「配置 Rds(on)-Tj」修正或清空曲线 JSON。`);
+      }
+      const hasSharedCurve = Boolean(sharedRdsEv.curve);
+      const hasLinearAlpha = Number.isFinite(alphaPct) && alphaPct > 0;
+      if (rdsFeedbackEnabled && (!(rdsOn25Mohm > 0) || !Number.isFinite(rdsOn25Mohm) || (!hasSharedCurve && !hasLinearAlpha))) {
+        throw new Error('已启用 Rds(on)(Tj) 反馈，但 Rds25 或温度模型为空/无效。请填入 Rds25 与 α，或点击「配置 Rds(on)-Tj」导入目标器件温度曲线。');
       }
       if (eossRaw !== '' && (!Number.isFinite(eossUj) || eossUj < 0)) {
         throw new Error('Eoss 必须是非负有限值（µJ）；不使用 Eoss 修正时请留空。');
@@ -3152,7 +3358,10 @@ export class ThermalWorkbenchController {
         deskewNs,
         eossUj: Number.isFinite(eossUj) ? eossUj : 0,
         rdsOn25Mohm: Number.isFinite(rdsOn25Mohm) && rdsOn25Mohm > 0 ? rdsOn25Mohm : 0,
-        tempCoeffAlphaPerC: Number.isFinite(alphaPct) && alphaPct > 0 ? alphaPct / 100 : 0,
+        tempCoeffAlphaPerC: hasLinearAlpha ? alphaPct / 100 : 0,
+        rdsFactorAtTj: hasSharedCurve
+          ? (tjC: number) => evaluateSharedRdsFactorAtTj({ alphaPctPerC: alphaPct, curve: sharedRdsEv.curve }, tjC)
+          : undefined,
         rdsFeedbackEnabled,
         tAmbC,
         initialTjC: initTjParsed,
@@ -3255,7 +3464,7 @@ export class ThermalWorkbenchController {
         }
       );
     } catch (err: any) {
-      this.app.showToast(`Loss & Tj(t) simulation failed: ${err?.message || err}`, 'error');
+      this.app.showToast(`损耗与 Tj(t) 闭环仿真失败：${err?.message || err}`, 'error');
     }
   }
 
@@ -3503,7 +3712,7 @@ export class ThermalWorkbenchController {
     this.populateSoaPresets();
     this.renderSoaBreakpointTable();
     this.drawSoaCanvas();
-    this.app.showToast(`Added custom SOA device "${saved.name}" (Vds_max=${saved.vdsMaxRated}V).`, 'info');
+    this.app.showToast(`已新增自定义 SOA 器件「${saved.name}」(Vds_max=${saved.vdsMaxRated}V)。`, 'info');
   }
 
   private updateSelectedSoaDevice(): void {
@@ -3524,12 +3733,12 @@ export class ThermalWorkbenchController {
     this.populateSoaPresets();
     this.renderSoaBreakpointTable();
     this.drawSoaCanvas();
-    this.app.showToast(`Saved SOA curves for "${saved.name}".`, 'info');
+    this.app.showToast(`已保存「${saved.name}」的 SOA 边界曲线。`, 'info');
   }
 
   private deleteSelectedSoaDevice(): void {
     if (!this.soaCurveSet.isCustom) {
-      this.app.showToast('Built-in presets cannot be deleted; select a [Custom] device.', 'warn');
+      this.app.showToast('内置器件预设不可删除，请选择自定义器件。', 'warn');
       return;
     }
     const deletedName = this.soaCurveSet.name;
@@ -3539,7 +3748,7 @@ export class ThermalWorkbenchController {
     this.populateSoaPresets();
     this.renderSoaBreakpointTable();
     this.drawSoaCanvas();
-    this.app.showToast(`Deleted custom SOA device "${deletedName}".`, 'info');
+    this.app.showToast(`已删除自定义 SOA 器件「${deletedName}」。`, 'info');
   }
 
   private renderSoaBreakpointTable(): void {
@@ -4246,6 +4455,7 @@ export class ThermalWorkbenchController {
     };
     if (ids.some(id => ['focRdsInput', 'focRdsOperatingVgsInput', 'focRds25ReferenceVgsInput', 'focRdsTempCurveJsonInput'].includes(id))) {
       uncheck('focRdsConfirmedChk');
+      this.sharedRdsOnTj.syncFromExternal(false);
     }
     if (ids.includes('focRgonInput') || ids.includes('focRgoffInput')) uncheck('focRgDesignConfirmedChk');
     this.invalidateFocCaches(!stallOnly);
@@ -4334,6 +4544,7 @@ export class ThermalWorkbenchController {
   }
 
   private renderFocWarnings(extra: string[] = []): void {
+    this.updateThermalTabBadges();
     const box = document.getElementById('focSimWarningsBox');
     if (!box) return;
     const msgs: string[] = [];
@@ -4871,7 +5082,7 @@ export class ThermalWorkbenchController {
       );
     } catch (err: any) {
       this.renderFocWarnings([`✖ ${err?.message || err}`]);
-      this.app.showToast(`FOC 6-MOS simulation failed: ${err?.message || err}`, 'error');
+      this.app.showToast(`FOC 6-MOS 瞬态仿真失败：${err?.message || err}`, 'error');
     }
   }
 
@@ -5015,11 +5226,11 @@ export class ThermalWorkbenchController {
 
       this.drawFocCanvas();
       this.app.showToast(
-        `Stall Sweep [${res.resultQualification}] (${res.effectiveStallModulation}, m=${res.effectiveStallModDepthM.toFixed(3)}, R_s=${res.rPhaseUsedOhm.toFixed(3)}Ω, init=${res.inheritedBoardTempC.toFixed(1)}°C): Worst ${res.worstSwitch} @ θ=${res.worstAngleDeg}° (${res.stallThermalRunaway ? '热失控' : `${res.worstSteadyTjC.toFixed(1)}°C steady`})`,
+        `堵转扫角完成 [${res.resultQualification}] (${res.effectiveStallModulation}, m=${res.effectiveStallModDepthM.toFixed(3)}, R_s=${res.rPhaseUsedOhm.toFixed(3)}Ω, 初温=${res.inheritedBoardTempC.toFixed(1)}°C)：最热 ${res.worstSwitch} @ θ=${res.worstAngleDeg}° (${res.stallThermalRunaway ? '热失控' : `稳态 ${res.worstSteadyTjC.toFixed(1)}°C`})`,
         res.steadySafe && res.tSafeSec === null && !res.stallVoltageLimited && res.resultQualification === 'DEVICE_PARAMETERIZED' ? 'info' : 'warn'
       );
     } catch (err: any) {
-      this.app.showToast(`Stall sweep failed: ${err?.message || err}`, 'error');
+      this.app.showToast(`堵转扫角计算失败：${err?.message || err}`, 'error');
     }
   }
 
@@ -5067,7 +5278,7 @@ export class ThermalWorkbenchController {
         [res.svpwm, res.dpwm1, res.spwm].some((r) => r.resultQualification !== 'DEVICE_PARAMETERIZED') ? 'warn' : 'info'
       );
     } catch (err: any) {
-      this.app.showToast(`FOC control sweep failed: ${err?.message || err}`, 'error');
+      this.app.showToast(`FOC 调制策略扫频失败：${err?.message || err}`, 'error');
     }
   }
 
@@ -6000,8 +6211,138 @@ export class ThermalWorkbenchController {
     setSel('dptGateSelect', 'entire');
     const deskewInp = document.getElementById('dptDeskewInput') as HTMLInputElement | null;
     if (deskewInp) deskewInp.value = '0';
+    this.dptFieldManualOverride = { fsw: false, duty: false };
     this.switchTab('dpt');
+    this.syncDptMeasuredParamsFromScope(true);
     this.runDptAnalysis();
+  }
+
+  private computeHighRatioFallbackPct(ch: WaveformChannel, tStart?: number, tEnd?: number): number | null {
+    const n = Math.min(ch.t.length, ch.v.length);
+    if (n < 4) return null;
+    let vMin = Infinity;
+    let vMax = -Infinity;
+    for (let i = 0; i < n; i++) {
+      const ti = ch.t[i];
+      if (tStart !== undefined && ti < tStart) continue;
+      if (tEnd !== undefined && ti > tEnd) break;
+      const vi = ch.v[i];
+      if (!Number.isFinite(vi)) continue;
+      if (vi < vMin) vMin = vi;
+      if (vi > vMax) vMax = vi;
+    }
+    if (!Number.isFinite(vMin) || !Number.isFinite(vMax) || vMax - vMin < 1e-3) return null;
+    const mid = 0.5 * (vMin + vMax);
+    let highTime = 0;
+    let totalTime = 0;
+    for (let i = 1; i < n; i++) {
+      const t0 = ch.t[i - 1];
+      const t1 = ch.t[i];
+      if (tStart !== undefined && t1 < tStart) continue;
+      if (tEnd !== undefined && t0 > tEnd) break;
+      const dt = t1 - t0;
+      if (!(dt > 0)) continue;
+      totalTime += dt;
+      const v0 = ch.v[i - 1];
+      const v1 = ch.v[i];
+      if (v0 >= mid && v1 >= mid) {
+        highTime += dt;
+      } else if ((v0 >= mid) !== (v1 >= mid)) {
+        const frac = Math.abs(v1 - v0) > 1e-9 ? Math.abs(mid - v0) / Math.abs(v1 - v0) : 0.5;
+        highTime += dt * (v0 >= mid ? frac : 1 - frac);
+      }
+    }
+    if (!(totalTime > 0)) return null;
+    return Math.max(0, Math.min(100, (highTime / totalTime) * 100));
+  }
+
+  private syncDptMeasuredParamsFromScope(forceReset: boolean): void {
+    const tab = this.app.getActiveTab();
+    const vgsId = (document.getElementById('dptVgsSelect') as HTMLSelectElement | null)?.value || '';
+    const vgsCh = tab?.channels[vgsId];
+    const gate = ((document.getElementById('dptGateSelect') as HTMLSelectElement | null)?.value || 'entire') as 'entire' | 'view' | 'cursors';
+
+    let fswKhz: number | null = null;
+    let dutyPct: number | null = null;
+    let fswSourceLabel = '全窗 T';
+    let dutySourceLabel = '波形导通';
+
+    if (tab && vgsCh) {
+      const viewBounds = gate === 'view' ? getTimeBoundsForView(tab, vgsCh) : undefined;
+      const m = computeMeasurements(vgsCh, gate, tab.view, tab.cursors, viewBounds);
+      if (m.frequency !== null && Number.isFinite(m.frequency) && m.frequency > 0) {
+        fswKhz = m.frequency / 1e3;
+        fswSourceLabel = '自动(实测)';
+      }
+      if (m.dutyCycle !== null && Number.isFinite(m.dutyCycle) && m.dutyCycle >= 0 && m.dutyCycle <= 100) {
+        dutyPct = m.dutyCycle;
+        dutySourceLabel = '自动(实测)';
+      } else {
+        const rng = getChannelGateRange(tab, vgsCh, gate);
+        const ratio = this.computeHighRatioFallbackPct(vgsCh, rng.tStart, rng.tEnd);
+        if (ratio !== null) {
+          dutyPct = ratio;
+          dutySourceLabel = '自动(高电平比)';
+        }
+      }
+    }
+
+    this.lastDptMeasuredParams = { fswKhz, dutyPct, fswSourceLabel, dutySourceLabel };
+
+    const fswInput = document.getElementById('dptAvgFswInput') as HTMLInputElement | null;
+    if (fswInput && (forceReset || !this.dptFieldManualOverride.fsw)) {
+      fswInput.value = fswKhz !== null ? Number(fswKhz.toFixed(2)).toString() : '';
+    }
+    const dutyInput = document.getElementById('dptDutyInput') as HTMLInputElement | null;
+    if (dutyInput && (forceReset || !this.dptFieldManualOverride.duty)) {
+      dutyInput.value = dutyPct !== null ? dutyPct.toFixed(1) : '';
+    }
+    this.updateDptMeasuredBadges();
+  }
+
+  private updateDptMeasuredBadges(): void {
+    const applyBadge = (
+      badgeId: string,
+      inputId: string,
+      isManual: boolean,
+      autoValue: number | null,
+      autoLabel: string,
+      emptyFallbackLabel: string
+    ) => {
+      const badge = document.getElementById(badgeId);
+      const input = document.getElementById(inputId) as HTMLInputElement | null;
+      if (!badge) return;
+      const hasVal = Boolean(input?.value?.trim());
+      if (isManual) {
+        badge.textContent = hasVal ? '手动覆盖' : emptyFallbackLabel;
+        badge.className = hasVal
+          ? 'text-[9px] font-mono px-1 py-0 rounded-xs border border-amber-500/60 bg-amber-950/50 text-amber-200 shrink-0'
+          : 'text-[9px] font-mono px-1 py-0 rounded-xs border border-line bg-panel text-fg-muted shrink-0';
+      } else if (autoValue !== null && hasVal) {
+        badge.textContent = autoLabel;
+        badge.className = 'text-[9px] font-mono px-1 py-0 rounded-xs border border-emerald-600/60 bg-emerald-950/50 text-emerald-200 shrink-0';
+      } else {
+        badge.textContent = emptyFallbackLabel;
+        badge.className = 'text-[9px] font-mono px-1 py-0 rounded-xs border border-line bg-panel text-fg-muted shrink-0';
+      }
+    };
+
+    applyBadge(
+      'dptFswSourceBadge',
+      'dptAvgFswInput',
+      this.dptFieldManualOverride.fsw,
+      this.lastDptMeasuredParams.fswKhz,
+      this.lastDptMeasuredParams.fswSourceLabel,
+      '全窗 T'
+    );
+    applyBadge(
+      'dptDutySourceBadge',
+      'dptDutyInput',
+      this.dptFieldManualOverride.duty,
+      this.lastDptMeasuredParams.dutyPct,
+      this.lastDptMeasuredParams.dutySourceLabel,
+      '波形导通'
+    );
   }
 
   private runDptAnalysis(): void {
@@ -6017,11 +6358,14 @@ export class ThermalWorkbenchController {
       return;
     }
 
+    this.syncDptMeasuredParamsFromScope(false);
+
     const gate = ((document.getElementById('dptGateSelect') as HTMLSelectElement)?.value || 'entire') as 'entire' | 'view' | 'cursors';
     const rng = getChannelGateRange(tab, vdsCh, gate);
     const deskewNs = parseFloat((document.getElementById('dptDeskewInput') as HTMLInputElement)?.value || '0');
     const vbusRaw = (document.getElementById('dptVbusOverrideInput') as HTMLInputElement)?.value?.trim() || '';
     const vbusVal = parseFloat(vbusRaw);
+    const periodOv = this.readDptPeriodOverrides();
 
     try {
       const res = analyzeDoublePulseTest(vgsCh, vdsCh, idsCh, {
@@ -6029,6 +6373,7 @@ export class ThermalWorkbenchController {
         tEnd: rng.tEnd,
         idsDeskewNs: Number.isFinite(deskewNs) ? deskewNs : 0,
         vBusOverrideV: vbusRaw && Number.isFinite(vbusVal) && vbusVal > 0 ? vbusVal : undefined,
+        ...periodOv,
       });
       this.lastDptResult = res;
       this.tempPowerRomDom?.refreshDptState();
@@ -6057,12 +6402,16 @@ export class ThermalWorkbenchController {
         'dptKpiDvDiOn',
         res.hasTurnOn ? `${(res.dvDtOnVPerUs / 1000).toFixed(2)} V/ns · ${res.diDtOnAPerUs.toFixed(0)} A/µs` : '--'
       );
-      setText(
-        'dptKpiMiller',
-        res.vMillerPlateauV !== null && res.tMillerNs !== null
-          ? `${res.vMillerPlateauV.toFixed(2)} V / ${res.tMillerNs.toFixed(1)} ns`
-          : '--'
-      );
+
+      const millerParts: string[] = [];
+      if (res.vMillerOnV !== null && res.tMillerOnNs !== null) {
+        millerParts.push(`开 ${res.vMillerOnV.toFixed(2)}V (${res.tMillerOnNs.toFixed(0)}ns)`);
+      }
+      if (res.vMillerOffV !== null && res.tMillerOffNs !== null) {
+        millerParts.push(`关 ${res.vMillerOffV.toFixed(2)}V (${res.tMillerOffNs.toFixed(0)}ns)`);
+      }
+      setText('dptKpiMiller', millerParts.length > 0 ? millerParts.join(' · ') : '--');
+
       setText(
         'dptKpiQrr',
         res.hasTurnOn ? `${res.iRrPeakA.toFixed(1)} A / ${res.qRrNc.toFixed(1)} nC / ${res.eRecUj.toFixed(2)} µJ` : '--'
@@ -6085,16 +6434,144 @@ export class ThermalWorkbenchController {
       const applyBtn = document.getElementById('dptApplyToFocBtn') as HTMLButtonElement | null;
       if (applyBtn) applyBtn.disabled = !res.valid || res.eSwTotalUj <= 0;
 
-      this.drawDptCanvas();
+      this.refreshDptAveragedPowerDisplays();
       this.app.showToast(
         res.valid
-          ? `DPT 提取完成: Eon=${res.eOnUj.toFixed(1)}µJ (含Qrr), Eoff=${res.eOffUj.toFixed(1)}µJ, Vds_peak=${res.vdsPeakV.toFixed(1)}V, Qrr=${res.qRrNc.toFixed(1)}nC`
+          ? `DPT 提取完成: Eon=${res.eOnUj.toFixed(1)}µJ, Eoff=${res.eOffUj.toFixed(1)}µJ, Cond=${this.formatDptPower(res.pCondAvgW)}, DT=${this.formatDptPower(res.pDtAvgW)}, Vds_peak=${res.vdsPeakV.toFixed(1)}V`
           : `DPT 解析异常: ${res.warnings[0] || '无效波形'}`,
         res.valid ? 'info' : 'warn'
       );
     } catch (err: any) {
-      this.app.showToast(`DPT analysis failed: ${err?.message || err}`, 'error');
+      this.app.showToast(`DPT 双脉冲分析失败：${err?.message || err}`, 'error');
     }
+  }
+
+  private readDptAvgFswHz(): number | undefined {
+    const raw = (document.getElementById('dptAvgFswInput') as HTMLInputElement | null)?.value?.trim() || '';
+    if (!raw) return undefined;
+    const khz = parseFloat(raw);
+    return Number.isFinite(khz) && khz > 0 ? khz * 1e3 : undefined;
+  }
+
+  private readDptPeriodOverrides(): {
+    avgFswHz?: number;
+    dutyCycle?: number;
+    deadTimeNs?: number;
+    vsdV?: number;
+  } {
+    const avgFswHz = this.readDptAvgFswHz();
+    const dutyRaw = (document.getElementById('dptDutyInput') as HTMLInputElement | null)?.value?.trim() || '';
+    const dutyPct = dutyRaw === '' ? Number.NaN : parseFloat(dutyRaw);
+    const dutyCycle = Number.isFinite(dutyPct) && dutyPct >= 0 && dutyPct <= 100 ? dutyPct / 100 : undefined;
+
+    const dtRaw = (document.getElementById('dptDeadTimeNsInput') as HTMLInputElement | null)?.value?.trim() || '';
+    const dtVal = dtRaw === '' ? Number.NaN : parseFloat(dtRaw);
+    const deadTimeNs = Number.isFinite(dtVal) && dtVal > 0 ? dtVal : undefined;
+
+    const vsdRaw = (document.getElementById('dptVsdInput') as HTMLInputElement | null)?.value?.trim() || '';
+    const vsdVal = vsdRaw === '' ? Number.NaN : parseFloat(vsdRaw);
+    const vsdV = Number.isFinite(vsdVal) && vsdVal > 0 ? vsdVal : undefined;
+
+    return { avgFswHz, dutyCycle, deadTimeNs, vsdV };
+  }
+
+  private formatDptPower(watts: number): string {
+    if (!Number.isFinite(watts) || watts < 0) return '--';
+    if (watts >= 100) return `${watts.toFixed(1)} W`;
+    if (watts >= 1) return `${watts.toFixed(2)} W`;
+    if (watts >= 0.01) return `${watts.toFixed(3)} W`;
+    if (watts >= 1e-4) return `${(watts * 1e3).toFixed(2)} mW`;
+    return `${(watts * 1e6).toFixed(1)} µW`;
+  }
+
+  private formatDptPeriodShort(periodSec: number): string {
+    if (!Number.isFinite(periodSec) || periodSec <= 0) return '--';
+    if (periodSec >= 1e-3) return `${(periodSec * 1e3).toFixed(2)} ms`;
+    if (periodSec >= 1e-6) return `${(periodSec * 1e6).toFixed(2)} µs`;
+    return `${(periodSec * 1e9).toFixed(1)} ns`;
+  }
+
+  private refreshDptAveragedPowerDisplays(): void {
+    const res = this.lastDptResult;
+    const setText = (id: string, txt: string) => {
+      const el = document.getElementById(id);
+      if (el) el.innerText = txt;
+    };
+    if (!res) {
+      setText('dptKpiPonAvg', '均功 --');
+      setText('dptKpiPoffAvg', '均功 --');
+      setText('dptKpiPswAvg', '均功 --');
+      setText('dptKpiPrecAvg', '均功 --');
+      setText('dptKpiEcond', '--');
+      setText('dptKpiPcondAvg', '均功 --');
+      setText('dptKpiEdt', '--');
+      setText('dptKpiPdtAvg', '均功 --');
+      return;
+    }
+
+    const avg = computeDptAveragedPowers(
+      {
+        eOnUj: res.eOnUj,
+        eOnSansQrrUj: res.eOnSansQrrUj,
+        eOffUj: res.eOffUj,
+        eSwTotalUj: res.eSwTotalUj,
+        eRecUj: res.eRecUj,
+        windowDurationSec: res.windowDurationSec,
+        pCondOnInstantW: res.pCondOnInstantW,
+        eCondCapturedUj: res.eCondCapturedUj,
+        eDtCapturedUj: res.eDtCapturedUj,
+        iLoadA: res.iLoadA,
+      },
+      this.readDptPeriodOverrides()
+    );
+    res.avgPeriodSec = avg.avgPeriodSec;
+    res.avgFreqHz = avg.avgFreqHz;
+    res.avgPeriodSource = avg.avgPeriodSource;
+    res.pOnAvgW = avg.pOnAvgW;
+    res.pOnSansQrrAvgW = avg.pOnSansQrrAvgW;
+    res.pOffAvgW = avg.pOffAvgW;
+    res.pSwTotalAvgW = avg.pSwTotalAvgW;
+    res.pRecAvgW = avg.pRecAvgW;
+    res.eCondCycleUj = avg.eCondCycleUj;
+    res.pCondAvgW = avg.pCondAvgW;
+    res.condBasis = avg.condBasis;
+    res.dutyCycleUsed = avg.dutyCycleUsed;
+    res.eDtCycleUj = avg.eDtCycleUj;
+    res.pDtAvgW = avg.pDtAvgW;
+    res.dtBasis = avg.dtBasis;
+    res.eTotalCycleUj = avg.eTotalCycleUj;
+    res.pTotalAvgW = avg.pTotalAvgW;
+
+    const basisLabel =
+      avg.avgPeriodSource === 'fsw_override'
+        ? `@ ${(avg.avgFreqHz / 1e3).toFixed(1)} kHz`
+        : `T=${this.formatDptPeriodShort(avg.avgPeriodSec)}`;
+
+    setText(
+      'dptKpiPonAvg',
+      res.hasTurnOn ? `均功 ${this.formatDptPower(avg.pOnAvgW)} (净 ${this.formatDptPower(avg.pOnSansQrrAvgW)})` : '均功 --'
+    );
+    setText('dptKpiPoffAvg', res.hasTurnOff ? `均功 ${this.formatDptPower(avg.pOffAvgW)}` : '均功 --');
+    setText('dptKpiPswAvg', `均功 ${this.formatDptPower(avg.pSwTotalAvgW)} · ${basisLabel}`);
+    setText('dptKpiPrecAvg', res.hasTurnOn ? `恢复均功 ${this.formatDptPower(avg.pRecAvgW)}` : '均功 --');
+
+    const condBasisTag =
+      avg.condBasis === 'duty_cycle' && avg.dutyCycleUsed !== null
+        ? `D=${(avg.dutyCycleUsed * 100).toFixed(1)}%`
+        : '实测导通段';
+    setText('dptKpiEcond', `${avg.eCondCycleUj.toFixed(2)} µJ`);
+    setText('dptKpiPcondAvg', `均功 ${this.formatDptPower(avg.pCondAvgW)} · ${condBasisTag}`);
+
+    const dtBasisTag =
+      avg.dtBasis === 'params'
+        ? '2×t_dead'
+        : avg.dtBasis === 'waveform_diode'
+          ? '实测续流'
+          : '未配置';
+    setText('dptKpiEdt', avg.dtBasis === 'none' ? '--' : `${avg.eDtCycleUj.toFixed(2)} µJ`);
+    setText('dptKpiPdtAvg', avg.dtBasis === 'none' ? '均功 --' : `均功 ${this.formatDptPower(avg.pDtAvgW)} · ${dtBasisTag}`);
+
+    this.drawDptCanvas();
   }
 
   private applyDptResultsToFoc(): void {
@@ -6316,12 +6793,23 @@ export class ThermalWorkbenchController {
       return;
     }
 
-    const panels: Array<{ title: string; win: NonNullable<DptAnalysisResult['offWindow']>; eUj: number }> = [];
-    if (res.offWindow) panels.push({ title: 'Turn-Off', win: res.offWindow, eUj: res.eOffUj });
-    if (res.onWindow) panels.push({ title: 'Turn-On + Qrr', win: res.onWindow, eUj: res.eOnUj });
+    const panels: Array<{ title: string; win: NonNullable<DptAnalysisResult['offWindow']>; eUj: number; pAvgW: number }> = [];
+    if (res.offWindow) panels.push({ title: 'Turn-Off', win: res.offWindow, eUj: res.eOffUj, pAvgW: res.pOffAvgW });
+    if (res.onWindow) panels.push({ title: 'Turn-On + Qrr', win: res.onWindow, eUj: res.eOnUj, pAvgW: res.pOnAvgW });
 
     const gap = 14;
     const panelW = panels.length === 2 ? Math.floor((w - gap) / 2) : w;
+
+    const findIdxAtTime = (targetT: number): number => {
+      let l = 0;
+      let r = res.time.length - 1;
+      while (l < r) {
+        const m = (l + r) >> 1;
+        if (res.time[m] < targetT) l = m + 1;
+        else r = m;
+      }
+      return l;
+    };
 
     panels.forEach((p, pIdx) => {
       const ox = pIdx * (panelW + gap);
@@ -6341,14 +6829,19 @@ export class ThermalWorkbenchController {
       ctx.strokeStyle = th.frame;
       ctx.strokeRect(ox + pad.l, pad.t, pw, ph);
 
-      const i0 = Math.max(0, p.win.tStartIdx - Math.max(8, Math.round((p.win.tEndIdx - p.win.tStartIdx) * 0.45)));
-      const i1 = Math.min(
-        res.time.length - 1,
-        p.win.tEndIdx + Math.max(12, Math.round((p.win.tEndIdx - p.win.tStartIdx) * 0.65))
-      );
-      const t0 = res.time[i0];
-      const t1 = res.time[i1];
-      const tSpan = Math.max(1e-12, t1 - t0);
+      // Strictly center the core switching overlap (Vds/Ids crossing + integration band) at 50% X
+      // using continuous symmetric time bounds so coarse adaptive LTspice steps never shift the waveform.
+      const winDur = Math.max(25e-9, p.win.endTime - p.win.startTime);
+      const tCenter = 0.5 * (p.win.startTime + p.win.endTime);
+      const halfView = Math.max(1.25 * winDur, 60e-9);
+      const tView0 = tCenter - halfView;
+      const tView1 = tCenter + halfView;
+      const tSpan = Math.max(1e-12, tView1 - tView0);
+
+      const rawI0 = findIdxAtTime(tView0);
+      const rawI1 = findIdxAtTime(tView1);
+      const i0 = Math.max(0, rawI0 - 1);
+      const i1 = Math.min(res.time.length - 1, rawI1 + 1);
 
       let vgsMin = Infinity, vgsMax = -Infinity;
       let vdsMin = Infinity, vdsMax = -Infinity;
@@ -6368,11 +6861,28 @@ export class ThermalWorkbenchController {
       idsMin = Math.min(0, idsMin);
       idsMax = Math.max(5, idsMax * 1.12);
 
-      const xOf = (t: number) => ox + pad.l + ((t - t0) / tSpan) * pw;
+      const xOf = (t: number) => ox + pad.l + ((t - tView0) / tSpan) * pw;
       const yNorm = (val: number, minV: number, maxV: number) =>
         pad.t + ph - ((val - minV) / Math.max(1e-6, maxV - minV)) * ph;
 
-      // Shade active energy integration window
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ox + pad.l, pad.t, pw, ph);
+      ctx.clip();
+
+      // Subtle vertical visual-center guide at 50% X
+      const centerX = ox + pad.l + pw * 0.5;
+      ctx.save();
+      ctx.strokeStyle = th.isLight ? 'rgba(100, 116, 139, 0.30)' : 'rgba(148, 163, 184, 0.25)';
+      ctx.setLineDash([3, 3]);
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(centerX, pad.t);
+      ctx.lineTo(centerX, pad.t + ph);
+      ctx.stroke();
+      ctx.restore();
+
+      // Shade active energy integration window (strictly centered around 50% X)
       const wx0 = xOf(p.win.startTime);
       const wx1 = xOf(p.win.endTime);
       ctx.fillStyle = th.isLight ? 'rgba(219, 39, 119, 0.12)' : 'rgba(244, 114, 182, 0.14)';
@@ -6382,7 +6892,7 @@ export class ThermalWorkbenchController {
         ctx.strokeStyle = color;
         ctx.lineWidth = width;
         ctx.beginPath();
-        const step = Math.max(1, Math.floor((i1 - i0) / 360));
+        const step = Math.max(1, Math.floor((i1 - i0) / 480));
         for (let i = i0; i <= i1; i += step) {
           const px = xOf(res.time[i]);
           const py = yNorm(arr[i], minV, maxV);
@@ -6396,6 +6906,7 @@ export class ThermalWorkbenchController {
       drawTrace(res.vgs, vgsMin, vgsMax, th.yellow, 1.5);
       drawTrace(res.vds, vdsMin, vdsMax, th.cyan, 1.8);
       drawTrace(res.ids, idsMin, idsMax, th.green, 1.8);
+      ctx.restore();
 
       ctx.fillStyle = th.axisText;
       ctx.font = '10px "JetBrains Mono", monospace';
@@ -6405,14 +6916,18 @@ export class ThermalWorkbenchController {
       ctx.fillText('0', ox + pad.l - 4, pad.t + ph);
 
       ctx.textAlign = 'center';
-      const durNs = tSpan * 1e9;
-      ctx.fillText(`0`, ox + pad.l, pad.t + ph + 15);
-      ctx.fillText(`+${(durNs * 0.5).toFixed(0)}ns`, ox + pad.l + pw * 0.5, pad.t + ph + 15);
-      ctx.fillText(`+${durNs.toFixed(0)}ns`, ox + pad.l + pw - 10, pad.t + ph + 15);
+      const halfNs = halfView * 1e9;
+      ctx.fillText(`-${halfNs.toFixed(0)}ns`, ox + pad.l + 18, pad.t + ph + 15);
+      ctx.fillText(`0ns`, ox + pad.l + pw * 0.5, pad.t + ph + 15);
+      ctx.fillText(`+${halfNs.toFixed(0)}ns`, ox + pad.l + pw - 18, pad.t + ph + 15);
 
       ctx.textAlign = 'left';
       ctx.fillStyle = th.titleText;
-      ctx.fillText(`${p.title} · E=${p.eUj.toFixed(2)} µJ`, ox + pad.l + 6, pad.t - 6);
+      ctx.fillText(
+        `${p.title} · E=${p.eUj.toFixed(2)} µJ · P=${this.formatDptPower(p.pAvgW)}`,
+        ox + pad.l + 6,
+        pad.t - 6
+      );
     });
   }
 }

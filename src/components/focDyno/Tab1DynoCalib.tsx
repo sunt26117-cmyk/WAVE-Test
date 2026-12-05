@@ -93,6 +93,7 @@ export const Tab1DynoCalib: React.FC<Tab1Props> = ({
   onNotify,
 }) => {
   const [showMappingDrawer, setShowMappingDrawer] = useState(false);
+  const [warningsExpanded, setWarningsExpanded] = useState(false);
 
   const openNormCount = useMemo(
     () => normalizeDynoDataset(openLoopRaw, openLoopMap, 'Nm', '0-1', { requireTorque: false }).points.length,
@@ -150,7 +151,7 @@ export const Tab1DynoCalib: React.FC<Tab1Props> = ({
   return (
     <div className="space-y-4">
       {/* Compact Data Source & Calibration Control Strip */}
-      <div className="dyno-card rounded-sm border p-4">
+      <div className="dyno-card rounded-md border p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
             <div>
@@ -427,19 +428,45 @@ export const Tab1DynoCalib: React.FC<Tab1Props> = ({
         )}
       </div>
 
-      {/* Data Quality / Unit / Convergence Warnings */}
-      {warnings.length > 0 && (
-        <div
-          className={`${report.status === 'failed' ? 'dyno-alert-danger' : 'dyno-alert-warn'} rounded-sm border px-4 py-2.5 text-xs space-y-1`}
-        >
-          {warnings.map((w, i) => (
-            <div key={i}>▲ {w}</div>
-          ))}
-        </div>
-      )}
+      {/* Data Quality / Unit / Convergence Warnings (compact expandable strip to preserve viewport height) */}
+      {warnings.length > 0 && (() => {
+        const isExpanded = report.status === 'failed' || warningsExpanded;
+        return (
+          <div
+            className={`${report.status === 'failed' ? 'dyno-alert-danger' : 'dyno-alert-warn'} rounded-md border px-3.5 py-2 text-xs`}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className={isExpanded ? 'space-y-1 flex-1 min-w-0' : 'truncate flex-1 min-w-0'}>
+                {isExpanded ? (
+                  warnings.map((w, i) => <div key={i}>▲ {w}</div>)
+                ) : (
+                  <span>
+                    ▲ <strong className="font-semibold">{warnings.length} 条标定与边界提示：</strong>
+                    {warnings[0]}
+                  </span>
+                )}
+              </div>
+              {report.status !== 'failed' && (
+                <button
+                  type="button"
+                  onClick={() => setWarningsExpanded((v) => !v)}
+                  aria-expanded={isExpanded}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xs px-1.5 py-0.5 text-[11px] font-medium underline-offset-2 hover:underline cursor-pointer"
+                >
+                  {isExpanded ? (
+                    <>收起 <ChevronUp className="h-3 w-3" /></>
+                  ) : (
+                    <>展开详情 <ChevronDown className="h-3 w-3" /></>
+                  )}
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Unified 6-Metric KPI Strip */}
-      <div className="dyno-card grid grid-cols-2 divide-y dyno-divide rounded-sm border md:grid-cols-3 md:divide-x xl:grid-cols-6 xl:divide-y-0">
+      <div className="dyno-card grid grid-cols-2 divide-y dyno-divide rounded-md border md:grid-cols-3 md:divide-x xl:grid-cols-6 xl:divide-y-0">
         <div className="p-3.5">
           <div className="text-[11px] dyno-text-muted">标定 Ke&apos;</div>
           <div className="mt-1 font-mono text-lg font-semibold tabular-nums dyno-text-primary">
@@ -525,7 +552,7 @@ export const Tab1DynoCalib: React.FC<Tab1Props> = ({
       </div>
 
       {/* Stepwise Fit Audit Log + Holdout CV + Operating Envelope */}
-      <div className="dyno-card rounded-sm border px-4 py-3 text-xs dyno-text-secondary space-y-2">
+      <div className="dyno-card rounded-md border px-4 py-3 text-xs dyno-text-secondary space-y-2">
         <div className="flex flex-wrap items-center gap-x-6 gap-y-1 font-mono text-[11px]">
           {report.fitNotes.map((note, idx) => (
             <span key={idx}>{note}</span>
@@ -578,7 +605,7 @@ export const Tab1DynoCalib: React.FC<Tab1Props> = ({
 
       {/* FD-02: Parameter Identifiability, Normalized Jacobian SVD, 95% CI & Correlation Matrix */}
       {report.identifiabilityReport && (
-        <div className="dyno-card rounded-sm border p-4 space-y-3 text-xs">
+        <div className="dyno-card rounded-md border p-4 space-y-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-semibold dyno-text-primary">参数可辨识性与 95% 置信区间诊断 (SVD 归一化雅可比)</h3>
@@ -594,7 +621,7 @@ export const Tab1DynoCalib: React.FC<Tab1Props> = ({
                 {report.identifiabilityReport.overallStatus}
               </span>
               {report.identifiabilityReport.baselineRetained && (
-                <span className="rounded-xs border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] text-amber-300">
+                <span className="rounded-xs border px-2 py-0.5 font-mono text-[10px] dyno-alert-warn">
                   已保留基准参数
                 </span>
               )}
@@ -664,7 +691,7 @@ export const Tab1DynoCalib: React.FC<Tab1Props> = ({
                             : p.status === 'WEAKLY_IDENTIFIABLE'
                             ? 'dyno-alert-warn'
                             : p.status === 'FIXED'
-                            ? 'border-slate-600 text-slate-300'
+                            ? 'dyno-well dyno-border dyno-text-secondary'
                             : 'dyno-alert-ok border-emerald-500/40'
                         }`}
                       >
@@ -679,7 +706,7 @@ export const Tab1DynoCalib: React.FC<Tab1Props> = ({
           </div>
 
           {report.identifiabilityReport.highCollinearityPairs.length > 0 && (
-            <div className="rounded-xs border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 font-mono text-[11px] text-amber-200">
+            <div className="dyno-alert-warn rounded-xs border px-3 py-1.5 font-mono text-[11px]">
               共线性热点:{' '}
               {report.identifiabilityReport.highCollinearityPairs
                 .map((pr) => `${pr.paramA} ↔ ${pr.paramB} (r=${pr.correlation.toFixed(3)})`)

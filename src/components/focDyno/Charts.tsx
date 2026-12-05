@@ -1,8 +1,37 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { EfficiencyGrid2D, EvaluatedDynoPoint } from '../../modules/focDyno/dynoCalibrator';
 import { SVPWM_LINEAR_LIMIT } from '../../modules/focDyno/motorPhysics';
 import { groupDynoPointsBySpeed } from '../../modules/scopeUxHelpers';
 import { useFocChartPalette } from './chartTheme';
+
+/**
+ * Tracks a chart container's rendered pixel width via ResizeObserver so SVG viewBox
+ * coordinates stay 1:1 with screen pixels and axis typography stays a consistent size.
+ */
+export function useContainerWidth(
+  ref: React.RefObject<HTMLElement | null>,
+  fallbackWidth: number
+): number {
+  const [width, setWidth] = useState<number>(fallbackWidth);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const update = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next >= 240) {
+        setWidth((prev) => (Math.abs(prev - next) >= 2 ? next : prev));
+      }
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+
+  return width;
+}
 
 const VIRIDIS_STOPS: Array<[number, [number, number, number]]> = [
   [0.0, [49, 46, 129]],
@@ -36,6 +65,8 @@ interface HeatmapProps {
 
 export const EfficiencyHeatmap2D: React.FC<HeatmapProps> = ({ grid, points }) => {
   const chartPalette = useFocChartPalette();
+  const mapHostRef = useRef<HTMLDivElement>(null);
+  const measuredW = useContainerWidth(mapHostRef, 520);
   const [hoverCell, setHoverCell] = useState<{
     i: number;
     j: number;
@@ -47,18 +78,18 @@ export const EfficiencyHeatmap2D: React.FC<HeatmapProps> = ({ grid, points }) =>
 
   if (grid.speeds.length === 0 || grid.torques.length === 0) {
     return (
-      <div className="dyno-card flex h-56 items-center justify-center rounded-sm border px-6 text-center text-xs dyno-text-muted">
+      <div className="dyno-card flex h-56 items-center justify-center rounded-md border px-6 text-center text-xs dyno-text-muted">
         当前数据不足以构建二维效率 Map（需至少包含 4 个测点、≥2 个独立转速与 ≥2 个独立扭矩，单转速/单扭矩 1D 曲线自动跳过二维插值）。
       </div>
     );
   }
 
-  const w = 460;
+  const w = Math.max(360, measuredW);
   const h = 290;
-  const padL = 56;
+  const padL = 54;
   const padR = 16;
-  const padT = 16;
-  const padB = 42;
+  const padT = 14;
+  const padB = 40;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
@@ -74,138 +105,149 @@ export const EfficiencyHeatmap2D: React.FC<HeatmapProps> = ({ grid, points }) =>
   const spanEta = Math.max(1e-3, grid.maxEta - grid.minEta);
   const midEta = (grid.minEta + grid.maxEta) / 2;
 
-  const renderSingleMap = (title: string, zMatrix: Array<Array<number | null>>) => (
-    <div className="dyno-card rounded-sm border p-3.5">
+  const renderSingleMap = (
+    title: string,
+    zMatrix: Array<Array<number | null>>,
+    hostRef?: React.RefObject<HTMLDivElement | null>
+  ) => (
+    <div className="dyno-card rounded-md border p-3.5">
       <div className="mb-2 flex items-center justify-between text-xs font-semibold dyno-text-primary">
         <span>{title}</span>
         <span className="font-mono text-[10px] font-normal dyno-text-muted">凸包插值边界安全模式</span>
       </div>
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        className="w-full cursor-crosshair select-none"
-        onMouseLeave={() => setHoverCell(null)}
-      >
-        <rect
-          x={padL}
-          y={padT}
-          width={plotW}
-          height={plotH}
-          rx={2}
-          fill="var(--bg-well)"
-          stroke="var(--border-subtle)"
-        />
+      <div ref={hostRef} className="w-full">
+        <svg
+          width="100%"
+          height={h}
+          viewBox={`0 0 ${w} ${h}`}
+          className="block w-full cursor-crosshair select-none"
+          onMouseLeave={() => setHoverCell(null)}
+        >
+          <rect
+            x={padL}
+            y={padT}
+            width={plotW}
+            height={plotH}
+            rx={2}
+            fill="var(--bg-well)"
+            stroke="var(--border-subtle)"
+            strokeWidth={0.75}
+          />
 
-        {zMatrix.map((row, j) =>
-          row.map((val, i) => {
-            if (val === null) return null;
-            const norm = (val - grid.minEta) / spanEta;
-            const x = padL + i * cellW;
-            const y = padT + (nTorq - 1 - j) * cellH;
-            const isHovered = hoverCell?.i === i && hoverCell?.j === j;
+          {zMatrix.map((row, j) =>
+            row.map((val, i) => {
+              if (val === null) return null;
+              const norm = (val - grid.minEta) / spanEta;
+              const x = padL + i * cellW;
+              const y = padT + (nTorq - 1 - j) * cellH;
+              const isHovered = hoverCell?.i === i && hoverCell?.j === j;
+              return (
+                <rect
+                  key={`${i}-${j}`}
+                  x={x}
+                  y={y}
+                  width={cellW + 0.6}
+                  height={cellH + 0.6}
+                  fill={sampleColor(norm)}
+                  stroke={isHovered ? chartPalette.hoverOutline : 'none'}
+                  strokeWidth={isHovered ? 1.2 : 0}
+                  onMouseEnter={() =>
+                    setHoverCell({
+                      i,
+                      j,
+                      speed: grid.speeds[i],
+                      torque: grid.torques[j],
+                      etaM: grid.zMeasured[j]?.[i] ?? null,
+                      etaP: grid.zPredicted[j]?.[i] ?? null,
+                    })
+                  }
+                />
+              );
+            })
+          )}
+
+          {points.map((pt, idx) => {
+            const cx = padL + ((pt.nRpm - minN) / Math.max(1e-6, maxN - minN)) * plotW;
+            const cy = padT + plotH - ((pt.tNm - minT) / Math.max(1e-6, maxT - minT)) * plotH;
             return (
-              <rect
-                key={`${i}-${j}`}
-                x={x}
-                y={y}
-                width={cellW + 0.6}
-                height={cellH + 0.6}
-                fill={sampleColor(norm)}
-                stroke={isHovered ? chartPalette.hoverOutline : 'none'}
-                strokeWidth={isHovered ? 1.4 : 0}
-                onMouseEnter={() =>
-                  setHoverCell({
-                    i,
-                    j,
-                    speed: grid.speeds[i],
-                    torque: grid.torques[j],
-                    etaM: grid.zMeasured[j]?.[i] ?? null,
-                    etaP: grid.zPredicted[j]?.[i] ?? null,
-                  })
-                }
+              <circle
+                key={idx}
+                cx={cx}
+                cy={cy}
+                r={2.0}
+                fill="rgba(12,16,22,0.75)"
+                stroke="rgba(255,255,255,0.88)"
+                strokeWidth={0.75}
+                className="pointer-events-none"
               />
             );
-          })
-        )}
+          })}
 
-        {points.map((pt, idx) => {
-          const cx = padL + ((pt.nRpm - minN) / Math.max(1e-6, maxN - minN)) * plotW;
-          const cy = padT + plotH - ((pt.tNm - minT) / Math.max(1e-6, maxT - minT)) * plotH;
-          return (
-            <circle
-              key={idx}
-              cx={cx}
-              cy={cy}
-              r={2.2}
-              fill="rgba(12,16,22,0.75)"
-              stroke="rgba(255,255,255,0.88)"
-              strokeWidth={0.8}
-              className="pointer-events-none"
-            />
-          );
-        })}
+          {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+            const x = padL + f * plotW;
+            const val = minN + f * (maxN - minN);
+            return (
+              <g key={`x-${f}`}>
+                <line x1={x} y1={padT + plotH} x2={x} y2={padT + plotH + 4} stroke="var(--border-strong)" strokeWidth={0.75} />
+                <text
+                  x={x}
+                  y={padT + plotH + 15}
+                  textAnchor="middle"
+                  fill="var(--text-muted)"
+                  fontSize={10}
+                  className="font-mono tabular-nums"
+                >
+                  {val.toFixed(0)}
+                </text>
+              </g>
+            );
+          })}
+          <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="var(--text-muted)" fontSize={10}>
+            转速 n (RPM)
+          </text>
 
-        {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-          const x = padL + f * plotW;
-          const val = minN + f * (maxN - minN);
-          return (
-            <g key={`x-${f}`}>
-              <line x1={x} y1={padT + plotH} x2={x} y2={padT + plotH + 4} stroke="var(--border-strong)" />
-              <text
-                x={x}
-                y={padT + plotH + 16}
-                textAnchor="middle"
-                fill="var(--text-muted)"
-                className="font-mono text-[10px] tabular-nums"
-              >
-                {val.toFixed(0)}
-              </text>
-            </g>
-          );
-        })}
-        <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="var(--text-muted)" className="text-[10px]">
-          转速 n (RPM)
-        </text>
-
-        {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-          const y = padT + plotH - f * plotH;
-          const val = minT + f * (maxT - minT);
-          return (
-            <g key={`y-${f}`}>
-              <line x1={padL - 4} y1={y} x2={padL} y2={y} stroke="var(--border-strong)" />
-              <text
-                x={padL - 7}
-                y={y + 3}
-                textAnchor="end"
-                fill="var(--text-muted)"
-                className="font-mono text-[10px] tabular-nums"
-              >
-                {val.toFixed(2)}
-              </text>
-            </g>
-          );
-        })}
-        <text
-          x={14}
-          y={padT + plotH / 2}
-          textAnchor="middle"
-          transform={`rotate(-90 14 ${padT + plotH / 2})`}
-          fill="var(--text-muted)"
-          className="text-[10px]"
-        >
-          扭矩 T (N·m)
-        </text>
-      </svg>
+          {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+            const y = padT + plotH - f * plotH;
+            const val = minT + f * (maxT - minT);
+            return (
+              <g key={`y-${f}`}>
+                <line x1={padL - 4} y1={y} x2={padL} y2={y} stroke="var(--border-strong)" strokeWidth={0.75} />
+                <text
+                  x={padL - 7}
+                  y={y + 3.5}
+                  textAnchor="end"
+                  fill="var(--text-muted)"
+                  fontSize={10}
+                  className="font-mono tabular-nums"
+                >
+                  {val.toFixed(2)}
+                </text>
+              </g>
+            );
+          })}
+          <text
+            x={13}
+            y={padT + plotH / 2}
+            textAnchor="middle"
+            transform={`rotate(-90 13 ${padT + plotH / 2})`}
+            fill="var(--text-muted)"
+            fontSize={10}
+          >
+            扭矩 T (N·m)
+          </text>
+        </svg>
+      </div>
     </div>
   );
 
   return (
     <div className="space-y-2.5">
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-        {renderSingleMap('实测效率 Map η_meas(n, T)', grid.zMeasured)}
+        {renderSingleMap('实测效率 Map η_meas(n, T)', grid.zMeasured, mapHostRef)}
         {renderSingleMap('模型重构效率 Map η_est(n, T)', grid.zPredicted)}
       </div>
 
-      <div className="dyno-card flex flex-wrap items-center justify-between gap-4 rounded-sm border px-4 py-2 text-xs">
+      <div className="dyno-card flex flex-wrap items-center justify-between gap-4 rounded-md border px-4 py-2 text-xs">
         <div className="flex items-center gap-2.5">
           <span className="dyno-text-muted">效率色标</span>
           <span className="font-mono tabular-nums dyno-text-secondary">{grid.minEta.toFixed(0)}%</span>
@@ -227,7 +269,7 @@ export const EfficiencyHeatmap2D: React.FC<HeatmapProps> = ({ grid, points }) =>
                 {hoverCell.etaM !== null ? `${hoverCell.etaM.toFixed(1)}%` : '--'}
               </strong>{' '}
               · 重构=
-              <strong className="ml-1 text-amber-400">
+              <strong className="ml-1 text-amber-500">
                 {hoverCell.etaP !== null ? `${hoverCell.etaP.toFixed(1)}%` : '--'}
               </strong>
             </span>
@@ -246,14 +288,16 @@ interface FitCompareProps {
 
 export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) => {
   const chartPalette = useFocChartPalette();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const measuredW = useContainerWidth(hostRef, 860);
   const [metricView, setMetricView] = useState<'torque' | 'eta' | 'losses'>('torque');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   if (points.length === 0) return null;
 
-  const w = 780;
+  const w = Math.max(420, measuredW);
   const h = 256;
-  const padL = 56;
+  const padL = 54;
   const padR = 20;
   const padT = 26;
   const padB = 34;
@@ -290,21 +334,27 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
     const pathP = buildSegmentedPath(valsP);
 
     return (
-      <svg viewBox={`0 0 ${w} ${h}`} className="w-full cursor-crosshair select-none" onMouseLeave={() => setHoverIdx(null)}>
+      <svg
+        width="100%"
+        height={h}
+        viewBox={`0 0 ${w} ${h}`}
+        className="block w-full cursor-crosshair select-none"
+        onMouseLeave={() => setHoverIdx(null)}
+      >
         {[0, 0.25, 0.5, 0.75, 1].map((f) => {
           const y = padT + plotH - f * plotH;
           const v = minV + f * spanV;
           return (
             <g key={f}>
-              <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--border-subtle)" strokeDasharray="3 3" />
-              <text x={padL - 8} y={y + 3} textAnchor="end" fill="var(--text-muted)" className="font-mono text-[10px] tabular-nums">
+              <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--border-subtle)" strokeWidth={0.75} strokeOpacity={0.7} />
+              <text x={padL - 8} y={y + 3.5} textAnchor="end" fill="var(--text-muted)" fontSize={10} className="font-mono tabular-nums">
                 {isTorque ? v.toFixed(2) : v.toFixed(0)}
               </text>
             </g>
           );
         })}
 
-        {/* Speed-group separators & labels */}
+        {/* Speed-group solid hairline separators & labels */}
         {speedGroups.length > 1 &&
           speedGroups.map((grp, gIdx) => {
             const cx = (xOf(grp.startIndex) + xOf(grp.endIndex)) / 2;
@@ -318,10 +368,9 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
                     y1={padT}
                     x2={sepX}
                     y2={padT + plotH}
-                    stroke="var(--border-strong)"
-                    strokeWidth={0.9}
-                    strokeDasharray="2 3"
-                    opacity={0.75}
+                    stroke="var(--border-subtle)"
+                    strokeWidth={0.75}
+                    opacity={0.9}
                   />
                 )}
                 <text
@@ -329,7 +378,8 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
                   y={padT - 8}
                   textAnchor="middle"
                   fill="var(--text-muted)"
-                  className="font-mono text-[10px] tabular-nums"
+                  fontSize={10}
+                  className="font-mono tabular-nums"
                 >
                   {grp.speedLabelRpm} RPM
                 </text>
@@ -337,8 +387,8 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
             );
           })}
 
-        <path d={pathM} fill="none" stroke="var(--text-muted)" strokeWidth={1.6} strokeDasharray="4 3" />
-        <path d={pathP} fill="none" stroke="var(--accent)" strokeWidth={2.2} />
+        <path d={pathM} fill="none" stroke="var(--text-muted)" strokeWidth={1.25} strokeDasharray="4 3" />
+        <path d={pathP} fill="none" stroke="var(--accent)" strokeWidth={1.5} />
 
         {sorted.map((pt, idx) => {
           const x = xOf(idx);
@@ -346,8 +396,8 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
           const yp = yOf(valsP[idx]);
           return (
             <g key={idx}>
-              <circle cx={x} cy={ym} r={2.5} fill="var(--text-muted)" />
-              <circle cx={x} cy={yp} r={2.7} fill="var(--accent)" />
+              <circle cx={x} cy={ym} r={2.0} fill="var(--text-muted)" />
+              <circle cx={x} cy={yp} r={2.2} fill="var(--accent)" />
               <rect
                 x={x - plotW / sorted.length / 2}
                 y={padT}
@@ -361,13 +411,13 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
         })}
 
         {hoverIdx !== null && sorted[hoverIdx] && (
-          <line x1={xOf(hoverIdx)} y1={padT} x2={xOf(hoverIdx)} y2={padT + plotH} stroke={chartPalette.crosshair} strokeWidth={1.1} strokeDasharray="2 2" />
+          <line x1={xOf(hoverIdx)} y1={padT} x2={xOf(hoverIdx)} y2={padT + plotH} stroke={chartPalette.crosshair} strokeWidth={1} strokeDasharray="3 2" />
         )}
 
-        <text x={14} y={padT + plotH / 2} textAnchor="middle" transform={`rotate(-90 14 ${padT + plotH / 2})`} fill="var(--text-muted)" className="text-[10px]">
+        <text x={13} y={padT + plotH / 2} textAnchor="middle" transform={`rotate(-90 13 ${padT + plotH / 2})`} fill="var(--text-muted)" fontSize={10}>
           {isTorque ? '轴扭矩 T (N·m)' : '系统效率 η (%)'}
         </text>
-        <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="var(--text-muted)" className="text-[10px]">
+        <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="var(--text-muted)" fontSize={10}>
           测功工况点（按转速分组断开，虚线：实测值 · 实线：模型反算回代）
         </text>
       </svg>
@@ -380,14 +430,20 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
     const barW = Math.max(4, Math.min(20, (plotW / sorted.length) * 0.68));
 
     return (
-      <svg viewBox={`0 0 ${w} ${h}`} className="w-full cursor-crosshair select-none" onMouseLeave={() => setHoverIdx(null)}>
+      <svg
+        width="100%"
+        height={h}
+        viewBox={`0 0 ${w} ${h}`}
+        className="block w-full cursor-crosshair select-none"
+        onMouseLeave={() => setHoverIdx(null)}
+      >
         {[0, 0.25, 0.5, 0.75, 1].map((f) => {
           const y = padT + plotH - f * plotH;
           const v = f * maxLoss;
           return (
             <g key={f}>
-              <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--border-subtle)" strokeDasharray="3 3" />
-              <text x={padL - 8} y={y + 3} textAnchor="end" fill="var(--text-muted)" className="font-mono text-[10px] tabular-nums">
+              <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--border-subtle)" strokeWidth={0.75} strokeOpacity={0.7} />
+              <text x={padL - 8} y={y + 3.5} textAnchor="end" fill="var(--text-muted)" fontSize={10} className="font-mono tabular-nums">
                 {v.toFixed(1)}
               </text>
             </g>
@@ -413,10 +469,10 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
           );
         })}
 
-        <text x={14} y={padT + plotH / 2} textAnchor="middle" transform={`rotate(-90 14 ${padT + plotH / 2})`} fill="var(--text-muted)" className="text-[10px]">
+        <text x={13} y={padT + plotH / 2} textAnchor="middle" transform={`rotate(-90 13 ${padT + plotH / 2})`} fill="var(--text-muted)" fontSize={10}>
           损耗功率 (W)
         </text>
-        <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="var(--text-muted)" className="text-[10px]">
+        <text x={padL + plotW / 2} y={h - 6} textAnchor="middle" fill="var(--text-muted)" fontSize={10}>
           三项功率损耗物理拆解（逆变器线损 + 绕组铜耗 + 随速铁损风摩）
         </text>
       </svg>
@@ -426,7 +482,7 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
   const hovered = hoverIdx !== null ? sorted[hoverIdx] : null;
 
   return (
-    <div className="dyno-card rounded-sm border p-4">
+    <div className="dyno-card rounded-md border p-4">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-3">
           <h3 className="text-xs font-semibold tracking-wide dyno-text-primary">测功标定拟合精度与三项损耗拆解</h3>
@@ -483,11 +539,13 @@ export const DynoFitComparisonChart: React.FC<FitCompareProps> = ({ points }) =>
         </div>
       </div>
 
-      {metricView === 'torque' && renderParityOrLine(true)}
-      {metricView === 'eta' && renderParityOrLine(false)}
-      {metricView === 'losses' && renderLosses()}
+      <div ref={hostRef} className="w-full">
+        {metricView === 'torque' && renderParityOrLine(true)}
+        {metricView === 'eta' && renderParityOrLine(false)}
+        {metricView === 'losses' && renderLosses()}
+      </div>
 
-      <div className="dyno-well mt-2 flex flex-wrap items-center justify-between gap-2 rounded-sm border px-3 py-1.5 font-mono text-[11px] tabular-nums dyno-text-secondary">
+      <div className="dyno-well mt-2 flex flex-wrap items-center justify-between gap-2 rounded-sm px-3 py-1.5 font-mono text-[11px] tabular-nums dyno-text-secondary">
         {hovered ? (
           <>
             <span>
@@ -529,22 +587,24 @@ export const MultiChannelWaveChart: React.FC<MultiWaveChartProps> = ({
   height = 256,
 }) => {
   const chartPalette = useFocChartPalette();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const measuredW = useContainerWidth(hostRef, 680);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   if (times.length === 0) {
     return (
-      <div className="dyno-card flex h-56 items-center justify-center rounded-sm border text-xs dyno-text-muted">
+      <div className="dyno-card flex h-56 items-center justify-center rounded-md border text-xs dyno-text-muted">
         暂无可绘制的波形样本数据。
       </div>
     );
   }
 
-  const w = 780;
+  const w = Math.max(360, measuredW);
   const h = height;
-  const padL = 56;
-  const padR = 20;
-  const padT = 18;
-  const padB = 34;
+  const padL = 54;
+  const padR = 18;
+  const padT = 16;
+  const padB = 30;
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
@@ -611,7 +671,7 @@ export const MultiChannelWaveChart: React.FC<MultiWaveChartProps> = ({
   };
 
   return (
-    <div className="dyno-card rounded-sm border p-3.5">
+    <div className="dyno-card rounded-md border p-3.5">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-3">
           {series.map((s) => (
@@ -620,7 +680,7 @@ export const MultiChannelWaveChart: React.FC<MultiWaveChartProps> = ({
                 className="h-0.5 w-3"
                 style={{
                   backgroundColor: s.dashed ? 'transparent' : s.color,
-                  borderTop: s.dashed ? `2px dashed ${s.color}` : 'none',
+                  borderTop: s.dashed ? `1.5px dashed ${s.color}` : 'none',
                 }}
               />
               {s.label}
@@ -641,88 +701,93 @@ export const MultiChannelWaveChart: React.FC<MultiWaveChartProps> = ({
         )}
       </div>
 
-      <svg
-        viewBox={`0 0 ${w} ${h}`}
-        className="w-full cursor-crosshair select-none"
-        onMouseMove={handleMouseMove}
-        onMouseLeave={() => setHoverIdx(null)}
-      >
-        {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-          const y = padT + plotH - f * plotH;
-          const v = yMin + f * (yMax - yMin);
-          return (
-            <g key={`gy-${f}`}>
-              <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--border-subtle)" strokeDasharray="3 3" />
-              <text x={padL - 8} y={y + 3} textAnchor="end" fill="var(--text-muted)" className="font-mono text-[10px] tabular-nums">
-                {v.toFixed(2)}
+      <div ref={hostRef} className="w-full">
+        <svg
+          width="100%"
+          height={h}
+          viewBox={`0 0 ${w} ${h}`}
+          className="block w-full cursor-crosshair select-none"
+          onMouseMove={handleMouseMove}
+          onMouseLeave={() => setHoverIdx(null)}
+        >
+          {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+            const y = padT + plotH - f * plotH;
+            const v = yMin + f * (yMax - yMin);
+            return (
+              <g key={`gy-${f}`}>
+                <line x1={padL} y1={y} x2={padL + plotW} y2={y} stroke="var(--border-subtle)" strokeWidth={0.75} strokeOpacity={0.7} />
+                <text x={padL - 8} y={y + 3.5} textAnchor="end" fill="var(--text-muted)" fontSize={10} className="font-mono tabular-nums">
+                  {v.toFixed(2)}
+                </text>
+              </g>
+            );
+          })}
+
+          {[0, 0.25, 0.5, 0.75, 1].map((f) => {
+            const x = padL + f * plotW;
+            const tv = tMin + f * (tMax - tMin);
+            return (
+              <g key={`gx-${f}`}>
+                <line x1={x} y1={padT} x2={x} y2={padT + plotH} stroke="var(--border-subtle)" strokeWidth={0.6} strokeOpacity={0.45} />
+                <text x={x} y={padT + plotH + 15} textAnchor="middle" fill="var(--text-muted)" fontSize={10} className="font-mono tabular-nums">
+                  {tv.toFixed(3)}s
+                </text>
+              </g>
+            );
+          })}
+
+          {Number.isFinite(referenceLine.value) && (
+            <g>
+              <line
+                x1={padL}
+                y1={yOf(referenceLine.value)}
+                x2={padL + plotW}
+                y2={yOf(referenceLine.value)}
+                stroke={referenceLine.color}
+                strokeWidth={1}
+                strokeDasharray="4 3"
+              />
+              <text
+                x={padL + plotW - 6}
+                y={yOf(referenceLine.value) - 5}
+                textAnchor="end"
+                fill={referenceLine.color}
+                fontSize={10}
+                className="font-mono"
+              >
+                {referenceLine.label} ({referenceLine.value.toFixed(4)})
               </text>
             </g>
-          );
-        })}
+          )}
 
-        {[0, 0.25, 0.5, 0.75, 1].map((f) => {
-          const x = padL + f * plotW;
-          const tv = tMin + f * (tMax - tMin);
-          return (
-            <g key={`gx-${f}`}>
-              <line x1={x} y1={padT} x2={x} y2={padT + plotH} stroke="var(--border-subtle)" strokeOpacity={0.45} />
-              <text x={x} y={padT + plotH + 15} textAnchor="middle" fill="var(--text-muted)" className="font-mono text-[10px] tabular-nums">
-                {tv.toFixed(3)}s
-              </text>
-            </g>
-          );
-        })}
-
-        {Number.isFinite(referenceLine.value) && (
-          <g>
-            <line
-              x1={padL}
-              y1={yOf(referenceLine.value)}
-              x2={padL + plotW}
-              y2={yOf(referenceLine.value)}
-              stroke={referenceLine.color}
-              strokeWidth={1.3}
-              strokeDasharray="5 3"
+          {series.map((s) => (
+            <path
+              key={s.label}
+              d={buildPath(s.values)}
+              fill="none"
+              stroke={s.color}
+              strokeWidth={s.dashed ? 1.25 : 1.5}
+              strokeDasharray={s.dashed ? '4 3' : undefined}
             />
-            <text
-              x={padL + plotW - 6}
-              y={yOf(referenceLine.value) - 5}
-              textAnchor="end"
-              fill={referenceLine.color}
-              className="font-mono text-[10px]"
-            >
-              {referenceLine.label} ({referenceLine.value.toFixed(4)})
-            </text>
-          </g>
-        )}
+          ))}
 
-        {series.map((s) => (
-          <path
-            key={s.label}
-            d={buildPath(s.values)}
-            fill="none"
-            stroke={s.color}
-            strokeWidth={s.dashed ? 1.4 : 2}
-            strokeDasharray={s.dashed ? '4 3' : undefined}
-          />
-        ))}
+          {hoverIdx !== null && (
+            <line
+              x1={xOf(times[hoverIdx])}
+              y1={padT}
+              x2={xOf(times[hoverIdx])}
+              y2={padT + plotH}
+              stroke={chartPalette.crosshair}
+              strokeWidth={1}
+              strokeDasharray="3 2"
+            />
+          )}
 
-        {hoverIdx !== null && (
-          <line
-            x1={xOf(times[hoverIdx])}
-            y1={padT}
-            x2={xOf(times[hoverIdx])}
-            y2={padT + plotH}
-            stroke={chartPalette.crosshair}
-            strokeWidth={1.1}
-            strokeDasharray="2 2"
-          />
-        )}
-
-        <text x={14} y={padT + plotH / 2} textAnchor="middle" transform={`rotate(-90 14 ${padT + plotH / 2})`} fill="var(--text-muted)" className="text-[10px]">
-          {yLabel}
-        </text>
-      </svg>
+          <text x={13} y={padT + plotH / 2} textAnchor="middle" transform={`rotate(-90 13 ${padT + plotH / 2})`} fill="var(--text-muted)" fontSize={10}>
+            {yLabel}
+          </text>
+        </svg>
+      </div>
     </div>
   );
 };

@@ -77,6 +77,12 @@ import { loadImportPrefs, saveImportPrefs } from '../modules/importPrefs';
 import { closeTopmostFloatingModal } from '../modules/modalManager';
 import { closeCommandPalette } from '../modules/commandPalette';
 import {
+  shouldSuppressScopeShortcut,
+  resolveToastPolicy,
+  type ToastLevel,
+  type ToastOptions,
+} from '../modules/uiInteractionHelpers';
+import {
   STANDARD_125_VALUES,
   stepScale125,
   ensureChannelScaleOffset,
@@ -333,9 +339,12 @@ export class OscilloscopeApp {
   } | null = null;
   private defaultTextAnnotationFontSize: number = 12;
   private defaultTextAnnotationPlacement: 'free' | 'callout' = 'free';
-  private toastTimer: number | null = null;
+  private toastTimers: WeakMap<HTMLElement, number> = new WeakMap();
   private contextMenuPoint: { x: number; y: number } | null = null;
   private contextMenuAnnotationId: string | null = null;
+  private selectedAnnotationId: string | null = null;
+  private firstCanvasHintShown: boolean = false;
+  private firstCanvasHintTimer: number | null = null;
   private soloPrevVisibility: Record<string, boolean> | null = null;
   private soloChannelId: string | null = null;
 
@@ -469,43 +478,82 @@ export class OscilloscopeApp {
 
   public showToast(
     message: string,
-    level: 'info' | 'warn' | 'error' | 'success' = 'info',
-    options?: { undoable?: boolean }
+    level: ToastLevel = 'info',
+    options?: ToastOptions
   ): void {
-    const el = document.getElementById('scopeToast');
-    if (!el) return;
-    const msgEl = document.getElementById('scopeToastMsg');
-    const undoBtn = document.getElementById('scopeToastUndoBtn');
-    if (msgEl) {
-      msgEl.innerText = message;
-    } else {
-      el.innerText = message;
+    const stack = document.getElementById('scopeToast');
+    if (!stack) return;
+
+    const showUndo = Boolean(options?.undoable && this.undoStack.length > 0 && !options?.action);
+    const policy = resolveToastPolicy(level, {
+      hasUndoOrAction: Boolean(showUndo || options?.action),
+      sticky: options?.sticky,
+    });
+
+    const dismissItem = (itemEl: HTMLElement) => {
+      const tid = this.toastTimers.get(itemEl);
+      if (tid !== undefined) {
+        window.clearTimeout(tid);
+        this.toastTimers.delete(itemEl);
+      }
+      if (itemEl.parentElement === stack) {
+        stack.removeChild(itemEl);
+      }
+    };
+
+    // Cap visible stacked notifications at 3 (evict oldest first)
+    while (stack.children.length >= 3) {
+      const oldest = stack.firstElementChild as HTMLElement | null;
+      if (!oldest) break;
+      dismissItem(oldest);
     }
-    el.classList.remove(
-      'hidden',
-      'wvp-alert-info',
-      'wvp-alert-ok',
-      'wvp-alert-warn',
-      'wvp-alert-danger'
-    );
-    el.classList.add('bg-elevated');
-    if (level === 'error') {
-      el.classList.add('wvp-alert-danger');
-    } else if (level === 'warn') {
-      el.classList.add('wvp-alert-warn');
-    } else if (level === 'success') {
-      el.classList.add('wvp-alert-ok');
-    } else {
-      el.classList.add('wvp-alert-info');
+
+    const item = document.createElement('div');
+    item.className = `wvp-toast-item ${policy.alertClass}`;
+    item.setAttribute('role', level === 'error' ? 'alert' : 'status');
+
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'wvp-toast-msg';
+    msgSpan.textContent = message;
+    msgSpan.title = message;
+    item.appendChild(msgSpan);
+
+    if (options?.action) {
+      const actBtn = document.createElement('button');
+      actBtn.type = 'button';
+      actBtn.className = 'wvp-toast-action-btn';
+      actBtn.textContent = options.action.label;
+      actBtn.addEventListener('click', () => {
+        dismissItem(item);
+        options.action?.onClick();
+      });
+      item.appendChild(actBtn);
+    } else if (showUndo) {
+      const undoBtn = document.createElement('button');
+      undoBtn.type = 'button';
+      undoBtn.className = 'wvp-toast-action-btn';
+      undoBtn.textContent = '撤销';
+      undoBtn.addEventListener('click', () => {
+        dismissItem(item);
+        this.undo();
+      });
+      item.appendChild(undoBtn);
     }
-    const showUndo = Boolean(options?.undoable && this.undoStack.length > 0);
-    if (undoBtn) {
-      undoBtn.classList.toggle('hidden', !showUndo);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'wvp-toast-close-btn';
+    closeBtn.setAttribute('aria-label', '关闭通知');
+    closeBtn.textContent = '×';
+    closeBtn.addEventListener('click', () => dismissItem(item));
+    item.appendChild(closeBtn);
+
+    stack.appendChild(item);
+
+    if (!policy.sticky && policy.durationMs > 0) {
+      const tid = window.setTimeout(() => dismissItem(item), policy.durationMs);
+      this.toastTimers.set(item, tid);
     }
-    if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
-    this.toastTimer = window.setTimeout(() => {
-      el.classList.add('hidden');
-    }, showUndo ? 4500 : 3400);
   }
 
   private populateScaleDropdown(): void {
@@ -732,11 +780,21 @@ export class OscilloscopeApp {
     }
     this.tabs.push(tab);
     this.activeTabIndex = this.tabs.length - 1;
+    this.selectedAnnotationId = null;
     this.cachedSpectrum = null;
     this.cachedSpectrumKey = '';
     this.renderTabsBar();
     this.renderSidebar();
     this.draw();
+    if (!this.firstCanvasHintShown && tab.drawOrder.length > 0) {
+      this.firstCanvasHintShown = true;
+      this.setYAxisGestureHintVisible(true);
+      if (this.firstCanvasHintTimer !== null) window.clearTimeout(this.firstCanvasHintTimer);
+      this.firstCanvasHintTimer = window.setTimeout(() => {
+        this.firstCanvasHintTimer = null;
+        this.setYAxisGestureHintVisible(false);
+      }, 12000);
+    }
   }
 
   public closeTab(index: number): void {
@@ -745,6 +803,7 @@ export class OscilloscopeApp {
     if (this.activeTabIndex >= this.tabs.length) {
       this.activeTabIndex = this.tabs.length - 1;
     }
+    this.selectedAnnotationId = null;
     this.cachedSpectrum = null;
     this.cachedSpectrumKey = '';
     this.renderTabsBar();
@@ -755,6 +814,7 @@ export class OscilloscopeApp {
   public setActiveTab(index: number): void {
     if (index >= 0 && index < this.tabs.length) {
       this.activeTabIndex = index;
+      this.selectedAnnotationId = null;
       this.cachedSpectrum = null;
       this.cachedSpectrumKey = '';
       this.renderTabsBar();
@@ -2834,6 +2894,7 @@ export class OscilloscopeApp {
       isTextAnn = Boolean(hitAnn && hitAnn.type === 'text');
     }
     this.contextMenuAnnotationId = hitAnnId;
+    if (hitAnnId) this.selectedAnnotationId = hitAnnId;
     document.getElementById('ctxEditAnnotationBtn')?.classList.toggle('hidden', !isTextAnn);
     document.getElementById('ctxDeleteAnnotationBtn')?.classList.toggle('hidden', !hitAnnId);
     document.getElementById('ctxDeleteAnnotationSep')?.classList.toggle('hidden', !hitAnnId);
@@ -2845,6 +2906,20 @@ export class OscilloscopeApp {
     const top = Math.max(4, Math.min(stageRect.height - menuRect.height - 6, clientY - stageRect.top));
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
+  }
+
+  private deleteAnnotationById(annId: string): boolean {
+    const tab = this.getActiveTab();
+    if (!tab) return false;
+    const idx = tab.annotations.findIndex((a) => a.id === annId);
+    if (idx < 0) return false;
+    this.pushUndoSnapshot('删除波形标注');
+    tab.annotations.splice(idx, 1);
+    if (this.selectedAnnotationId === annId) this.selectedAnnotationId = null;
+    if (this.contextMenuAnnotationId === annId) this.contextMenuAnnotationId = null;
+    this.draw();
+    this.showToast('已删除该波形标记。', 'info', { undoable: true });
+    return true;
   }
 
   private setYAxisGestureHintVisible(show: boolean): void {
@@ -2888,15 +2963,24 @@ export class OscilloscopeApp {
       this.toggleRightPanel(true);
     });
 
-    // Inline Toast Undo button
-    document.getElementById('scopeToastUndoBtn')?.addEventListener('click', () => {
-      document.getElementById('scopeToast')?.classList.add('hidden');
-      this.undo();
-    });
+    // Release <select> focus after selection so single-key oscilloscope shortcuts resume immediately
+    document.addEventListener(
+      'change',
+      (e) => {
+        if (e.target instanceof HTMLSelectElement) {
+          e.target.blur();
+        }
+      },
+      true
+    );
 
-    // Y-axis gesture hint dismiss
+    // Y-axis / canvas gesture hint dismiss
     document.getElementById('yAxisGestureHintCloseBtn')?.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (this.firstCanvasHintTimer !== null) {
+        window.clearTimeout(this.firstCanvasHintTimer);
+        this.firstCanvasHintTimer = null;
+      }
       try {
         localStorage.setItem('wvp_hide_yaxis_hint_v1', '1');
       } catch {
@@ -2924,13 +3008,7 @@ export class OscilloscopeApp {
       if (action === 'editAnnotation' && targetAnnId) {
         this.openTextAnnotationModalForEdit(targetAnnId);
       } else if (action === 'deleteAnnotation' && targetAnnId) {
-        const idx = tab.annotations.findIndex((a) => a.id === targetAnnId);
-        if (idx >= 0) {
-          this.pushUndoSnapshot('删除波形标注');
-          tab.annotations.splice(idx, 1);
-          this.draw();
-          this.showToast('已删除该波形标记。', 'info', { undoable: true });
-        }
+        this.deleteAnnotationById(targetAnnId);
       } else if (action === 'fit') {
         this.fitView();
       } else if (action === 'autoset') {
@@ -2958,14 +3036,16 @@ export class OscilloscopeApp {
         const dataPt = screenToData(pt, tab, targetCh.id, hit?.area || p);
         const sampledV = sampleChannelValueAtTime(targetCh, dataPt.time);
         this.pushUndoSnapshot('添加单点标注');
+        const newAnnId = `ann_${Date.now()}`;
         tab.annotations.push({
-          id: `ann_${Date.now()}`,
+          id: newAnnId,
           type: 'point',
           x: dataPt.time,
           y: sampledV !== null ? sampledV : dataPt.voltage,
           channelId: targetCh.id,
           color: targetCh.color,
         });
+        this.selectedAnnotationId = newAnnId;
         tab.annotationsVisible = true;
         this.draw();
         this.showToast(`已在 ${targetCh.name} 添加单点标注。`, 'info', { undoable: true });
@@ -3081,13 +3161,16 @@ export class OscilloscopeApp {
 
     // Keyboard Shortcuts (Workspace isolated + Deterministic Esc Priority)
     window.addEventListener('keydown', (e) => {
-      if ((document.body.dataset.workspace || 'scope') !== 'scope') return;
-
       const key = e.key.toUpperCase();
-      const activeEl = document.activeElement;
-      const isTypingInInput = Boolean(
-        activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'SELECT' || activeEl.tagName === 'TEXTAREA')
-      );
+      if ((document.body.dataset.workspace || 'scope') !== 'scope') {
+        if (key === 'ESCAPE') {
+          if (closeCommandPalette()) return;
+          if (closeTopmostFloatingModal()) return;
+        }
+        return;
+      }
+      const activeEl = document.activeElement as HTMLElement | null;
+      const suppressShortcut = shouldSuppressScopeShortcut(activeEl, e.key);
 
       // Screenshot hotkey (Ctrl+S / Cmd+S / F12)
       if (((e.ctrlKey || e.metaKey) && key === 'S') || e.key === 'F12') {
@@ -3097,19 +3180,19 @@ export class OscilloscopeApp {
       }
 
       // Undo / Redo hotkeys (do not hijack text editing inside inputs)
-      if (!isTypingInInput && (e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'Z') {
+      if (!suppressShortcut && (e.ctrlKey || e.metaKey) && !e.shiftKey && key === 'Z') {
         e.preventDefault();
         this.undo();
         return;
       }
-      if (!isTypingInInput && (e.ctrlKey || e.metaKey) && (key === 'Y' || (e.shiftKey && key === 'Z'))) {
+      if (!suppressShortcut && (e.ctrlKey || e.metaKey) && (key === 'Y' || (e.shiftKey && key === 'Z'))) {
         e.preventDefault();
         this.redo();
         return;
       }
 
       // Deterministic Esc Priority Chain:
-      // 1. Command palette -> 2. Canvas context menu -> 3. Import modals -> 4. Active drawing/zoom tool -> 5. Docked drawer -> 6. Topmost floating modal
+      // 1. Command palette -> 2. Canvas context menu -> 3. Topmost floating modal (via modalManager, incl. CSV/Excel/Capture/Shortcuts) -> 4. Active drawing/zoom tool -> 5. Docked drawer
       // (Bare Esc no longer resets viewport via fitView; use F or double-click canvas instead)
       if (key === 'ESCAPE') {
         if (closeCommandPalette()) return;
@@ -3118,36 +3201,32 @@ export class OscilloscopeApp {
           this.hideScopeContextMenu();
           return;
         }
-        if (captureImportModal.isOpen()) {
-          captureImportModal.closeAndRelease(true);
-          return;
-        }
-        if (excelImportModal.isOpen()) {
-          excelImportModal.closeAndRelease(true);
-          return;
-        }
-        const csvModal = document.getElementById('csvQualityModal');
-        if (csvModal && csvModal.style.display === 'flex') {
-          csvModal.style.display = 'none';
-          this.clearPendingCsvImport(true);
-          return;
-        }
+        if (closeTopmostFloatingModal()) return;
         const curTab = this.getActiveTab();
         if (curTab?.activeTool && curTab.activeTool !== 'pan') {
           this.setActiveTool('pan');
           return;
         }
         if (closeActiveToolDrawerItem()) return;
-        if (closeTopmostFloatingModal()) return;
         return;
       }
 
-      if (isTypingInInput) return;
+      if (suppressShortcut) return;
 
-      // '?' opens shortcuts cheat-sheet even without a loaded tab
+      // '?' toggles shortcuts cheat-sheet even without a loaded tab
       if (e.key === '?' || (e.shiftKey && e.key === '/')) {
         const modal = document.getElementById('shortcutsModal');
-        if (modal) modal.style.display = 'flex';
+        if (modal) {
+          const isOpen = modal.style.display === 'flex' || (!modal.classList.contains('hidden') && getComputedStyle(modal).display !== 'none');
+          modal.style.display = isOpen ? 'none' : 'flex';
+        }
+        return;
+      }
+
+      // Delete / Backspace removes the currently selected waveform annotation
+      if ((e.key === 'Delete' || e.key === 'Backspace') && this.selectedAnnotationId) {
+        e.preventDefault();
+        this.deleteAnnotationById(this.selectedAnnotationId);
         return;
       }
 
@@ -3450,7 +3529,7 @@ export class OscilloscopeApp {
       }
     }
 
-    // 4b. Drag existing text annotation in Pan mode
+    // 4b. Select or drag existing annotation in Pan mode
     if (tab.plotMode === 'time' && (!tab.activeTool || tab.activeTool === 'pan') && !e.shiftKey && !e.altKey) {
       this.ctx.save();
       const measureTxt = (txt: string, fs: number = 11) => {
@@ -3460,6 +3539,7 @@ export class OscilloscopeApp {
       const hitAnn = hitTestAnnotation(tab, p, x, y, measureTxt);
       const layout = hitAnn?.type === 'text' ? getTextAnnotationLayout(hitAnn, tab, p, measureTxt) : null;
       this.ctx.restore();
+      this.selectedAnnotationId = hitAnn ? hitAnn.id : null;
       if (hitAnn?.type === 'text' && layout) {
         const isCalloutAnchorHit =
           layout.placement === 'callout' && Math.hypot(x - layout.anchorX, y - layout.anchorY) <= 8;
@@ -3485,6 +3565,8 @@ export class OscilloscopeApp {
         };
         return;
       }
+    } else {
+      this.selectedAnnotationId = null;
     }
 
     // 5. In Separate Mode, clicking inside a subplot activates that channel
@@ -3783,7 +3865,15 @@ export class OscilloscopeApp {
     if (x >= 0 && x <= rect.width && y >= 0 && y <= rect.height) {
       let nextCursor = 'crosshair';
       const inYAxisGutter = tab.plotMode === 'time' && x >= 0 && x < p.x && y >= p.y && y <= p.y + p.height;
-      this.setYAxisGestureHintVisible(inYAxisGutter);
+      if (inYAxisGutter) {
+        if (this.firstCanvasHintTimer !== null) {
+          window.clearTimeout(this.firstCanvasHintTimer);
+          this.firstCanvasHintTimer = null;
+        }
+        this.setYAxisGestureHintVisible(true);
+      } else if (this.firstCanvasHintTimer === null) {
+        this.setYAxisGestureHintVisible(false);
+      }
 
       const gndHandles = getGndHandlePositions(p, tab);
       for (const h of gndHandles) {

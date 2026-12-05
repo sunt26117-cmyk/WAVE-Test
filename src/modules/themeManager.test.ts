@@ -66,3 +66,44 @@ test('resolveChannelTextColor preserves already high-contrast engineering colors
   assert.equal(resolveChannelTextColor('#0369a1', true).toLowerCase(), '#0369a1');
   assert.equal(resolveChannelTextColor('#facc15', false).toLowerCase(), '#facc15');
 });
+
+test('all 3 themes meet WCAG AA text contrast and 3:1 control border contrast', () => {
+  for (const preset of Object.values(THEME_PRESETS)) {
+    const v = preset.cssVars;
+    const accentOnFg = contrastRatio(v['--accent'], v['--accent-fg']);
+    assert.ok(
+      accentOnFg >= 4.5,
+      `[${preset.id}] Expected accent-fg on accent >= 4.5, got ${accentOnFg.toFixed(2)}`
+    );
+
+    const accentOnPanel = contrastRatio(v['--accent'], v['--bg-panel']);
+    assert.ok(
+      accentOnPanel >= 4.5,
+      `[${preset.id}] Expected accent text on panel >= 4.5, got ${accentOnPanel.toFixed(2)}`
+    );
+
+    const mutedOnWell = contrastRatio(v['--text-muted'], v['--bg-well']);
+    assert.ok(
+      mutedOnWell >= 4.5,
+      `[${preset.id}] Expected text-muted on well >= 4.5, got ${mutedOnWell.toFixed(2)}`
+    );
+
+    const controlOnInput = contrastRatio(v['--border-control'], v['--bg-input']);
+    assert.ok(
+      controlOnInput >= 3.0,
+      `[${preset.id}] Expected border-control on input >= 3.0 (WCAG 1.4.11), got ${controlOnInput.toFixed(2)}`
+    );
+
+    const controlOnPanel = contrastRatio(v['--border-control'], v['--bg-panel']);
+    assert.ok(
+      controlOnPanel >= 3.0,
+      `[${preset.id}] Expected border-control on panel >= 3.0 (WCAG 1.4.11), got ${controlOnPanel.toFixed(2)}`
+    );
+
+    assert.ok(
+      !v['--shadow-modal'].includes('0 0 0 1px'),
+      `[${preset.id}] --shadow-modal must not include a duplicate 1px outline ring`
+    );
+  }
+});
+

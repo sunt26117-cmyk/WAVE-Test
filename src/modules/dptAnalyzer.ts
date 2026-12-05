@@ -47,6 +47,146 @@ export interface DptAnalysisOptions {
   vBusOverrideV?: number;
   tStart?: number;
   tEnd?: number;
+  /** Optional switching frequency (Hz) used to compute period-averaged switching power P = E * f_sw.
+   *  When omitted, energies are averaged over the full analyzed capture/gate duration T_win (P = E / T_win). */
+  avgFswHz?: number;
+  /** Optional duty cycle fraction (0..1) used to compute per-cycle conduction energy & average power. */
+  dutyCycle?: number;
+  /** Optional single-edge dead-time (ns) for half-bridge dead-time loss E_dt = V_sd * I_load * (2 * t_dead). */
+  deadTimeNs?: number;
+  /** Optional body-diode forward voltage drop V_sd (V), defaults to 0.9 V when deadTimeNs > 0. */
+  vsdV?: number;
+}
+
+export interface DptAveragedPowerMetrics {
+  avgPeriodSec: number;
+  avgFreqHz: number;
+  avgPeriodSource: 'window' | 'fsw_override';
+  pOnAvgW: number;
+  pOnSansQrrAvgW: number;
+  pOffAvgW: number;
+  pSwTotalAvgW: number;
+  pRecAvgW: number;
+  eCondCycleUj: number;
+  pCondAvgW: number;
+  condBasis: 'duty_cycle' | 'captured_on_state';
+  dutyCycleUsed: number | null;
+  eDtCycleUj: number;
+  pDtAvgW: number;
+  dtBasis: 'params' | 'waveform_diode' | 'none';
+  eTotalCycleUj: number;
+  pTotalAvgW: number;
+}
+
+export interface DptPeriodLossOverrides {
+  avgFswHz?: number;
+  dutyCycle?: number;
+  deadTimeNs?: number;
+  vsdV?: number;
+}
+
+export function computeDptAveragedPowers(
+  energies: {
+    eOnUj: number;
+    eOnSansQrrUj: number;
+    eOffUj: number;
+    eSwTotalUj: number;
+    eRecUj: number;
+    windowDurationSec: number;
+    pCondOnInstantW?: number;
+    eCondCapturedUj?: number;
+    eDtCapturedUj?: number;
+    iLoadA?: number;
+  },
+  avgFswOrOverrides?: number | DptPeriodLossOverrides
+): DptAveragedPowerMetrics {
+  const ov: DptPeriodLossOverrides =
+    typeof avgFswOrOverrides === 'number'
+      ? { avgFswHz: avgFswOrOverrides }
+      : (avgFswOrOverrides ?? {});
+  const useFsw = ov.avgFswHz !== undefined && Number.isFinite(ov.avgFswHz) && ov.avgFswHz > 0;
+  const safeWinSec = Number.isFinite(energies.windowDurationSec) && energies.windowDurationSec > 1e-12
+    ? energies.windowDurationSec
+    : 1e-12;
+  const avgPeriodSec = useFsw ? 1 / ov.avgFswHz! : safeWinSec;
+  const avgFreqHz = 1 / avgPeriodSec;
+  const toW = (eUj: number) => (Number.isFinite(eUj) && eUj > 0 ? (eUj * 1e-6) / avgPeriodSec : 0);
+
+  const pOnAvgW = toW(energies.eOnUj);
+  const pOnSansQrrAvgW = toW(energies.eOnSansQrrUj);
+  const pOffAvgW = toW(energies.eOffUj);
+  const pSwTotalAvgW = toW(energies.eSwTotalUj);
+  const pRecAvgW = toW(energies.eRecUj);
+
+  const pCondInstant = Number.isFinite(energies.pCondOnInstantW) && (energies.pCondOnInstantW ?? 0) > 0
+    ? energies.pCondOnInstantW!
+    : 0;
+  const eCondCap = Number.isFinite(energies.eCondCapturedUj) && (energies.eCondCapturedUj ?? 0) > 0
+    ? energies.eCondCapturedUj!
+    : 0;
+  const hasDuty = ov.dutyCycle !== undefined && Number.isFinite(ov.dutyCycle) && ov.dutyCycle >= 0 && ov.dutyCycle <= 1;
+
+  let eCondCycleUj = 0;
+  let pCondAvgW = 0;
+  let condBasis: 'duty_cycle' | 'captured_on_state' = 'captured_on_state';
+  let dutyCycleUsed: number | null = null;
+  if (hasDuty && pCondInstant > 0) {
+    dutyCycleUsed = ov.dutyCycle!;
+    pCondAvgW = pCondInstant * dutyCycleUsed;
+    eCondCycleUj = pCondAvgW * avgPeriodSec * 1e6;
+    condBasis = 'duty_cycle';
+  } else if (eCondCap > 0) {
+    eCondCycleUj = eCondCap;
+    pCondAvgW = toW(eCondCycleUj);
+    condBasis = 'captured_on_state';
+  } else if (hasDuty) {
+    dutyCycleUsed = ov.dutyCycle!;
+    condBasis = 'duty_cycle';
+  }
+
+  const iLoadSafe = Number.isFinite(energies.iLoadA) && (energies.iLoadA ?? 0) > 0 ? energies.iLoadA! : 0;
+  const eDtCap = Number.isFinite(energies.eDtCapturedUj) && (energies.eDtCapturedUj ?? 0) > 0
+    ? energies.eDtCapturedUj!
+    : 0;
+  const hasDeadTimeParam = ov.deadTimeNs !== undefined && Number.isFinite(ov.deadTimeNs) && ov.deadTimeNs > 0;
+
+  let eDtCycleUj = 0;
+  let pDtAvgW = 0;
+  let dtBasis: 'params' | 'waveform_diode' | 'none' = 'none';
+  if (hasDeadTimeParam && iLoadSafe > 0) {
+    const effVsd = ov.vsdV !== undefined && Number.isFinite(ov.vsdV) && ov.vsdV > 0 ? ov.vsdV : 0.9;
+    // Half-bridge switching cycle has 2 dead-time commutation intervals (2 * t_dead)
+    eDtCycleUj = effVsd * iLoadSafe * (2 * ov.deadTimeNs! * 1e-9) * 1e6;
+    pDtAvgW = toW(eDtCycleUj);
+    dtBasis = 'params';
+  } else if (eDtCap > 1e-9) {
+    eDtCycleUj = eDtCap;
+    pDtAvgW = toW(eDtCycleUj);
+    dtBasis = 'waveform_diode';
+  }
+
+  const eTotalCycleUj = (Number.isFinite(energies.eSwTotalUj) ? Math.max(0, energies.eSwTotalUj) : 0) + eCondCycleUj + eDtCycleUj;
+  const pTotalAvgW = pSwTotalAvgW + pCondAvgW + pDtAvgW;
+
+  return {
+    avgPeriodSec,
+    avgFreqHz,
+    avgPeriodSource: useFsw ? 'fsw_override' : 'window',
+    pOnAvgW,
+    pOnSansQrrAvgW,
+    pOffAvgW,
+    pSwTotalAvgW,
+    pRecAvgW,
+    eCondCycleUj,
+    pCondAvgW,
+    condBasis,
+    dutyCycleUsed,
+    eDtCycleUj,
+    pDtAvgW,
+    dtBasis,
+    eTotalCycleUj,
+    pTotalAvgW,
+  };
 }
 
 export interface DptAnalysisResult {
@@ -72,6 +212,8 @@ export interface DptAnalysisResult {
   overshootV: number;
   overshootPct: number;
   fRingOffMHz: number | null;
+  vMillerOffV: number | null;
+  tMillerOffNs: number | null;
 
   // Turn-on + Reverse recovery + Miller plateau metrics
   hasTurnOn: boolean;
@@ -83,6 +225,8 @@ export interface DptAnalysisResult {
   diDtOnAPerUs: number;
   vMillerPlateauV: number | null;
   tMillerNs: number | null;
+  vMillerOnV: number | null;
+  tMillerOnNs: number | null;
   iRrPeakA: number;
   qRrNc: number;
   eRecUj: number;
@@ -91,6 +235,33 @@ export interface DptAnalysisResult {
   eSwTotalUj: number;
   eSwTotalSansQrrUj: number;
   eonIncludesQrr: boolean;
+
+  // Settled conduction & raw captured Cond/DT basis
+  vdsOnSettledV: number;
+  rdsOnEstMohm: number;
+  pCondOnInstantW: number;
+  eCondCapturedUj: number;
+  eDtCapturedUj: number;
+
+  // Whole-period averaged power metrics (P = E / T)
+  windowDurationSec: number;
+  avgPeriodSec: number;
+  avgFreqHz: number;
+  avgPeriodSource: 'window' | 'fsw_override';
+  pOnAvgW: number;
+  pOnSansQrrAvgW: number;
+  pOffAvgW: number;
+  pSwTotalAvgW: number;
+  pRecAvgW: number;
+  eCondCycleUj: number;
+  pCondAvgW: number;
+  condBasis: 'duty_cycle' | 'captured_on_state';
+  dutyCycleUsed: number | null;
+  eDtCycleUj: number;
+  pDtAvgW: number;
+  dtBasis: 'params' | 'waveform_diode' | 'none';
+  eTotalCycleUj: number;
+  pTotalAvgW: number;
 }
 
 export interface DptOperatingPoint {
@@ -766,6 +937,166 @@ function linearCrossingTime(
   return null;
 }
 
+function weightedMedian(values: number[], weights: number[]): number {
+  const n = Math.min(values.length, weights.length);
+  if (n === 0) return Number.NaN;
+  const pairs: Array<{ v: number; w: number }> = [];
+  let totalW = 0;
+  for (let i = 0; i < n; i++) {
+    const v = values[i];
+    const w = weights[i];
+    if (Number.isFinite(v) && Number.isFinite(w) && w > 0) {
+      pairs.push({ v, w });
+      totalW += w;
+    }
+  }
+  if (pairs.length === 0 || totalW <= 0) {
+    const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
+    return sorted.length > 0 ? sorted[sorted.length >> 1] : Number.NaN;
+  }
+  pairs.sort((a, b) => a.v - b.v);
+  let acc = 0;
+  const half = 0.5 * totalW;
+  for (let i = 0; i < pairs.length; i++) {
+    acc += pairs[i].w;
+    if (acc >= half) return pairs[i].v;
+  }
+  return pairs[pairs.length - 1].v;
+}
+
+/**
+ * Extracts MOSFET Miller plateau voltage (V_gp) and duration (t_miller) strictly aligned to
+ * the active Vds transition (significant |dVds/dt|) where |dVgs/dt| flattens toward zero.
+ * Uses time-weighted median over the flat aligned segment so gate overshoot, ringing,
+ * post-Miller high-rail ramps, and adaptive solver step clustering never bias V_gp upward.
+ */
+function detectMillerPlateau(params: {
+  time: Float64Array;
+  vgs: Float32Array;
+  vds: Float32Array;
+  searchStartIdx: number;
+  searchEndIdx: number;
+  vgsLowV: number;
+  vgsHighV: number;
+  vBusSteadyV: number;
+  vdsOnFloorV: number;
+  edgeKind: 'turn_on' | 'turn_off';
+}): { vMillerV: number | null; tMillerNs: number | null } {
+  const { time, vgs, vds, vgsLowV, vgsHighV, vBusSteadyV, vdsOnFloorV, edgeKind } = params;
+  const len = time.length;
+  const s0 = Math.max(1, params.searchStartIdx);
+  const s1 = Math.min(len - 2, params.searchEndIdx);
+  if (s1 <= s0) return { vMillerV: null, tMillerNs: null };
+
+  const vgsSwing = Math.max(1e-3, vgsHighV - vgsLowV);
+  const vgsMinPlat = vgsLowV + 0.10 * vgsSwing;
+  const vgsMaxPlat = vgsLowV + 0.78 * vgsSwing;
+  const vdsFloor = Math.max(0, Math.min(vdsOnFloorV, 0.30 * vBusSteadyV));
+  const vdsSpan = Math.max(0.5, vBusSteadyV - vdsFloor);
+  const vdsLo = vdsFloor + 0.08 * vdsSpan;
+  const vdsHi = vdsFloor + 0.92 * vdsSpan;
+
+  interface SampleInfo {
+    idx: number;
+    dvdsDt: number;
+    absDvgsDt: number;
+    dtLocal: number;
+    vgsVal: number;
+  }
+
+  const activeVdsSamples: SampleInfo[] = [];
+  for (let j = s0; j <= s1; j++) {
+    if (!Number.isFinite(vds[j]) || !Number.isFinite(vgs[j])) continue;
+    if (vds[j] < vdsLo || vds[j] > vdsHi) continue;
+    if (vgs[j] < vgsMinPlat || vgs[j] > vgsMaxPlat) continue;
+    const dt2 = Math.max(1e-12, time[j + 1] - time[j - 1]);
+    const rawDvds = (vds[j + 1] - vds[j - 1]) / dt2;
+    const dirDvds = edgeKind === 'turn_off' ? rawDvds : -rawDvds;
+    if (dirDvds <= 0) continue;
+    const absDvgs = Math.abs(vgs[j + 1] - vgs[j - 1]) / dt2;
+    const dtLocal = 0.5 * (Math.max(0, time[j + 1] - time[j]) + Math.max(0, time[j] - time[j - 1]));
+    activeVdsSamples.push({
+      idx: j,
+      dvdsDt: dirDvds,
+      absDvgsDt: absDvgs,
+      dtLocal: Math.max(1e-12, dtLocal),
+      vgsVal: vgs[j],
+    });
+  }
+
+  if (activeVdsSamples.length === 0) return { vMillerV: null, tMillerNs: null };
+  if (activeVdsSamples.length === 1) {
+    return {
+      vMillerV: activeVdsSamples[0].vgsVal,
+      tMillerNs: activeVdsSamples[0].dtLocal * 1e9,
+    };
+  }
+
+  // Keep samples where |dVds/dt| is genuinely significant (>= 20% of peak Vds transition slope)
+  let peakDvds = 0;
+  for (const s of activeVdsSamples) {
+    if (s.dvdsDt > peakDvds) peakDvds = s.dvdsDt;
+  }
+  const strongDvds = activeVdsSamples.filter((s) => s.dvdsDt >= 0.20 * peakDvds);
+  const alignedPool = strongDvds.length >= 2 ? strongDvds : activeVdsSamples;
+
+  const vdsTransDur = Math.max(
+    5e-9,
+    time[alignedPool[alignedPool.length - 1].idx] - time[alignedPool[0].idx]
+  );
+  const refGateSlope = vgsSwing / vdsTransDur;
+  const sortedSlopes = alignedPool.map((s) => s.absDvgsDt).sort((a, b) => a - b);
+  const minSlope = sortedSlopes[0];
+  const p40Slope = sortedSlopes[Math.floor(sortedSlopes.length * 0.40)];
+  const p65Slope = sortedSlopes[Math.min(sortedSlopes.length - 1, Math.floor(sortedSlopes.length * 0.65))];
+  const flatThresh = Math.min(
+    0.55 * refGateSlope,
+    Math.max(minSlope * 2.5, p40Slope * 1.35, 0.08 * refGateSlope)
+  );
+  const effectiveThresh = Math.max(flatThresh, Math.min(p65Slope, 0.55 * refGateSlope));
+
+  // Find longest time-span contiguous flat segment (tolerating up to 1 sample index gap)
+  let bestSeg: SampleInfo[] = [];
+  let bestSpanSec = -1;
+  let curSeg: SampleInfo[] = [];
+  for (let k = 0; k < alignedPool.length; k++) {
+    const s = alignedPool[k];
+    const isFlat = s.absDvgsDt <= effectiveThresh;
+    if (isFlat) {
+      const contiguous = curSeg.length === 0 || s.idx - curSeg[curSeg.length - 1].idx <= 2;
+      if (!contiguous) curSeg = [];
+      curSeg.push(s);
+      const span =
+        curSeg.length > 1
+          ? time[curSeg[curSeg.length - 1].idx] - time[curSeg[0].idx]
+          : curSeg[0].dtLocal;
+      if (span > bestSpanSec || (span === bestSpanSec && curSeg.length > bestSeg.length)) {
+        bestSpanSec = span;
+        bestSeg = curSeg.slice();
+      }
+    } else {
+      curSeg = [];
+    }
+  }
+
+  const chosen = bestSeg.length >= 2 ? bestSeg : alignedPool;
+  const vVals = chosen.map((s) => s.vgsVal);
+  // Weight each sample by dt * |dVds/dt| / (1 + |dVgs/dt| / refGateSlope) so flattest active dv/dt core dominates
+  const weights = chosen.map((s) => s.dtLocal * (s.dvdsDt / Math.max(1, peakDvds)) / (1 + s.absDvgsDt / Math.max(1e3, refGateSlope)));
+  const vMillerV = weightedMedian(vVals, weights);
+  if (!Number.isFinite(vMillerV)) return { vMillerV: null, tMillerNs: null };
+
+  const tSpanSec =
+    chosen.length > 1
+      ? Math.max(chosen[0].dtLocal, time[chosen[chosen.length - 1].idx] - time[chosen[0].idx])
+      : chosen[0].dtLocal;
+
+  return {
+    vMillerV,
+    tMillerNs: tSpanSec * 1e9,
+  };
+}
+
 export function analyzeDoublePulseTest(
   vgsCh: WaveformChannel,
   vdsCh: WaveformChannel,
@@ -870,93 +1201,241 @@ export function analyzeDoublePulseTest(
     throw new Error('Vgs 或 Vds 有效数值点过少，无法定位双脉冲开关边沿。');
   }
 
-  const vgsLowV = sortedVgs[Math.floor(sortedVgs.length * 0.05)];
-  const vgsHighV = sortedVgs[Math.floor(sortedVgs.length * 0.95)];
+  const vgsLowV = sortedVgs[Math.floor(sortedVgs.length * 0.005)];
+  const vgsHighV = sortedVgs[Math.min(sortedVgs.length - 1, Math.floor(sortedVgs.length * 0.995))];
   const vgsMid = 0.5 * (vgsLowV + vgsHighV);
   if (vgsHighV - vgsLowV < 1.5) {
     throw new Error(`Vgs 门极摆幅仅 ${(vgsHighV - vgsLowV).toFixed(2)}V，未能识别到有效开关脉冲。`);
   }
 
-  // Estimate off-state steady Vbus from median of upper 40% Vds values (robust against turn-off overshoot spike)
-  const highVdsSamples = sortedVds.filter((v) => v > sortedVds[0] + 0.5 * (sortedVds[sortedVds.length - 1] - sortedVds[0]));
-  const vBusAutoV = highVdsSamples.length > 0 ? highVdsSamples[Math.floor(highVdsSamples.length * 0.5)] : sortedVds[sortedVds.length - 1];
+  // Estimate off-state steady Vbus from median of upper Vds plateau (robust against 2x-3x turn-off overshoot spikes)
+  const vdsP02 = sortedVds[Math.floor(sortedVds.length * 0.02)];
+  const vdsP98 = sortedVds[Math.min(sortedVds.length - 1, Math.floor(sortedVds.length * 0.98))];
+  const vdsRefTop = vdsP98 - vdsP02 >= 1.0
+    ? vdsP98
+    : sortedVds[Math.min(sortedVds.length - 1, Math.floor(sortedVds.length * 0.995))];
+  const highVdsSamples = sortedVds.filter((v) => v > vdsP02 + 0.5 * (vdsRefTop - vdsP02));
+  const vBusAutoV = highVdsSamples.length > 0 ? highVdsSamples[Math.floor(highVdsSamples.length * 0.5)] : vdsRefTop;
   const vBusSteadyV = opts.vBusOverrideV && opts.vBusOverrideV > 0 ? opts.vBusOverrideV : vBusAutoV;
   if (vBusSteadyV < 1.0) {
     throw new Error(`Vds 关断平台电压 (${vBusSteadyV.toFixed(2)}V) 过低，无法执行双脉冲开关评估。`);
   }
 
-  // Find Vgs falling and rising gate transitions
+  const findIndexAtOrAfterTime = (targetT: number, lo: number, hi: number): number => {
+    let l = Math.max(0, lo);
+    let r = Math.min(len - 1, Math.max(l, hi));
+    while (l < r) {
+      const m = (l + r) >> 1;
+      if (time[m] < targetT) l = m + 1;
+      else r = m;
+    }
+    return l;
+  };
+
+  const findIndexAtOrBeforeTime = (targetT: number, lo: number, hi: number): number => {
+    let l = Math.max(0, lo);
+    let r = Math.min(len - 1, Math.max(l, hi));
+    while (l < r) {
+      const m = (l + r + 1) >> 1;
+      if (time[m] > targetT) r = m - 1;
+      else l = m;
+    }
+    return l;
+  };
+
+  // Find Vgs falling and rising gate transitions using hysteresis (30% / 70%) so adaptive LTspice
+  // timebases, narrow pulses, and Miller plateau ringing never split or miss edges.
   const fallingEdges: number[] = [];
   const risingEdges: number[] = [];
-  const minEdgeSpacingPts = Math.max(4, Math.floor(len * 0.01));
+  const vgsSwing = vgsHighV - vgsLowV;
+  const vgsLoThresh = vgsLowV + 0.30 * vgsSwing;
+  const vgsHiThresh = vgsLowV + 0.70 * vgsSwing;
+  let gateState: 'unknown' | 'high' | 'low' =
+    Number.isFinite(vgs[0])
+      ? vgs[0] >= vgsHiThresh
+        ? 'high'
+        : vgs[0] <= vgsLoThresh
+          ? 'low'
+          : 'unknown'
+      : 'unknown';
+  let lastHighIdx = gateState === 'high' ? 0 : -1;
+  let lastLowIdx = gateState === 'low' ? 0 : -1;
+
   for (let i = 1; i < len; i++) {
-    if (!Number.isFinite(vgs[i - 1]) || !Number.isFinite(vgs[i])) continue;
-    if (Number.isFinite(gapThresholdSec) && time[i] - time[i - 1] > gapThresholdSec) continue;
-    if (vgs[i - 1] >= vgsMid && vgs[i] < vgsMid) {
-      if (fallingEdges.length === 0 || i - fallingEdges[fallingEdges.length - 1] > minEdgeSpacingPts) {
-        fallingEdges.push(i);
+    if (!Number.isFinite(vgs[i - 1]) || !Number.isFinite(vgs[i])) {
+      gateState = 'unknown';
+      continue;
+    }
+    if (vgs[i] >= vgsHiThresh) {
+      if (gateState === 'low') {
+        const searchStart = Math.max(1, lastLowIdx + 1);
+        let crossIdx = i;
+        for (let k = searchStart; k <= i; k++) {
+          if (vgs[k - 1] <= vgsMid && vgs[k] > vgsMid) {
+            crossIdx = k;
+            break;
+          }
+        }
+        risingEdges.push(crossIdx);
       }
-    } else if (vgs[i - 1] <= vgsMid && vgs[i] > vgsMid) {
-      if (risingEdges.length === 0 || i - risingEdges[risingEdges.length - 1] > minEdgeSpacingPts) {
-        risingEdges.push(i);
+      gateState = 'high';
+      lastHighIdx = i;
+    } else if (vgs[i] <= vgsLoThresh) {
+      if (gateState === 'high') {
+        const searchStart = Math.max(1, lastHighIdx + 1);
+        let crossIdx = i;
+        for (let k = searchStart; k <= i; k++) {
+          if (vgs[k - 1] >= vgsMid && vgs[k] < vgsMid) {
+            crossIdx = k;
+            break;
+          }
+        }
+        fallingEdges.push(crossIdx);
       }
+      gateState = 'low';
+      lastLowIdx = i;
     }
   }
 
-  // Pick Turn-Off edge with largest pre-edge drain current, and subsequent Turn-On edge (Pulse 2 turn-on)
-  let turnOffGateIdx = -1;
-  let bestTurnOffCurrent = -Infinity;
-  for (const idx of fallingEdges) {
-    const pre0 = Math.max(0, idx - Math.max(3, Math.floor(len * 0.02)));
-    let sumPre = 0;
-    let cntPre = 0;
+  const totalSpanSec = Math.max(1e-12, time[len - 1] - time[0]);
+  let maxFiniteIds = -Infinity;
+  let minFiniteIds = Infinity;
+  for (let j = 0; j < len; j++) {
+    if (Number.isFinite(ids[j])) {
+      if (ids[j] > maxFiniteIds) maxFiniteIds = ids[j];
+      if (ids[j] < minFiniteIds) minFiniteIds = ids[j];
+    }
+  }
+  if (Number.isFinite(maxFiniteIds) && Number.isFinite(minFiniteIds) && maxFiniteIds < 0.2 && minFiniteIds < -1.0) {
+    warnings.push('检测到 Ids 电流主体为负值（可能误选源极电流或探头反接），请确认漏极正向电流极性或先将 Ids 通道反相。');
+  }
+
+  const findPrevEdge = (edges: number[], refIdx: number): number => {
+    let prev = -1;
+    for (const e of edges) {
+      if (e < refIdx) prev = e;
+      else break;
+    }
+    return prev;
+  };
+  const findNextEdge = (edges: number[], refIdx: number): number => {
+    for (const e of edges) {
+      if (e > refIdx) return e;
+    }
+    return -1;
+  };
+
+  interface FallingEdgeCandidate {
+    idx: number;
+    prevRise: number;
+    nextRise: number;
+    preCurrentA: number;
+    hasVdsRise: boolean;
+    hasValidNextOn: boolean;
+  }
+
+  const fallingCandidates: FallingEdgeCandidate[] = fallingEdges.map((idx) => {
+    const prevRise = findPrevEdge(risingEdges, idx);
+    const nextRise = findNextEdge(risingEdges, idx);
+
+    // Measure pre-turn-off current strictly inside the trailing portion of this ON-pulse (never across a prior OFF-state)
+    const onDurSec = prevRise >= 0 ? Math.max(0, time[idx] - time[prevRise]) : Math.min(totalSpanSec * 0.12, time[idx] - time[0]);
+    const preSearchT0 = prevRise >= 0
+      ? time[prevRise] + 0.55 * onDurSec
+      : Math.max(time[0], time[idx] - Math.min(totalSpanSec * 0.08, Math.max(1e-9, onDurSec)));
+    const pre0 = findIndexAtOrAfterTime(preSearchT0, prevRise >= 0 ? prevRise + 1 : 0, idx);
+
+    const lowVdsIds: number[] = [];
+    const anyPreIds: number[] = [];
     for (let j = pre0; j < idx; j++) {
-      if (Number.isFinite(ids[j])) {
-        sumPre += ids[j];
-        cntPre++;
+      if (!Number.isFinite(ids[j])) continue;
+      anyPreIds.push(ids[j]);
+      if (Number.isFinite(vds[j]) && vds[j] < 0.25 * vBusSteadyV) {
+        lowVdsIds.push(ids[j]);
       }
     }
-    if (cntPre === 0) continue;
-    const meanPreI = sumPre / cntPre;
-    if (meanPreI > bestTurnOffCurrent) {
-      bestTurnOffCurrent = meanPreI;
-      turnOffGateIdx = idx;
+    const samplePool = lowVdsIds.length >= 2 ? lowVdsIds : anyPreIds;
+    let preCurrentA = 0;
+    if (samplePool.length > 0) {
+      // Trailing samples right before Vds rises capture the true turn-off current on an inductive ramp
+      const tailSlice = samplePool.slice(Math.max(0, samplePool.length - Math.max(3, Math.ceil(samplePool.length * 0.35))));
+      preCurrentA = tailSlice.reduce((acc, v) => acc + v, 0) / tailSlice.length;
     }
-  }
 
-  // Pick Turn-On edge: prefer rising edge after turnOffGateIdx (Pulse 2 turn-on), fallback to strongest rising edge
+    // Confirm Vds actually rises into off-state before nextRise
+    const offCheckEnd = nextRise >= 0 ? Math.max(idx, nextRise - 1) : len - 1;
+    let maxVdsAfter = -Infinity;
+    for (let j = idx; j <= offCheckEnd; j++) {
+      if (Number.isFinite(vds[j]) && vds[j] > maxVdsAfter) maxVdsAfter = vds[j];
+    }
+    const hasVdsRise = maxVdsAfter >= 0.55 * vBusSteadyV;
+
+    // Check if the subsequent rising edge is a real hard Turn-On with load current
+    let hasValidNextOn = false;
+    if (nextRise >= 0) {
+      const nextFallAfterOn = findNextEdge(fallingEdges, nextRise);
+      const postEnd = nextFallAfterOn >= 0 ? Math.max(nextRise, nextFallAfterOn - 1) : len - 1;
+      let peakPostI = -Infinity;
+      let minPostV = Infinity;
+      for (let j = nextRise; j <= postEnd; j++) {
+        if (Number.isFinite(ids[j]) && ids[j] > peakPostI) peakPostI = ids[j];
+        if (Number.isFinite(vds[j]) && vds[j] < minPostV) minPostV = vds[j];
+      }
+      hasValidNextOn =
+        Number.isFinite(maxFiniteIds) &&
+        peakPostI > Math.max(0.1, maxFiniteIds * 0.08) &&
+        minPostV < 0.45 * vBusSteadyV;
+    }
+
+    return { idx, prevRise, nextRise, preCurrentA, hasVdsRise, hasValidNextOn };
+  });
+
+  // Canonical DPT pair selection:
+  // Priority 1: (Pulse 1 Turn-Off -> Pulse 2 Turn-On) pair where falling edge has a valid subsequent rising edge.
+  //             This prevents picking Pulse 2's final Turn-Off just because inductor current ramped higher during Pulse 2.
+  // Priority 2: Best standalone Turn-Off edge (e.g., single-pulse or turn-off-only capture) + fallback Turn-On edge.
+  let turnOffGateIdx = -1;
   let turnOnGateIdx = -1;
-  if (turnOffGateIdx >= 0) {
-    const afterRising = risingEdges.filter((idx) => idx > turnOffGateIdx + minEdgeSpacingPts);
-    if (afterRising.length > 0) {
-      turnOnGateIdx = afterRising[0];
-    }
-  }
-  if (turnOnGateIdx < 0 && risingEdges.length > 0) {
-    // Fallback: pick rising edge that actually has post-edge drain current > 15% max finite Ids
-    let maxI = -Infinity;
-    for (let j = 0; j < len; j++) {
-      if (Number.isFinite(ids[j]) && ids[j] > maxI) maxI = ids[j];
-    }
-    for (const idx of risingEdges) {
-      const post1 = Math.min(len - 1, idx + Math.max(6, Math.floor(len * 0.04)));
-      let peakPost = -Infinity;
-      for (let j = idx; j <= post1; j++) {
-        if (Number.isFinite(ids[j]) && ids[j] > peakPost) peakPost = ids[j];
-      }
-      if (Number.isFinite(maxI) && peakPost > maxI * 0.15) {
-        turnOnGateIdx = idx;
-        break;
-      }
-    }
-  }
+  let bestTurnOffCurrent = 0;
 
-  const totalSpanSec = time[len - 1] - time[0];
-  const winHalfPts = Math.max(8, Math.min(Math.floor(len * 0.18), Math.round((totalSpanSec * 0.12) / Math.max(1e-12, totalSpanSec / len))));
+  const pairedCandidates = fallingCandidates.filter(
+    (c) => c.hasVdsRise && c.hasValidNextOn && c.preCurrentA > Math.max(0.05, (Number.isFinite(maxFiniteIds) ? maxFiniteIds : 0) * 0.05)
+  );
+  if (pairedCandidates.length > 0) {
+    pairedCandidates.sort((a, b) => b.preCurrentA - a.preCurrentA);
+    turnOffGateIdx = pairedCandidates[0].idx;
+    turnOnGateIdx = pairedCandidates[0].nextRise;
+    bestTurnOffCurrent = pairedCandidates[0].preCurrentA;
+  } else {
+    const validFallOnly = fallingCandidates.filter((c) => c.hasVdsRise);
+    const pool = validFallOnly.length > 0 ? validFallOnly : fallingCandidates;
+    if (pool.length > 0) {
+      pool.sort((a, b) => b.preCurrentA - a.preCurrentA);
+      turnOffGateIdx = pool[0].idx;
+      bestTurnOffCurrent = Math.max(0, pool[0].preCurrentA);
+      if (pool[0].nextRise >= 0) {
+        turnOnGateIdx = pool[0].nextRise;
+      }
+    }
+    if (turnOnGateIdx < 0 && risingEdges.length > 0) {
+      for (const rIdx of risingEdges) {
+        const nextF = findNextEdge(fallingEdges, rIdx);
+        const postEnd = nextF >= 0 ? Math.max(rIdx, nextF - 1) : len - 1;
+        let peakPost = -Infinity;
+        for (let j = rIdx; j <= postEnd; j++) {
+          if (Number.isFinite(ids[j]) && ids[j] > peakPost) peakPost = ids[j];
+        }
+        if (Number.isFinite(maxFiniteIds) && peakPost > maxFiniteIds * 0.15) {
+          turnOnGateIdx = rIdx;
+          break;
+        }
+      }
+    }
+  }
 
   let iLoadA = Math.max(0, bestTurnOffCurrent);
 
-  // --- Evaluate Turn-Off ---
+  // --- Evaluate Turn-Off (strictly phase-bounded to [ON-state before turnOffGateIdx, OFF-state before nextRise]) ---
   let hasTurnOff = false;
   let offWindow: DptEdgeWindow | null = null;
   let eOffUj = 0;
@@ -966,46 +1445,139 @@ export function analyzeDoublePulseTest(
   let overshootV = 0;
   let overshootPct = 0;
   let fRingOffMHz: number | null = null;
+  let vMillerOffV: number | null = null;
+  let tMillerOffNs: number | null = null;
+  let vdsOnOffSampleV = 0;
 
   if (turnOffGateIdx >= 0) {
-    const w0 = Math.max(0, turnOffGateIdx - winHalfPts);
-    const w1 = Math.min(len - 1, turnOffGateIdx + winHalfPts);
+    const prevRise = findPrevEdge(risingEdges, turnOffGateIdx);
+    const nextRise = findNextEdge(risingEdges, turnOffGateIdx);
 
-    // Pre-turn-off load current (immediately before Vds starts rising)
+    // Left bound w0: guaranteed inside the settled ON-pulse before turnOffGateIdx (NEVER in a prior OFF-state)
+    let w0: number;
+    if (prevRise >= 0) {
+      const onDur = Math.max(0, time[turnOffGateIdx] - time[prevRise]);
+      const tLeft = Math.max(
+        time[prevRise] + 0.35 * onDur,
+        time[turnOffGateIdx] - Math.min(totalSpanSec * 0.15, 0.65 * onDur)
+      );
+      w0 = findIndexAtOrAfterTime(tLeft, prevRise + 1, Math.max(prevRise + 1, turnOffGateIdx - 1));
+      // Ensure w0 starts on low-Vds ON-state even for very short pulses
+      while (w0 < turnOffGateIdx - 1 && (!Number.isFinite(vds[w0]) || vds[w0] >= 0.25 * vBusSteadyV)) {
+        w0++;
+      }
+    } else {
+      const tLeft = Math.max(time[0], time[turnOffGateIdx] - totalSpanSec * 0.15);
+      w0 = findIndexAtOrAfterTime(tLeft, 0, Math.max(0, turnOffGateIdx - 1));
+    }
+
+    // Right bound w1: strictly before nextRise so next turn-on never contaminates turn-off
+    const maxRightIdx = nextRise >= 0 ? Math.max(turnOffGateIdx + 1, nextRise - 1) : len - 1;
+    const tRight = nextRise >= 0
+      ? time[turnOffGateIdx] + 0.75 * Math.max(0, time[nextRise] - time[turnOffGateIdx])
+      : time[len - 1];
+    const w1 = Math.max(
+      Math.min(len - 1, turnOffGateIdx + 2),
+      findIndexAtOrBeforeTime(tRight, turnOffGateIdx, maxRightIdx)
+    );
+
+    // Estimate local ON-state Vds floor inside [w0, turnOffGateIdx]
+    let vdsOnFloor = Infinity;
+    for (let j = w0; j <= turnOffGateIdx; j++) {
+      if (Number.isFinite(vds[j]) && vds[j] < vdsOnFloor) vdsOnFloor = vds[j];
+    }
+    if (!Number.isFinite(vdsOnFloor)) vdsOnFloor = 0;
+    const vdsOnSafe = Math.max(0, Math.min(vdsOnFloor, 0.35 * vBusSteadyV));
+    const v10Thresh = Math.max(0.10 * vBusSteadyV, vdsOnSafe + 0.08 * Math.max(0, vBusSteadyV - vdsOnSafe));
+
+    // Anchor search around turnOffGateIdx so eStart ALWAYS locks onto THIS turn-off's Vds rising edge
+    let eStart: number;
+    if (Number.isFinite(vds[turnOffGateIdx]) && vds[turnOffGateIdx] < v10Thresh) {
+      let j = turnOffGateIdx;
+      while (j < w1 && (!Number.isFinite(vds[j]) || vds[j] < v10Thresh)) j++;
+      eStart = Math.max(w0, j - 1);
+    } else {
+      let j = turnOffGateIdx;
+      while (j > w0 && (!Number.isFinite(vds[j]) || vds[j] >= v10Thresh)) j--;
+      eStart = j;
+    }
+
+    // Pre-turn-off load current measured immediately before eStart on the low-Vds plateau
+    const preIdsStartT = time[w0] + 0.70 * Math.max(0, time[eStart] - time[w0]);
+    const preIdsIdx0 = Math.max(w0, Math.min(eStart, findIndexAtOrAfterTime(preIdsStartT, w0, eStart)));
     let iSumPre = 0;
     let iCntPre = 0;
-    for (let j = Math.max(0, turnOffGateIdx - Math.max(3, Math.floor(winHalfPts * 0.35))); j < turnOffGateIdx; j++) {
-      if (vds[j] < vBusSteadyV * 0.1) {
+    for (let j = preIdsIdx0; j <= eStart; j++) {
+      if (Number.isFinite(ids[j]) && Number.isFinite(vds[j]) && vds[j] <= Math.max(v10Thresh, 0.15 * vBusSteadyV)) {
         iSumPre += ids[j];
         iCntPre++;
       }
     }
-    if (iCntPre >= 2) iLoadA = Math.max(iLoadA, iSumPre / iCntPre);
+    if (iCntPre === 0) {
+      for (let j = Math.max(w0, eStart - 4); j <= eStart; j++) {
+        if (Number.isFinite(ids[j])) {
+          iSumPre += ids[j];
+          iCntPre++;
+        }
+      }
+    }
+    if (iCntPre >= 1) {
+      const preMean = iSumPre / iCntPre;
+      if (preMean > 0.05) iLoadA = preMean;
+    }
     const iRefOff = Math.max(0.1, iLoadA);
 
-    const tV10 = linearCrossingTime(time, vds, w0, w1, 0.1 * vBusSteadyV, true);
-    const tV90 = linearCrossingTime(time, vds, w0, w1, 0.9 * vBusSteadyV, true);
+    // Vds >= 90% Vbus -> Ids <= 2% Iload (first zero/2% crossing after Vds reaches 90%)
+    let v90Idx = eStart;
+    while (v90Idx < w1 && (!Number.isFinite(vds[v90Idx]) || vds[v90Idx] < 0.90 * vBusSteadyV)) v90Idx++;
+    if (v90Idx >= w1 && vds[w1] < 0.90 * vBusSteadyV) {
+      // Fallback if Vbus override exceeds actual plateau: anchor at local Vds maximum
+      let maxV = -Infinity;
+      v90Idx = eStart;
+      for (let j = eStart; j <= w1; j++) {
+        if (Number.isFinite(vds[j]) && vds[j] > maxV) {
+          maxV = vds[j];
+          v90Idx = j;
+        }
+      }
+    }
+
+    let eEnd = v90Idx;
+    while (eEnd < w1 && (!Number.isFinite(ids[eEnd]) || ids[eEnd] > 0.02 * iRefOff)) eEnd++;
+    if (eEnd >= w1 && Number.isFinite(ids[w1]) && ids[w1] > 0.02 * iRefOff) {
+      // Fallback for small DC current offset: stop at first <= 5% Iload or first post-v90 minimum
+      let altEnd = v90Idx;
+      while (altEnd < w1 && ids[altEnd] > 0.05 * iRefOff) altEnd++;
+      if (altEnd < w1) {
+        eEnd = altEnd;
+      } else {
+        let minI = ids[v90Idx];
+        let minIdx = v90Idx;
+        for (let j = v90Idx; j <= w1; j++) {
+          if (Number.isFinite(ids[j]) && ids[j] < minI) {
+            minI = ids[j];
+            minIdx = j;
+          }
+        }
+        eEnd = minIdx;
+      }
+    }
+    eEnd = Math.min(w1, Math.max(eStart + 2, eEnd + 1));
+    assertCleanWindow(eStart, eEnd, '关断瞬态 (Turn-Off)');
+
+    const metricStart = Math.max(w0, eStart - 2);
+    const metricEnd = Math.min(w1, Math.max(eEnd, v90Idx) + 2);
+    const tV10 = linearCrossingTime(time, vds, metricStart, metricEnd, 0.1 * vBusSteadyV, true);
+    const tV90 = linearCrossingTime(time, vds, metricStart, metricEnd, 0.9 * vBusSteadyV, true);
     if (tV10 !== null && tV90 !== null && tV90 > tV10) {
       dvDtOffVPerUs = (0.8 * vBusSteadyV) / ((tV90 - tV10) * 1e6);
     }
 
-    const tI90 = linearCrossingTime(time, ids, w0, w1, 0.9 * iRefOff, false);
-    const tI10 = linearCrossingTime(time, ids, w0, w1, 0.1 * iRefOff, false);
+    const tI90 = linearCrossingTime(time, ids, metricStart, metricEnd, 0.9 * iRefOff, false);
+    const tI10 = linearCrossingTime(time, ids, metricStart, metricEnd, 0.1 * iRefOff, false);
     if (tI90 !== null && tI10 !== null && tI10 > tI90) {
       diDtOffAPerUs = (0.8 * iRefOff) / ((tI10 - tI90) * 1e6);
     }
-
-    // Eoff integration bounds: Vds >= 10% Vbus -> Ids <= 2% Iload (first zero/2% crossing after Vds reaches 90%)
-    let eStart = w0;
-    while (eStart < w1 && vds[eStart] < 0.1 * vBusSteadyV) eStart++;
-    eStart = Math.max(w0, eStart - 1);
-
-    let v90Idx = eStart;
-    while (v90Idx < w1 && vds[v90Idx] < 0.9 * vBusSteadyV) v90Idx++;
-    let eEnd = v90Idx;
-    while (eEnd < w1 && ids[eEnd] > 0.02 * iRefOff) eEnd++;
-    eEnd = Math.min(w1, Math.max(eStart + 2, eEnd + 1));
-    assertCleanWindow(eStart, eEnd, '关断瞬态 (Turn-Off)');
 
     let eJ = 0;
     for (let j = eStart + 1; j <= eEnd; j++) {
@@ -1019,9 +1591,11 @@ export function analyzeDoublePulseTest(
       throw new Error('关断瞬态积分结果非有限值，已拒绝输出 E_off。');
     }
 
+    const offDurSec = Math.max(20e-9, time[eEnd] - time[eStart]);
+    const peakSearchEnd = findIndexAtOrBeforeTime(time[eEnd] + Math.max(500e-9, 5 * offDurSec), eEnd, w1);
     let pkIdx = eStart;
     vdsPeakV = vds[eStart];
-    for (let j = eStart; j <= w1; j++) {
+    for (let j = eStart; j <= peakSearchEnd; j++) {
       if (vds[j] > vdsPeakV) {
         vdsPeakV = vds[j];
         pkIdx = j;
@@ -1030,8 +1604,37 @@ export function analyzeDoublePulseTest(
     overshootV = Math.max(0, vdsPeakV - vBusSteadyV);
     overshootPct = (overshootV / Math.max(1e-3, vBusSteadyV)) * 100;
 
-    const ringEnd = Math.min(w1, pkIdx + Math.max(15, Math.floor(winHalfPts * 0.8)));
+    const ringEndTimeIdx = findIndexAtOrBeforeTime(time[pkIdx] + Math.max(400e-9, 4 * offDurSec), pkIdx, w1);
+    const ringEnd = Math.min(w1, Math.max(pkIdx + 15, ringEndTimeIdx));
     fRingOffMHz = estimateRingingFreqMHz(time, vds, pkIdx, ringEnd);
+
+    // Measure settled pre-turn-off Vds_on near iLoadA for conduction loss modeling
+    const preOnVdsVals: number[] = [];
+    for (let j = preIdsIdx0; j <= eStart; j++) {
+      if (Number.isFinite(vds[j]) && vds[j] >= 0 && vds[j] <= Math.max(v10Thresh, 0.15 * vBusSteadyV)) {
+        preOnVdsVals.push(vds[j]);
+      }
+    }
+    if (preOnVdsVals.length > 0) {
+      preOnVdsVals.sort((a, b) => a - b);
+      vdsOnOffSampleV = preOnVdsVals[preOnVdsVals.length >> 1];
+    }
+
+    // Turn-Off Miller plateau aligned strictly to rising Vds (dv/dt significant) & flat dVgs/dt
+    const millerOff = detectMillerPlateau({
+      time,
+      vgs,
+      vds,
+      searchStartIdx: Math.max(w0, eStart - 4),
+      searchEndIdx: Math.min(w1, Math.max(v90Idx, eEnd) + 4),
+      vgsLowV,
+      vgsHighV,
+      vBusSteadyV,
+      vdsOnFloorV: vdsOnSafe,
+      edgeKind: 'turn_off',
+    });
+    vMillerOffV = millerOff.vMillerV;
+    tMillerOffNs = millerOff.tMillerNs;
 
     hasTurnOff = true;
     offWindow = {
@@ -1044,7 +1647,7 @@ export function analyzeDoublePulseTest(
     warnings.push('未能识别清晰的关断边沿（Vgs 高→低且伴随大负载电流），请调整门控区间。');
   }
 
-  // --- Evaluate Turn-On (Miller Plateau + Reverse Recovery) ---
+  // --- Evaluate Turn-On (strictly phase-bounded to [OFF-state after prevFall, Pulse 2 before nextFall]) ---
   let hasTurnOn = false;
   let onWindow: DptEdgeWindow | null = null;
   let eOnUj = 0;
@@ -1053,49 +1656,104 @@ export function analyzeDoublePulseTest(
   let diDtOnAPerUs = 0;
   let vMillerPlateauV: number | null = null;
   let tMillerNs: number | null = null;
+  let vMillerOnV: number | null = null;
+  let tMillerOnNs: number | null = null;
+  let vdsOnOnSampleV = 0;
   let iRrPeakA = 0;
   let qRrNc = 0;
   let eRecUj = 0;
   let fRingOnMHz: number | null = null;
 
   if (turnOnGateIdx >= 0) {
-    const w0 = Math.max(0, turnOnGateIdx - winHalfPts);
-    const w1 = Math.min(len - 1, turnOnGateIdx + winHalfPts);
+    const prevFall = findPrevEdge(fallingEdges, turnOnGateIdx);
+    const nextFall = findNextEdge(fallingEdges, turnOnGateIdx);
 
-    // Estimate settled post-turn-on load current on tail of w1 (after recovery ringing decays)
-    const tail0 = Math.max(turnOnGateIdx, w1 - Math.max(4, Math.floor(winHalfPts * 0.25)));
-    const tailIds: number[] = [];
-    for (let j = tail0; j <= w1; j++) {
-      if (vds[j] < 0.15 * vBusSteadyV && Number.isFinite(ids[j])) tailIds.push(ids[j]);
+    // Left bound w0: guaranteed inside the settled OFF-state before turnOnGateIdx (NEVER back into Pulse 1)
+    let w0: number;
+    if (prevFall >= 0) {
+      const offDur = Math.max(0, time[turnOnGateIdx] - time[prevFall]);
+      const tLeft = Math.max(
+        time[prevFall] + 0.35 * offDur,
+        time[turnOnGateIdx] - Math.min(totalSpanSec * 0.15, 0.65 * offDur)
+      );
+      w0 = findIndexAtOrAfterTime(tLeft, prevFall + 1, Math.max(prevFall + 1, turnOnGateIdx - 1));
+      const offCurrentGuard = Math.max(0.5, 0.15 * Math.max(0.1, iLoadA));
+      while (w0 < turnOnGateIdx - 1 && (!Number.isFinite(ids[w0]) || ids[w0] > offCurrentGuard)) {
+        w0++;
+      }
+    } else {
+      const tLeft = Math.max(time[0], time[turnOnGateIdx] - totalSpanSec * 0.15);
+      w0 = findIndexAtOrAfterTime(tLeft, 0, Math.max(0, turnOnGateIdx - 1));
     }
+
+    // Right bound w1: strictly inside Pulse 2 before nextFall
+    const maxRightIdx = nextFall >= 0 ? Math.max(turnOnGateIdx + 1, nextFall - 1) : len - 1;
+    const tRight = nextFall >= 0
+      ? time[turnOnGateIdx] + 0.75 * Math.max(0, time[nextFall] - time[turnOnGateIdx])
+      : time[len - 1];
+    const w1 = Math.max(
+      Math.min(len - 1, turnOnGateIdx + 2),
+      findIndexAtOrBeforeTime(tRight, turnOnGateIdx, maxRightIdx)
+    );
+
+    // Estimate settled post-turn-on load current & ON-state Vds floor on tail of [turnOnGateIdx, w1]
+    const tailStartT = time[turnOnGateIdx] + 0.55 * Math.max(0, time[w1] - time[turnOnGateIdx]);
+    const tail0 = Math.max(turnOnGateIdx, findIndexAtOrAfterTime(tailStartT, turnOnGateIdx, w1));
+    const tailIds: number[] = [];
+    const tailVds: number[] = [];
+    for (let j = tail0; j <= w1; j++) {
+      if (vds[j] < 0.20 * vBusSteadyV && Number.isFinite(ids[j]) && Number.isFinite(vds[j])) {
+        tailIds.push(ids[j]);
+        tailVds.push(vds[j]);
+      }
+    }
+    let vdsOnSettled = 0;
     if (tailIds.length >= 3) {
       tailIds.sort((a, b) => a - b);
+      tailVds.sort((a, b) => a - b);
       const medLoad = tailIds[tailIds.length >> 1];
+      vdsOnSettled = Math.max(0, tailVds[tailVds.length >> 1]);
+      vdsOnOnSampleV = vdsOnSettled;
       if (medLoad > 0.1) iLoadA = iLoadA > 0 ? 0.5 * (iLoadA + medLoad) : medLoad;
     }
     const iRefOn = Math.max(0.1, iLoadA);
 
-    const tI10 = linearCrossingTime(time, ids, w0, w1, 0.1 * iRefOn, true);
-    const tI90 = linearCrossingTime(time, ids, w0, w1, 0.9 * iRefOn, true);
+    // Anchor search around turnOnGateIdx so eStart ALWAYS locks onto THIS turn-on's Ids rising edge
+    const i10Thresh = 0.10 * iRefOn;
+    let eStart: number;
+    if (Number.isFinite(ids[turnOnGateIdx]) && ids[turnOnGateIdx] < i10Thresh) {
+      let j = turnOnGateIdx;
+      while (j < w1 && (!Number.isFinite(ids[j]) || ids[j] < i10Thresh)) j++;
+      eStart = Math.max(w0, j - 1);
+    } else {
+      let j = turnOnGateIdx;
+      while (j > w0 && (!Number.isFinite(ids[j]) || ids[j] >= i10Thresh)) j--;
+      eStart = j;
+    }
+
+    // Eon window end: Vds falls below 2% Vbus (or slightly above settled Rds(on)*Ids floor for low-Vbus high-current MOSFETs)
+    const v2Thresh = Math.max(
+      0.02 * vBusSteadyV,
+      vdsOnSettled > 0 ? vdsOnSettled * 1.15 + 0.01 * vBusSteadyV : 0.02 * vBusSteadyV
+    );
+    let eEnd = eStart;
+    while (eEnd < w1 && (!Number.isFinite(vds[eEnd]) || vds[eEnd] > v2Thresh)) eEnd++;
+    eEnd = Math.min(w1, Math.max(eStart + 2, eEnd + 1));
+    assertCleanWindow(eStart, eEnd, '开通瞬态 (Turn-On)');
+
+    const metricStart = Math.max(w0, eStart - 2);
+    const metricEnd = Math.min(w1, eEnd + 2);
+    const tI10 = linearCrossingTime(time, ids, metricStart, metricEnd, 0.1 * iRefOn, true);
+    const tI90 = linearCrossingTime(time, ids, metricStart, metricEnd, 0.9 * iRefOn, true);
     if (tI10 !== null && tI90 !== null && tI90 > tI10) {
       diDtOnAPerUs = (0.8 * iRefOn) / ((tI90 - tI10) * 1e6);
     }
 
-    const tV90 = linearCrossingTime(time, vds, w0, w1, 0.9 * vBusSteadyV, false);
-    const tV10 = linearCrossingTime(time, vds, w0, w1, 0.1 * vBusSteadyV, false);
+    const tV90 = linearCrossingTime(time, vds, metricStart, metricEnd, 0.9 * vBusSteadyV, false);
+    const tV10 = linearCrossingTime(time, vds, metricStart, metricEnd, 0.1 * vBusSteadyV, false);
     if (tV90 !== null && tV10 !== null && tV10 > tV90) {
       dvDtOnVPerUs = (0.8 * vBusSteadyV) / ((tV10 - tV90) * 1e6);
     }
-
-    // Eon window: Ids rises past 10% Iload -> Vds falls below 2% Vbus
-    let eStart = w0;
-    while (eStart < w1 && ids[eStart] < 0.1 * iRefOn) eStart++;
-    eStart = Math.max(w0, eStart - 1);
-
-    let eEnd = eStart;
-    while (eEnd < w1 && vds[eEnd] > 0.02 * vBusSteadyV) eEnd++;
-    eEnd = Math.min(w1, Math.max(eStart + 2, eEnd + 1));
-    assertCleanWindow(eStart, eEnd, '开通瞬态 (Turn-On)');
 
     let eJ = 0;
     for (let j = eStart + 1; j <= eEnd; j++) {
@@ -1109,10 +1767,13 @@ export function analyzeDoublePulseTest(
       throw new Error('开通瞬态积分结果非有限值，已拒绝输出 E_on。');
     }
 
-    // Reverse recovery detection: region where Ids > iRefOn around turn-on peak
+    // Reverse recovery detection: search strictly within the turn-on transient horizon
+    // so later inductive current ramp during Pulse 2 is never misclassified as Irr/Qrr
+    const onDurSec = Math.max(20e-9, time[eEnd] - time[eStart]);
+    const rrSearchEnd = findIndexAtOrBeforeTime(time[eEnd] + Math.max(150e-9, 1.8 * onDurSec), eEnd, w1);
     let peakIdx = eStart;
     let iPeakOn = ids[eStart];
-    for (let j = eStart; j <= w1; j++) {
+    for (let j = eStart; j <= rrSearchEnd; j++) {
       if (Number.isFinite(ids[j]) && ids[j] > iPeakOn) {
         iPeakOn = ids[j];
         peakIdx = j;
@@ -1123,7 +1784,7 @@ export function analyzeDoublePulseTest(
       let rrStart = peakIdx;
       while (rrStart > eStart && ids[rrStart] > iRefOn) rrStart--;
       let rrEnd = peakIdx;
-      while (rrEnd < w1 && ids[rrEnd] > iRefOn) rrEnd++;
+      while (rrEnd < rrSearchEnd && ids[rrEnd] > iRefOn) rrEnd++;
       assertCleanWindow(rrStart, rrEnd, '反向恢复 (Reverse Recovery)');
 
       let qC = 0;
@@ -1144,51 +1805,26 @@ export function analyzeDoublePulseTest(
       qRrNc = qC * 1e9;
       eRecUj = eRecJ * 1e6;
       eRecChannelInEonUj = Math.min(eOnUj, Math.max(0, eRecInEonJ * 1e6));
-      const ringEndOn = Math.min(w1, peakIdx + Math.max(15, Math.floor(winHalfPts * 0.8)));
+      const ringEndOnIdx = findIndexAtOrBeforeTime(time[peakIdx] + Math.max(300e-9, 3.5 * onDurSec), peakIdx, w1);
+      const ringEndOn = Math.min(w1, Math.max(peakIdx + 15, ringEndOnIdx));
       fRingOnMHz = estimateRingingFreqMHz(time, ids, peakIdx, ringEndOn);
     }
 
-    // Miller plateau detection: look inside rising Vgs window (between 25% and 88% VgsHigh, overlapping Vds fall)
-    const vMinPlat = vgsLowV + 0.22 * (vgsHighV - vgsLowV);
-    const vMaxPlat = vgsLowV + 0.86 * (vgsHighV - vgsLowV);
-    const candIdx: number[] = [];
-    for (let j = w0 + 1; j <= w1 - 1; j++) {
-      if (vgs[j] >= vMinPlat && vgs[j] <= vMaxPlat && time[j] >= (tI10 ?? time[w0]) - 20e-9) {
-        candIdx.push(j);
-      }
-    }
-    if (candIdx.length >= 4) {
-      // Find contiguous sub-interval with minimal |dVgs/dt| near Vds transition
-      const slopes = candIdx.map((j) => {
-        const dt = Math.max(1e-12, time[j + 1] - time[j - 1]);
-        return Math.abs(vgs[j + 1] - vgs[j - 1]) / dt;
-      });
-      const minSlope = Math.min(...slopes);
-      const avgSlope = (vgsHighV - vgsLowV) / Math.max(1e-9, (tI90 ?? time[w1]) - (tI10 ?? time[w0]) + 1e-8);
-      const flatThresh = Math.max(minSlope * 2.8, avgSlope * 0.35);
-
-      let bestStart = -1;
-      let bestEnd = -1;
-      let curStart = -1;
-      for (let k = 0; k < candIdx.length; k++) {
-        const contiguous = k > 0 && candIdx[k] === candIdx[k - 1] + 1;
-        if (slopes[k] <= flatThresh) {
-          if (curStart === -1 || !contiguous) curStart = k;
-          if (bestStart === -1 || k - curStart > bestEnd - bestStart) {
-            bestStart = curStart;
-            bestEnd = k;
-          }
-        } else {
-          curStart = -1;
-        }
-      }
-      if (bestStart >= 0 && bestEnd - bestStart >= 2) {
-        let sumGp = 0;
-        for (let k = bestStart; k <= bestEnd; k++) sumGp += vgs[candIdx[k]];
-        vMillerPlateauV = sumGp / (bestEnd - bestStart + 1);
-        tMillerNs = (time[candIdx[bestEnd]] - time[candIdx[bestStart]]) * 1e9;
-      }
-    }
+    // Turn-On Miller plateau aligned strictly to falling Vds (dv/dt significant) & flat dVgs/dt
+    const millerOn = detectMillerPlateau({
+      time,
+      vgs,
+      vds,
+      searchStartIdx: Math.max(w0, eStart - 4),
+      searchEndIdx: Math.min(w1, eEnd + 4),
+      vgsLowV,
+      vgsHighV,
+      vBusSteadyV,
+      vdsOnFloorV: vdsOnSettled,
+      edgeKind: 'turn_on',
+    });
+    vMillerOnV = millerOn.vMillerV;
+    tMillerOnNs = millerOn.tMillerNs;
 
     hasTurnOn = true;
     onWindow = {
@@ -1201,7 +1837,73 @@ export function analyzeDoublePulseTest(
     warnings.push('未能识别清晰的第二次脉冲开通边沿（Vgs 低→高），仅展示关断分析或检查双脉冲门控。');
   }
 
+  vMillerPlateauV = vMillerOnV ?? vMillerOffV;
+  tMillerNs = vMillerOnV !== null ? tMillerOnNs : tMillerOffNs;
+
+  // Estimate settled ON-state Vds, Rds(on), instantaneous conduction power at Iload,
+  // and direct waveform-captured ON-state / body-diode energies outside switching overlap windows.
+  const vdsOnSettledV =
+    vdsOnOffSampleV > 0 && vdsOnOnSampleV > 0
+      ? 0.5 * (vdsOnOffSampleV + vdsOnOnSampleV)
+      : vdsOnOffSampleV > 0
+        ? vdsOnOffSampleV
+        : vdsOnOnSampleV;
+  const rdsOnEstMohm = iLoadA > 0.1 && vdsOnSettledV > 0 ? (vdsOnSettledV / iLoadA) * 1e3 : 0;
+  const pCondOnInstantW = vdsOnSettledV > 0 && iLoadA > 0 ? vdsOnSettledV * iLoadA : 0;
+
+  let eCondCapturedJ = 0;
+  let eDtCapturedJ = 0;
+  const inSwWin = (idx: number): boolean => {
+    if (offWindow && idx >= offWindow.tStartIdx && idx <= offWindow.tEndIdx) return true;
+    if (onWindow && idx >= onWindow.tStartIdx && idx <= onWindow.tEndIdx) return true;
+    return false;
+  };
+  for (let j = 1; j < len; j++) {
+    if (inSwWin(j) && inSwWin(j - 1)) continue;
+    const dt = Math.max(0, time[j] - time[j - 1]);
+    if (dt <= 0 || (Number.isFinite(gapThresholdSec) && dt > gapThresholdSec)) continue;
+    const vg0 = vgs[j - 1];
+    const vg1 = vgs[j];
+    const vd0 = vds[j - 1];
+    const vd1 = vds[j];
+    const id0 = ids[j - 1];
+    const id1 = ids[j];
+    if (!Number.isFinite(vg0) || !Number.isFinite(vg1) || !Number.isFinite(vd0) || !Number.isFinite(vd1) || !Number.isFinite(id0) || !Number.isFinite(id1)) {
+      continue;
+    }
+    if (vg0 >= vgsHiThresh && vg1 >= vgsHiThresh && vd0 >= 0 && vd1 >= 0 && vd0 < 0.25 * vBusSteadyV && vd1 < 0.25 * vBusSteadyV) {
+      eCondCapturedJ += 0.5 * (Math.max(0, vd0 * id0) + Math.max(0, vd1 * id1)) * dt;
+    } else if (vg0 <= vgsLoThresh && vg1 <= vgsLoThresh && vd0 < -0.25 && vd1 < -0.25 && id0 < -0.2 && id1 < -0.2) {
+      // Third-quadrant body-diode dead-time freewheeling
+      eDtCapturedJ += 0.5 * (Math.abs(vd0 * id0) + Math.abs(vd1 * id1)) * dt;
+    }
+  }
+  const eCondCapturedUj = Math.max(0, eCondCapturedJ * 1e6);
+  const eDtCapturedUj = Math.max(0, eDtCapturedJ * 1e6);
+
   const eOnSansQrrUj = Math.max(0, eOnUj - eRecChannelInEonUj);
+  const eSwTotalUj = eOnUj + eOffUj;
+  const avgPowers = computeDptAveragedPowers(
+    {
+      eOnUj,
+      eOnSansQrrUj,
+      eOffUj,
+      eSwTotalUj,
+      eRecUj,
+      windowDurationSec: totalSpanSec,
+      pCondOnInstantW,
+      eCondCapturedUj,
+      eDtCapturedUj,
+      iLoadA,
+    },
+    {
+      avgFswHz: opts.avgFswHz,
+      dutyCycle: opts.dutyCycle,
+      deadTimeNs: opts.deadTimeNs,
+      vsdV: opts.vsdV,
+    }
+  );
+
   return {
     valid: hasTurnOff || hasTurnOn,
     warnings,
@@ -1222,6 +1924,8 @@ export function analyzeDoublePulseTest(
     overshootV,
     overshootPct,
     fRingOffMHz,
+    vMillerOffV,
+    tMillerOffNs,
     hasTurnOn,
     onWindow,
     eOnUj,
@@ -1231,13 +1935,22 @@ export function analyzeDoublePulseTest(
     diDtOnAPerUs,
     vMillerPlateauV,
     tMillerNs,
+    vMillerOnV,
+    tMillerOnNs,
     iRrPeakA,
     qRrNc,
     eRecUj,
     fRingOnMHz,
-    eSwTotalUj: eOnUj + eOffUj,
+    eSwTotalUj,
     eSwTotalSansQrrUj: eOnSansQrrUj + eOffUj,
     eonIncludesQrr: true,
+    vdsOnSettledV,
+    rdsOnEstMohm,
+    pCondOnInstantW,
+    eCondCapturedUj,
+    eDtCapturedUj,
+    windowDurationSec: totalSpanSec,
+    ...avgPowers,
   };
 }
 

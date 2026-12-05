@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Activity, AlertTriangle, Download, FileJson, Play, Trash2 } from 'lucide-react';
 import {
   DynamicControlMode,
@@ -15,6 +15,7 @@ import {
 } from '../../modules/focDyno/dynamicPmsm';
 import { MotorParams } from '../../modules/focDyno/motorPhysics';
 import { TabState } from '../../types/models';
+import { useContainerWidth } from './Charts';
 import { SmoothNumberInput } from './SmoothNumberInput';
 import { ScopeBoundNumberField, useScopeFieldBindings } from './ScopeBoundNumberField';
 import { useFocChartPalette } from './chartTheme';
@@ -25,6 +26,20 @@ interface Tab4DynamicPmsmProps {
   onNotify: (msg: string) => void;
 }
 
+function niceBounds(minVal: number, maxVal: number, minSpan: number): [number, number] {
+  const lo = Number.isFinite(minVal) ? minVal : 0;
+  const hi = Number.isFinite(maxVal) ? maxVal : minSpan;
+  const span = Math.max(minSpan, hi - lo);
+  const pad = span * 0.08;
+  return [lo - pad, hi + pad];
+}
+
+function formatTick(v: number, digits: number): string {
+  if (!Number.isFinite(v)) return '0';
+  if (Math.abs(v) < 1e-9) return '0';
+  return v.toFixed(digits);
+}
+
 export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
   baseParams,
   onSendTabToScope,
@@ -32,6 +47,10 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
 }) => {
   const { clearBindings } = useScopeFieldBindings();
   const chartPalette = useFocChartPalette();
+  const plotContainerRef = useRef<HTMLDivElement>(null);
+  const plotW = useContainerWidth(plotContainerRef, 780);
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null);
+
   const [ldMh, setLdMh] = useState<number>(() => Math.max(0.02, baseParams.lLLmH * 0.5));
   const [lqMh, setLqMh] = useState<number>(() => Math.max(0.02, baseParams.lLLmH * 0.5));
   const [jKgM2, setJKgM2] = useState<number>(6.5e-5);
@@ -130,44 +149,98 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
     if (p.paramsPatch.controlMode !== undefined) setControlMode(p.paramsPatch.controlMode);
     setDurationSec(p.config.durationSec);
     setScenario(p.config.scenario);
+    setHoverIndex(null);
     onNotify(`已载入动态场景预设: ${preset}`);
   };
 
-  const chartPaths = useMemo(() => {
-    const w = 780;
-    const h = 210;
-    if (!simResult) return { w, h, pathSpeed: '', pathId: '', pathIq: '', pathTe: '', pathTload: '' };
-    const padL = 46;
-    const padR = 16;
-    const padT = 14;
-    const padB = 22;
+  const padL = 58;
+  const padR = 16;
+  const subH = 104;
+  const subHBottom = 122;
+  const plotInnerW = Math.max(120, plotW - padL - padR);
+
+  const subplotData = useMemo(() => {
+    if (!simResult || simResult.time.length < 2) return null;
     const n = simResult.time.length;
     const tMax = Math.max(1e-6, simResult.time[n - 1] ?? 1);
-    const buildPath = (arr: Float64Array, minVal: number, maxVal: number) => {
-      const span = Math.max(1e-6, maxVal - minVal);
+    const stride = Math.max(1, Math.floor(n / 360));
+
+    const findMinMax = (arrays: Float64Array[]): [number, number] => {
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const arr of arrays) {
+        for (let i = 0; i < arr.length; i++) {
+          const v = arr[i];
+          if (v < lo) lo = v;
+          if (v > hi) hi = v;
+        }
+      }
+      return [lo, hi];
+    };
+
+    const [nLoRaw, nHiRaw] = findMinMax([simResult.nRpm]);
+    const [nMin, nMax] = niceBounds(Math.min(0, nLoRaw), Math.max(50, nHiRaw), 100);
+
+    const [iLoRaw, iHiRaw] = findMinMax([simResult.idA, simResult.iqA]);
+    const [iMin, iMax] = niceBounds(Math.min(0, iLoRaw), Math.max(0.5, iHiRaw), 1);
+
+    const [tLoRaw, tHiRaw] = findMinMax([simResult.teNm, simResult.tLoadNm]);
+    const [tMin, tMaxVal] = niceBounds(Math.min(0, tLoRaw), Math.max(0.02, tHiRaw), 0.05);
+
+    const buildPath = (arr: Float64Array, minVal: number, maxVal: number, h: number, padT: number, padB: number) => {
+      const span = Math.max(1e-9, maxVal - minVal);
       const pts: string[] = [];
-      const stride = Math.max(1, Math.floor(n / 260));
       for (let i = 0; i < n; i += stride) {
-        const x = padL + ((simResult.time[i] / tMax) * (w - padL - padR));
-        const y = h - padB - (((arr[i] - minVal) / span) * (h - padT - padB));
+        const x = padL + (simResult.time[i] / tMax) * plotInnerW;
+        const y = h - padB - ((arr[i] - minVal) / span) * (h - padT - padB);
         pts.push(`${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`);
+      }
+      if ((n - 1) % stride !== 0) {
+        const x = padL + (simResult.time[n - 1] / tMax) * plotInnerW;
+        const y = h - padB - ((arr[n - 1] - minVal) / span) * (h - padT - padB);
+        pts.push(`L${x.toFixed(1)},${y.toFixed(1)}`);
       }
       return pts.join(' ');
     };
-    const minN = Math.min(0, simResult.minSpeedRpm);
-    const maxN = Math.max(100, simResult.peakSpeedRpm);
-    const iBound = Math.max(1, simResult.peakAbsCurrentA);
-    const tBound = Math.max(0.05, simResult.peakAbsTorqueNm);
+
+    const xTicks = [0, 0.25, 0.5, 0.75, 1].map((frac) => ({
+      frac,
+      x: padL + frac * plotInnerW,
+      tSec: frac * tMax,
+    }));
+
     return {
-      w,
-      h,
-      pathSpeed: buildPath(simResult.nRpm, minN, maxN),
-      pathId: buildPath(simResult.idA, -iBound, iBound),
-      pathIq: buildPath(simResult.iqA, -iBound, iBound),
-      pathTe: buildPath(simResult.teNm, -tBound, tBound),
-      pathTload: buildPath(simResult.tLoadNm, -tBound, tBound),
+      n,
+      tMax,
+      xTicks,
+      speed: {
+        min: nMin,
+        max: nMax,
+        path: buildPath(simResult.nRpm, nMin, nMax, subH, 12, 10),
+      },
+      current: {
+        min: iMin,
+        max: iMax,
+        pathId: buildPath(simResult.idA, iMin, iMax, subH, 12, 10),
+        pathIq: buildPath(simResult.iqA, iMin, iMax, subH, 12, 10),
+      },
+      torque: {
+        min: tMin,
+        max: tMaxVal,
+        pathTe: buildPath(simResult.teNm, tMin, tMaxVal, subHBottom, 12, 26),
+        pathTload: buildPath(simResult.tLoadNm, tMin, tMaxVal, subHBottom, 12, 26),
+      },
     };
-  }, [simResult]);
+  }, [simResult, plotInnerW]);
+
+  const handlePlotMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (!simResult || !subplotData) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const xRel = e.clientX - rect.left - padL;
+    const frac = Math.max(0, Math.min(1, xRel / Math.max(1, plotInnerW)));
+    const idx = Math.round(frac * (simResult.time.length - 1));
+    setHoverIndex(idx);
+  };
 
   const handleDownloadCsv = () => {
     if (!simResult) return;
@@ -184,24 +257,37 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
     onNotify('已导出动态 dq 仿真 CSV（含 synthetic_assumed_uncalibrated 来源标记）');
   };
 
+  const activeIdx =
+    simResult && hoverIndex !== null && hoverIndex >= 0 && hoverIndex < simResult.time.length
+      ? hoverIndex
+      : null;
+
+  const hoverX =
+    activeIdx !== null && simResult && subplotData
+      ? padL + (simResult.time[activeIdx] / subplotData.tMax) * plotInnerW
+      : null;
+
+  const mapY = (val: number, minVal: number, maxVal: number, h: number, padT: number, padB: number) =>
+    h - padB - ((val - minVal) / Math.max(1e-9, maxVal - minVal)) * (h - padT - padB);
+
   return (
     <div className="space-y-4">
-      <div className="dyno-alert-warn flex flex-wrap items-center justify-between gap-2 rounded-sm border px-4 py-2.5 text-xs">
+      <div className="dyno-alert-warn flex flex-wrap items-center justify-between gap-2 rounded-md border px-4 py-2 text-xs">
         <div className="flex items-center gap-2">
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>
-            <strong>合成假设动态模型 (synthetic_assumed_uncalibrated)</strong> · 本模块采用独立的 dq 轴微分方程 (RK4)，严格隔离于 Tab 1 稳态测功标定器与实测波形。
+            <strong>合成假设动态模型 (synthetic_assumed_uncalibrated)</strong> · 独立 dq 轴微分方程 (RK4)，严格隔离于 Tab 1 稳态测功标定器与实测波形。
           </span>
         </div>
-        <span className="font-mono text-[11px]">
+        <span className="font-mono text-[11px] tabular-nums">
           {simResult ? `h_rk4=${(simResult.dtInternalSec * 1e6).toFixed(1)} µs · substeps=${simResult.substepsPerOutput}` : '仿真未执行'}
         </span>
       </div>
 
-      {simulation.error && <div className="rounded-sm border border-red-500/50 bg-red-500/10 px-3 py-2 text-xs text-red-300"><strong>动态 PMSM 仿真被阻止：</strong>{simulation.error}</div>}
+      {simulation.error && <div className="dyno-alert-danger rounded-md border px-3 py-2 text-xs"><strong>动态 PMSM 仿真被阻止：</strong>{simulation.error}</div>}
 
       {/* Controls & Scenario Presets */}
-      <div className="dyno-card rounded-sm border p-4 space-y-4">
+      <div className="dyno-card rounded-md border p-4 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold dyno-text-primary flex items-center gap-2">
             <Activity className="h-4 w-4 dyno-accent-text" />
@@ -220,24 +306,25 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
           </div>
         </div>
 
-        <div className="rounded-sm border dyno-border p-3 space-y-2 text-xs">
+        {/* De-boxed soft well surface for optional flux map & thermal coefficients */}
+        <div className="dyno-well rounded-md p-3 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="font-semibold dyno-text-primary">非线性磁链 Map（可选）</div>
-              <div className="dyno-text-muted">导入 ψd(Id,Iq)、ψq(Id,Iq) 网格；超出电流范围时仿真会拒绝外推。</div>
+              <div className="font-semibold dyno-text-primary">非线性磁链 Map 与温漂参数（可选）</div>
+              <div className="dyno-text-muted">导入 ψd(Id,Iq)、ψq(Id,Iq) 网格；超出电流范围或温度不匹配时拒绝外推。</div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <label className="dyno-btn-ghost inline-flex cursor-pointer items-center gap-1 rounded-sm border px-2.5 py-1.5">
+              <label className="dyno-btn-ghost inline-flex cursor-pointer items-center gap-1 rounded-sm border px-2.5 py-1">
                 <FileJson className="h-3.5 w-3.5" /> 导入 JSON
                 <input type="file" accept=".json,application/json" className="hidden" onChange={(e) => { void handleFluxMapFile(e.target.files?.[0]); e.currentTarget.value = ''; }} />
               </label>
-              <button type="button" onClick={downloadFluxMapTemplate} className="dyno-btn-ghost rounded-sm border px-2.5 py-1.5">下载模板</button>
-              {fluxMap && <button type="button" onClick={() => { setFluxMap(undefined); setFluxMapFileName(''); }} className="dyno-btn-ghost inline-flex items-center gap-1 rounded-sm border px-2.5 py-1.5"><Trash2 className="h-3.5 w-3.5" />移除 Map</button>}
+              <button type="button" onClick={downloadFluxMapTemplate} className="dyno-btn-ghost rounded-sm border px-2.5 py-1 cursor-pointer">下载模板</button>
+              {fluxMap && <button type="button" onClick={() => { setFluxMap(undefined); setFluxMapFileName(''); }} className="dyno-btn-ghost inline-flex items-center gap-1 rounded-sm border px-2.5 py-1 cursor-pointer"><Trash2 className="h-3.5 w-3.5" />移除 Map</button>}
             </div>
           </div>
           {fluxMap ? (
             <div className="font-mono dyno-text-secondary">{fluxMapFileName} · {fluxMap.idAxisA.length}×{fluxMap.iqAxisA.length} 网格 · {fluxMap.provenance} · Id [{fluxMap.idAxisA[0]}, {fluxMap.idAxisA[fluxMap.idAxisA.length - 1]}] A · Iq [{fluxMap.iqAxisA[0]}, {fluxMap.iqAxisA[fluxMap.iqAxisA.length - 1]}] A · 参考温度 {fluxMap.referenceTemperatureC ?? '未指定'}°C</div>
-          ) : <div className="dyno-text-muted">未导入时使用线性 ψd=ψf+Ld·Id、ψq=Lq·Iq 参数模型。模板中的数值仅用于验证导入流程，不是实际电机数据。</div>}
+          ) : <div className="dyno-text-muted">未导入时使用线性 ψd=ψf+Ld·Id、ψq=Lq·Iq 参数模型。模板数值仅用于验证导入流程，不代表实机数据。</div>}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <label className="block">
               <span className="mb-1 block text-[11px] dyno-text-muted">绕组温度 (°C)</span>
@@ -270,8 +357,8 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
             </label>
             <label className="block"><span className="mb-1 block text-[11px] dyno-text-muted">ψf 温度系数 (ppm/°C，线性模型)</span><SmoothNumberInput value={psiTempCoeffPpmPerC} step={100} precision={0} onChange={setPsiTempCoeffPpmPerC} disabled={!!fluxMap} className="dyno-input w-full rounded-sm border px-2 py-1 font-mono text-xs disabled:opacity-40" /></label>
           </div>
-          <div className="dyno-text-muted">3930 ppm/°C 仅为铜绕组常用起始假设，可按实际导线材料修正；非线性磁链 Map 温度不匹配时拒绝运行，不做温度外推。</div>
-          {fluxMap && Math.abs(magnetTempC - (fluxMap.referenceTemperatureC ?? magnetTempC)) > 1e-6 && <div className="text-amber-500">磁体温度与 Map 参考温度不一致；当前单温度 Map 不支持温度外推，运行会被拒绝。</div>}
+          <div className="text-[11px] dyno-text-muted">3930 ppm/°C 仅为铜绕组常用起始假设，可按实际导线材料修正；非线性磁链 Map 温度不匹配时拒绝运行。</div>
+          {fluxMap && Math.abs(magnetTempC - (fluxMap.referenceTemperatureC ?? magnetTempC)) > 1e-6 && <div className="dyno-alert-warn rounded-sm border px-2.5 py-1 text-[11px]">磁体温度与 Map 参考温度不一致；当前单温度 Map 不支持温度外推，运行会被拒绝。</div>}
         </div>
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8 text-xs">
@@ -344,20 +431,20 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
           <table className="w-full text-left font-mono text-[11px]">
             <thead>
               <tr className="border-b dyno-border dyno-text-muted">
-                <th className="py-1 pr-2">分段</th>
-                <th className="py-1 pr-2">t_start (s)</th>
-                <th className="py-1 pr-2">t_end (s)</th>
-                <th className="py-1 pr-2">负载 T_load (N·m)</th>
-                <th className="py-1 pr-2">目标转速 speed_ref (RPM)</th>
+                <th className="py-1.5 pr-2">分段</th>
+                <th className="py-1.5 pr-2">t_start (s)</th>
+                <th className="py-1.5 pr-2">t_end (s)</th>
+                <th className="py-1.5 pr-2">负载 T_load (N·m)</th>
+                <th className="py-1.5 pr-2">目标转速 speed_ref (RPM)</th>
               </tr>
             </thead>
             <tbody className="divide-y dyno-divide">
               {scenario.map((step, idx) => (
                 <tr key={idx}>
-                  <td className="py-1 pr-2 dyno-text-muted">#{idx + 1}</td>
-                  <td className="py-1 pr-2">{step.tStartSec.toFixed(3)}</td>
-                  <td className="py-1 pr-2">{step.tEndSec.toFixed(3)}</td>
-                  <td className="py-1 pr-2">
+                  <td className="py-1.5 pr-2 dyno-text-muted">#{idx + 1}</td>
+                  <td className="py-1.5 pr-2 tabular-nums">{step.tStartSec.toFixed(3)}</td>
+                  <td className="py-1.5 pr-2 tabular-nums">{step.tEndSec.toFixed(3)}</td>
+                  <td className="py-1.5 pr-2">
                     <SmoothNumberInput
                       value={step.tLoadNm}
                       step={0.02}
@@ -365,10 +452,10 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
                       onChange={(val) =>
                         setScenario((prev) => prev.map((s, i) => (i === idx ? { ...s, tLoadNm: val } : s)))
                       }
-                      className="dyno-input w-24 rounded-sm border px-2 py-0.5 text-xs"
+                      className="dyno-input w-24 rounded-sm border px-2 py-0.5 text-xs tabular-nums"
                     />
                   </td>
-                  <td className="py-1 pr-2">
+                  <td className="py-1.5 pr-2">
                     <SmoothNumberInput
                       value={step.speedRefRpm ?? 0}
                       step={100}
@@ -376,7 +463,7 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
                       onChange={(val) =>
                         setScenario((prev) => prev.map((s, i) => (i === idx ? { ...s, speedRefRpm: val } : s)))
                       }
-                      className="dyno-input w-28 rounded-sm border px-2 py-0.5 text-xs"
+                      className="dyno-input w-28 rounded-sm border px-2 py-0.5 text-xs tabular-nums"
                     />
                   </td>
                 </tr>
@@ -386,15 +473,15 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t dyno-border pt-3">
-          <div className="flex flex-wrap gap-4 font-mono text-[11px] dyno-text-secondary">
+          <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] tabular-nums dyno-text-secondary">
             <span>转速范围: <strong className="dyno-text-primary">{simResult ? `${simResult.minSpeedRpm.toFixed(0)}~${simResult.peakSpeedRpm.toFixed(0)} RPM` : '--'}</strong></span>
             <span>峰值相电流: <strong className="dyno-text-primary">{simResult ? `${simResult.peakAbsCurrentA.toFixed(2)} A` : '--'}</strong></span>
             <span>峰值扭矩: <strong className="dyno-text-primary">{simResult ? `${simResult.peakAbsTorqueNm.toFixed(4)} N·m` : '--'}</strong></span>
             <span>电压圆限幅: <strong className="dyno-text-primary">{simResult ? `${simResult.voltageLimitHits} 点` : '--'}</strong></span>
             <span>磁链模型: <strong className="dyno-text-primary">{simResult?.fluxMapProvenance ?? '--'}</strong></span>
-            <span>最大电气功率平衡残差: <strong className="dyno-text-primary">{simResult ? Math.max(...Array.from(simResult.pElectricalBalanceResidualW, v => Math.abs(v))).toExponential(2) : '--'} W</strong></span>
-            <span>最大机械功率平衡残差: <strong className="dyno-text-primary">{simResult ? Math.max(...Array.from(simResult.pMechanicalBalanceResidualW, v => Math.abs(v))).toExponential(2) : '--'} W</strong></span>
-            <span>稳态代数核验 ΔTe: <strong className="dyno-text-primary">{simResult ? `${simResult.steadyCheck.torqueDiffNm.toExponential(2)} N·m` : '--'}</strong></span>
+            <span>最大电气功率残差: <strong className="dyno-text-primary">{simResult ? Math.max(...Array.from(simResult.pElectricalBalanceResidualW, v => Math.abs(v))).toExponential(2) : '--'} W</strong></span>
+            <span>最大机械功率残差: <strong className="dyno-text-primary">{simResult ? Math.max(...Array.from(simResult.pMechanicalBalanceResidualW, v => Math.abs(v))).toExponential(2) : '--'} W</strong></span>
+            <span>稳态核验 ΔTe: <strong className="dyno-text-primary">{simResult ? `${simResult.steadyCheck.torqueDiffNm.toExponential(2)} N·m` : '--'}</strong></span>
           </div>
           <div className="flex items-center gap-2">
             <button
@@ -426,26 +513,249 @@ export const Tab4DynamicPmsm: React.FC<Tab4DynamicPmsmProps> = ({
         </div>
       </div>
 
-      {/* Transient Plot */}
-      {simResult && <div className="dyno-card rounded-sm border p-4 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-semibold dyno-text-primary">瞬态响应波形 (n_rpm / Id / Iq / Te / T_load)</span>
-          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px]">
-            <span style={{ color: chartPalette.violet }}>— n (RPM)</span>
-            <span style={{ color: chartPalette.primary }}>— Id (A)</span>
-            <span style={{ color: chartPalette.danger }}>— Iq (A)</span>
-            <span style={{ color: chartPalette.orange }}>— Te (N·m)</span>
-            <span style={{ color: chartPalette.neutral }}>- - T_load (N·m)</span>
+      {/* Synchronized 3-Subplot Transient Response */}
+      {simResult && subplotData && (
+        <div className="dyno-card rounded-md border p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold dyno-text-primary">瞬态响应波形（共时间轴三子图 · 独立物理纵轴）</span>
+            <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] tabular-nums">
+              {activeIdx !== null ? (
+                <>
+                  <span className="dyno-text-primary font-semibold">t = {simResult.time[activeIdx].toFixed(4)} s</span>
+                  <span style={{ color: chartPalette.violet }}>n = {simResult.nRpm[activeIdx].toFixed(1)} RPM</span>
+                  <span style={{ color: chartPalette.primary }}>Id = {simResult.idA[activeIdx].toFixed(3)} A</span>
+                  <span style={{ color: chartPalette.danger }}>Iq = {simResult.iqA[activeIdx].toFixed(3)} A</span>
+                  <span style={{ color: chartPalette.orange }}>Te = {simResult.teNm[activeIdx].toFixed(4)} N·m</span>
+                  <span style={{ color: chartPalette.neutral }}>T_load = {simResult.tLoadNm[activeIdx].toFixed(4)} N·m</span>
+                </>
+              ) : (
+                <span className="dyno-text-muted">悬停任意子图查看同步时间游标读数</span>
+              )}
+            </div>
+          </div>
+
+          <div ref={plotContainerRef} className="space-y-1.5">
+            {/* Subplot 1: Speed n (RPM) */}
+            <div className="dyno-well rounded-sm px-2 py-1.5">
+              <div className="mb-0.5 flex items-center justify-between px-1 text-[11px]">
+                <span className="font-semibold dyno-text-secondary">转速 n (RPM)</span>
+                <span className="font-mono text-[10px]" style={{ color: chartPalette.violet }}>— n (RPM)</span>
+              </div>
+              <svg
+                width="100%"
+                height={subH}
+                viewBox={`0 0 ${plotW} ${subH}`}
+                className="block w-full select-none cursor-crosshair"
+                onMouseMove={handlePlotMouseMove}
+                onMouseLeave={() => setHoverIndex(null)}
+              >
+                {subplotData.xTicks.map((xt) => (
+                  <line
+                    key={xt.frac}
+                    x1={xt.x}
+                    x2={xt.x}
+                    y1={12}
+                    y2={subH - 10}
+                    stroke={chartPalette.borderSubtle}
+                    strokeWidth={0.75}
+                  />
+                ))}
+                {[0, 0.5, 1].map((frac) => {
+                  const val = subplotData.speed.min + frac * (subplotData.speed.max - subplotData.speed.min);
+                  const y = mapY(val, subplotData.speed.min, subplotData.speed.max, subH, 12, 10);
+                  return (
+                    <g key={frac}>
+                      <line x1={padL} x2={plotW - padR} y1={y} y2={y} stroke={chartPalette.borderSubtle} strokeWidth={0.75} />
+                      <text x={padL - 7} y={y + 3} textAnchor="end" fontSize={10} fill={chartPalette.textMuted}>
+                        {formatTick(val, 0)}
+                      </text>
+                    </g>
+                  );
+                })}
+                {subplotData.speed.min < 0 && subplotData.speed.max > 0 && (
+                  <line
+                    x1={padL}
+                    x2={plotW - padR}
+                    y1={mapY(0, subplotData.speed.min, subplotData.speed.max, subH, 12, 10)}
+                    y2={mapY(0, subplotData.speed.min, subplotData.speed.max, subH, 12, 10)}
+                    stroke={chartPalette.textMuted}
+                    strokeOpacity={0.45}
+                    strokeWidth={0.75}
+                  />
+                )}
+                <path d={subplotData.speed.path} fill="none" stroke={chartPalette.violet} strokeWidth={1.5} />
+                {hoverX !== null && activeIdx !== null && (
+                  <>
+                    <line x1={hoverX} x2={hoverX} y1={12} y2={subH - 10} stroke={chartPalette.crosshair} strokeWidth={1} strokeDasharray="3 2" />
+                    <circle
+                      cx={hoverX}
+                      cy={mapY(simResult.nRpm[activeIdx], subplotData.speed.min, subplotData.speed.max, subH, 12, 10)}
+                      r={2.5}
+                      fill={chartPalette.violet}
+                    />
+                  </>
+                )}
+              </svg>
+            </div>
+
+            {/* Subplot 2: dq Currents Id / Iq (A) */}
+            <div className="dyno-well rounded-sm px-2 py-1.5">
+              <div className="mb-0.5 flex items-center justify-between px-1 text-[11px]">
+                <span className="font-semibold dyno-text-secondary">dq 轴电流 Id / Iq (A)</span>
+                <div className="flex items-center gap-3 font-mono text-[10px]">
+                  <span style={{ color: chartPalette.primary }}>— Id (A)</span>
+                  <span style={{ color: chartPalette.danger }}>— Iq (A)</span>
+                </div>
+              </div>
+              <svg
+                width="100%"
+                height={subH}
+                viewBox={`0 0 ${plotW} ${subH}`}
+                className="block w-full select-none cursor-crosshair"
+                onMouseMove={handlePlotMouseMove}
+                onMouseLeave={() => setHoverIndex(null)}
+              >
+                {subplotData.xTicks.map((xt) => (
+                  <line
+                    key={xt.frac}
+                    x1={xt.x}
+                    x2={xt.x}
+                    y1={12}
+                    y2={subH - 10}
+                    stroke={chartPalette.borderSubtle}
+                    strokeWidth={0.75}
+                  />
+                ))}
+                {[0, 0.5, 1].map((frac) => {
+                  const val = subplotData.current.min + frac * (subplotData.current.max - subplotData.current.min);
+                  const y = mapY(val, subplotData.current.min, subplotData.current.max, subH, 12, 10);
+                  return (
+                    <g key={frac}>
+                      <line x1={padL} x2={plotW - padR} y1={y} y2={y} stroke={chartPalette.borderSubtle} strokeWidth={0.75} />
+                      <text x={padL - 7} y={y + 3} textAnchor="end" fontSize={10} fill={chartPalette.textMuted}>
+                        {formatTick(val, 1)}
+                      </text>
+                    </g>
+                  );
+                })}
+                {subplotData.current.min < 0 && subplotData.current.max > 0 && (
+                  <line
+                    x1={padL}
+                    x2={plotW - padR}
+                    y1={mapY(0, subplotData.current.min, subplotData.current.max, subH, 12, 10)}
+                    y2={mapY(0, subplotData.current.min, subplotData.current.max, subH, 12, 10)}
+                    stroke={chartPalette.textMuted}
+                    strokeOpacity={0.45}
+                    strokeWidth={0.75}
+                  />
+                )}
+                <path d={subplotData.current.pathId} fill="none" stroke={chartPalette.primary} strokeWidth={1.5} />
+                <path d={subplotData.current.pathIq} fill="none" stroke={chartPalette.danger} strokeWidth={1.5} />
+                {hoverX !== null && activeIdx !== null && (
+                  <>
+                    <line x1={hoverX} x2={hoverX} y1={12} y2={subH - 10} stroke={chartPalette.crosshair} strokeWidth={1} strokeDasharray="3 2" />
+                    <circle
+                      cx={hoverX}
+                      cy={mapY(simResult.idA[activeIdx], subplotData.current.min, subplotData.current.max, subH, 12, 10)}
+                      r={2.5}
+                      fill={chartPalette.primary}
+                    />
+                    <circle
+                      cx={hoverX}
+                      cy={mapY(simResult.iqA[activeIdx], subplotData.current.min, subplotData.current.max, subH, 12, 10)}
+                      r={2.5}
+                      fill={chartPalette.danger}
+                    />
+                  </>
+                )}
+              </svg>
+            </div>
+
+            {/* Subplot 3: Electromagnetic & Load Torque Te / T_load (N·m) */}
+            <div className="dyno-well rounded-sm px-2 py-1.5">
+              <div className="mb-0.5 flex items-center justify-between px-1 text-[11px]">
+                <span className="font-semibold dyno-text-secondary">电磁与负载扭矩 Te / T_load (N·m)</span>
+                <div className="flex items-center gap-3 font-mono text-[10px]">
+                  <span style={{ color: chartPalette.orange }}>— Te (N·m)</span>
+                  <span style={{ color: chartPalette.neutral }}>- - T_load (N·m)</span>
+                </div>
+              </div>
+              <svg
+                width="100%"
+                height={subHBottom}
+                viewBox={`0 0 ${plotW} ${subHBottom}`}
+                className="block w-full select-none cursor-crosshair"
+                onMouseMove={handlePlotMouseMove}
+                onMouseLeave={() => setHoverIndex(null)}
+              >
+                {subplotData.xTicks.map((xt) => (
+                  <g key={xt.frac}>
+                    <line
+                      x1={xt.x}
+                      x2={xt.x}
+                      y1={12}
+                      y2={subHBottom - 26}
+                      stroke={chartPalette.borderSubtle}
+                      strokeWidth={0.75}
+                    />
+                    <text
+                      x={xt.x}
+                      y={subHBottom - 10}
+                      textAnchor={xt.frac === 0 ? 'start' : xt.frac === 1 ? 'end' : 'middle'}
+                      fontSize={10}
+                      fill={chartPalette.textMuted}
+                    >
+                      {xt.tSec.toFixed(3)} s
+                    </text>
+                  </g>
+                ))}
+                {[0, 0.5, 1].map((frac) => {
+                  const val = subplotData.torque.min + frac * (subplotData.torque.max - subplotData.torque.min);
+                  const y = mapY(val, subplotData.torque.min, subplotData.torque.max, subHBottom, 12, 26);
+                  return (
+                    <g key={frac}>
+                      <line x1={padL} x2={plotW - padR} y1={y} y2={y} stroke={chartPalette.borderSubtle} strokeWidth={0.75} />
+                      <text x={padL - 7} y={y + 3} textAnchor="end" fontSize={10} fill={chartPalette.textMuted}>
+                        {formatTick(val, 3)}
+                      </text>
+                    </g>
+                  );
+                })}
+                {subplotData.torque.min < 0 && subplotData.torque.max > 0 && (
+                  <line
+                    x1={padL}
+                    x2={plotW - padR}
+                    y1={mapY(0, subplotData.torque.min, subplotData.torque.max, subHBottom, 12, 26)}
+                    y2={mapY(0, subplotData.torque.min, subplotData.torque.max, subHBottom, 12, 26)}
+                    stroke={chartPalette.textMuted}
+                    strokeOpacity={0.45}
+                    strokeWidth={0.75}
+                  />
+                )}
+                <path d={subplotData.torque.pathTe} fill="none" stroke={chartPalette.orange} strokeWidth={1.5} />
+                <path d={subplotData.torque.pathTload} fill="none" stroke={chartPalette.neutral} strokeWidth={1.25} strokeDasharray="4 3" />
+                {hoverX !== null && activeIdx !== null && (
+                  <>
+                    <line x1={hoverX} x2={hoverX} y1={12} y2={subHBottom - 26} stroke={chartPalette.crosshair} strokeWidth={1} strokeDasharray="3 2" />
+                    <circle
+                      cx={hoverX}
+                      cy={mapY(simResult.teNm[activeIdx], subplotData.torque.min, subplotData.torque.max, subHBottom, 12, 26)}
+                      r={2.5}
+                      fill={chartPalette.orange}
+                    />
+                    <circle
+                      cx={hoverX}
+                      cy={mapY(simResult.tLoadNm[activeIdx], subplotData.torque.min, subplotData.torque.max, subHBottom, 12, 26)}
+                      r={2.5}
+                      fill={chartPalette.neutral}
+                    />
+                  </>
+                )}
+              </svg>
+            </div>
           </div>
         </div>
-        <svg viewBox={`0 0 ${chartPaths.w} ${chartPaths.h}`} className="w-full h-56 rounded-xs dyno-well border dyno-border">
-          <path d={chartPaths.pathSpeed} fill="none" stroke={chartPalette.violet} strokeWidth="1.9" />
-          <path d={chartPaths.pathId} fill="none" stroke={chartPalette.primary} strokeWidth="1.7" />
-          <path d={chartPaths.pathIq} fill="none" stroke={chartPalette.danger} strokeWidth="1.8" />
-          <path d={chartPaths.pathTe} fill="none" stroke={chartPalette.orange} strokeWidth="1.8" />
-          <path d={chartPaths.pathTload} fill="none" stroke={chartPalette.neutral} strokeWidth="1.4" strokeDasharray="4 3" />
-        </svg>
-      </div>}
+      )}
     </div>
   );
 };

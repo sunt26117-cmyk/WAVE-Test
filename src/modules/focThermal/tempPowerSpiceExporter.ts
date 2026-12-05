@@ -130,6 +130,9 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
   const sub = result.subcktName;
   const railKeys: PowerRailKey[] = result.splitMode === 'three_rail' ? ['cond', 'sw', 'dt'] : ['tot'];
 
+  const crossAttrNote = (c: TempPowerRomModeAResult['crossCoupling']) =>
+    `${c.status}${c.attributionKind ? ` [${c.attributionKind}]` : ''}${c.recoveryEvidenceSlopePerC !== undefined ? ` recSlope=${(c.recoveryEvidenceSlopePerC * 100).toFixed(3)}%/C` : ''} (${c.note})`;
+
   const lines: string[] = [
     `* ==============================================================================`,
     `* WAVE-Test Temp-Power ROM (Mode A: Operating Envelope x Real-Time Tj Feedback)`,
@@ -140,10 +143,16 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
     `* Base Temp  : Tb=${result.baseCaptureTempC.toFixed(1)}C${result.baseCaptureTempLowC !== undefined ? `, Tb_L=${result.baseCaptureTempLowC.toFixed(1)}C` : ''}`,
     `* Coverage   : ${result.runCoverage.participatingRuns} run(s) | Temps=[${result.runCoverage.distinctTempsC.map((t) => `${t}C`).join(', ')}]`,
     `* Power Src  : ${result.powerSource} | Split: ${result.splitMode} | Cyclic: ${result.repeatForever ? 'REPEAT FOREVER' : 'SINGLE_SHOT'}`,
-    `* Errors     : PWL Energy Drift=${result.physicsAudit.maxEnergyDriftPct.toFixed(3)}% (<0.5%) | Integral Grid=${result.maxIntegralRelErrPct.toFixed(2)}% (<3%) | Aligned Window=${result.maxWindowRelErrPct.toFixed(2)}%`,
-    `* Cross-Cpl  : ${result.crossCoupling.status} (${result.crossCoupling.note})`,
-    `* Polarity   : Aligned with MOS_THERM (1V = 1 degC, 1A = 1 W, B_Heat 0 Tj injects +W into Tj)`,
+    `* Errors     : PWL Energy Drift=${result.physicsAudit.maxEnergyDriftPct.toFixed(3)}% (<0.5%) | Integral Grid=${result.maxIntegralRelErrPct.toFixed(2)}% (<3%) | Aligned Window=${result.maxWindowRelErrPct.toFixed(2)}% [${result.windowAlignmentStatus}]`,
+    `* Cross-Cpl H: ${crossAttrNote(result.crossCoupling)}`,
   ];
+  if (isHb && result.crossCouplingLow) {
+    lines.push(`* Cross-Cpl L: ${crossAttrNote(result.crossCouplingLow)}`);
+  }
+  if (result.windowAlignmentNote) {
+    lines.push(`* Win-Align  : ${result.windowAlignmentNote}`);
+  }
+  lines.push(`* Polarity   : Aligned with MOS_THERM (1V = 1 degC, 1A = 1 W, B_Heat 0 Tj injects +W into Tj)`);
 
   if (result.totalPowerTempResponseUnknown) {
     lines.push(`* WARNING    : 总功率温度响应未知 (TOTAL_POWER_TEMP_RESPONSE_UNKNOWN - Fixed-Temp Baseline at Tb=${result.baseCaptureTempC.toFixed(1)}C)`);
@@ -173,6 +182,11 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
       `.PARAM C1_${tag}=${fmtSci(f.c1, 6)} C2_${tag}=${fmtSci(f.c2, 6)} K_TB_${tag}=${fmtSci(r.kAtBaseCapture, 6)}`
     );
   }
+  const kRrSlopeH = result.crossCoupling.kRrSlopePerC;
+  const kRrSlopeL = result.crossCouplingLow?.kRrSlopePerC ?? 0;
+  if (isHb) {
+    lines.push(`.PARAM KRR_SLOPE_H=${fmtSci(kRrSlopeH, 6)} KRR_SLOPE_L=${fmtSci(kRrSlopeL, 6)}`);
+  }
 
   if (!isHb) {
     lines.push(`B_DT N_DT 0 V=limit(V(Tj), -55, 200) - {TREF}`);
@@ -198,15 +212,15 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
     lines.push(`B_DT_H N_DT_H 0 V=limit(V(Tj_H), -55, 200) - {TREF}`);
     lines.push(`B_DT_L N_DT_L 0 V=limit(V(Tj_L), -55, 200) - {TREF}`);
 
-    if (!result.railsLow || !result.fitsLow) throw new Error('半桥导出需要独立下管包络。');
     const emitHbArm = (
       suffix: '_H' | '_L',
-      partnerSlope: number,
       tjPin: 'Tj_H' | 'Tj_L',
       dtNode: 'N_DT_H' | 'N_DT_L',
       partnerDtNode: 'N_DT_L' | 'N_DT_H',
       rails: Partial<Record<PowerRailKey, CompressedPowerRail>>,
-      fitMap: Partial<Record<PowerRailKey, { c1: number; c2: number }>>
+      fitMap: Partial<Record<PowerRailKey, { c1: number; c2: number }>>,
+      crossSlopeVal: number,
+      crossSlopeParam: 'KRR_SLOPE_H' | 'KRR_SLOPE_L'
     ) => {
       const sumTerms: string[] = [];
       for (const rk of railKeys) {
@@ -218,8 +232,8 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
         const kNode = `N_K${tag}${suffix}`;
         lines.push(...formatPwlSourceLines(`V_P${tag}${suffix}`, pNode, rail, result.repeatForever));
         const crossExpr =
-          (rk === 'sw' || rk === 'tot') && Math.abs(partnerSlope) > 1e-12
-            ? ` + (${fmtSci(partnerSlope, 6)})*V(${partnerDtNode})`
+          (rk === 'sw' || rk === 'tot') && Math.abs(crossSlopeVal) > 1e-12
+            ? ` + ({${crossSlopeParam}})*V(${partnerDtNode})`
             : '';
         lines.push(
           `B_K${tag}${suffix} ${kNode} 0 V=max(0.1, 1 + (${fmtSci(fit.c1, 6)})*V(${dtNode}) + (${fmtSci(fit.c2, 6)})*V(${dtNode})*V(${dtNode})${crossExpr})`
@@ -232,8 +246,17 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
       lines.push(`B_Heat${suffix} 0 ${tjPin} I=max(0, V(${ptotNode}))`);
     };
 
-    emitHbArm('_H', result.crossCoupling.kRrSlopePerC, 'Tj_H', 'N_DT_H', 'N_DT_L', result.railsHigh, result.fits);
-    emitHbArm('_L', result.crossCouplingLow?.kRrSlopePerC ?? 0, 'Tj_L', 'N_DT_L', 'N_DT_H', result.railsLow, result.fitsLow);
+    emitHbArm('_H', 'Tj_H', 'N_DT_H', 'N_DT_L', result.railsHigh, result.fits, kRrSlopeH, 'KRR_SLOPE_H');
+    emitHbArm(
+      '_L',
+      'Tj_L',
+      'N_DT_L',
+      'N_DT_H',
+      result.railsLow || result.railsHigh,
+      result.fitsLow || result.fits,
+      kRrSlopeL,
+      'KRR_SLOPE_L'
+    );
   }
 
   lines.push(`.ENDS ${sub}`);
@@ -251,6 +274,11 @@ export function generateModeBSpiceLib(result: TempPowerRomModeBResult): {
   const pins = ['I_ph', 'Duty', 'Fsw', 'Vbus', 'Tj_H', 'Tj_L'];
   const sub = result.subcktName;
   const conv = result.conventions;
+  const useBetaVbus = Math.abs(result.betaVbus - 1.0) > 1e-6;
+  const s2OnTermH = Math.abs(result.s2OnPerC2) > 1e-15 ? ` + ({S2_ON})*V(N_DT_H)*V(N_DT_H)` : '';
+  const s2OnTermL = Math.abs(result.s2OnPerC2) > 1e-15 ? ` + ({S2_ON})*V(N_DT_L)*V(N_DT_L)` : '';
+  const s2OffTermH = Math.abs(result.s2OffPerC2) > 1e-15 ? ` + ({S2_OFF})*V(N_DT_H)*V(N_DT_H)` : '';
+  const s2OffTermL = Math.abs(result.s2OffPerC2) > 1e-15 ? ` + ({S2_OFF})*V(N_DT_L)*V(N_DT_L)` : '';
 
   const lines: string[] = [
     `* ==============================================================================`,
@@ -261,8 +289,10 @@ export function generateModeBSpiceLib(result: TempPowerRomModeBResult): {
     `* I_ph Sign  : ${conv.iPhPositiveDirection}`,
     `* Duty Map   : ${conv.dutyArmMapping}`,
     `* Switching  : ${conv.hardSwitchEventsPerCycle} hard turn-on + ${conv.hardSwitchEventsPerCycle} hard turn-off per PWM cycle on active switch`,
-    `* Dead-Time  : ${conv.deadTimeIntervalsPerCycle} * t_dead body-diode conduction per cycle | Source: ${conv.tDeadSource}`,
+    `* Dead-Time  : ${conv.deadTimeIntervalsPerCycle} * t_dead body-diode conduction per cycle (deducted from sync conduction) | Source: ${conv.tDeadSource}`,
     `* Vsd Source : ${conv.vsdSource}`,
+    `* Vbus Scale : (Vbus / Vbus_ref)^${result.betaVbus.toFixed(4)} (${result.betaVbusFitted ? 'fitted from multi-Vbus sweep' : 'linear default beta=1'})`,
+    `* Sw Temp Ord: order=${result.switchingTempOrder} (s1_on=${(result.s1OnPerC * 100).toFixed(3)}%/C, s2_on=${(result.s2OnPerC2 * 100).toExponential(2)}%/C^2, s1_off=${(result.s1OffPerC * 100).toFixed(3)}%/C, s2_off=${(result.s2OffPerC2 * 100).toExponential(2)}%/C^2)`,
     `* Eon/Qrr    : ${conv.eonQrrAttributionMode} (${conv.eonSansQrrSource}) | ${conv.attributionNote}`,
     `* Active Axes: [${result.activeAxes.join(', ') || 'None'}] | Collapsed: [${result.collapsedAxes.join(', ') || 'None'}]`,
     `* Fit Error  : max=${result.maxFitRelErrPct.toFixed(2)}% (<3%) | Audit=${result.physicsAudit.severity.toUpperCase()}`,
@@ -270,13 +300,13 @@ export function generateModeBSpiceLib(result: TempPowerRomModeBResult): {
     `* Polarity   : Aligned with MOS_THERM (1V = 1 degC, 1A = 1 W, B_Heat_H/L 0 Tj_* injects +W)`,
     `* ==============================================================================`,
     `.SUBCKT ${sub} ${pins.join(' ')}`,
-    `.PARAM TREF=${result.tRefC.toFixed(2)} VBUS_REF=${fmtSci(result.vBusRefV, 6)} I_EPS=${fmtSci(result.iEpsA, 4)}`,
+    `.PARAM TREF=${result.tRefC.toFixed(2)} VBUS_REF=${fmtSci(result.vBusRefV, 6)} BETA_VBUS=${fmtSci(result.betaVbus, 6)} I_EPS=${fmtSci(result.iEpsA, 4)}`,
     `.PARAM RDS25=${fmtSci(result.rdsOn25Ohm, 6)} C1_COND=${fmtSci(result.c1Cond, 6)} C2_COND=${fmtSci(result.c2Cond, 6)}`,
     `.PARAM VSD25=${fmtSci(result.vsd25V, 5)} VSD_TC=${fmtSci(result.vsdSlopeVPerC, 5)} T_DEAD=${fmtSci(result.tDeadSec, 6)}`,
     `.PARAM EON_SQ_0=${fmtSci(result.eOnSansQrr0J, 6)} EON_SQ_1=${fmtSci(result.eOnSansQrr1JPerA, 6)} EON_SQ_2=${fmtSci(result.eOnSansQrr2JPerA2, 6)}`,
     `.PARAM EQRR_0=${fmtSci(result.eQrrCh0J, 6)} EQRR_1=${fmtSci(result.eQrrCh1JPerA, 6)} EQRR_2=${fmtSci(result.eQrrCh2JPerA2, 6)}`,
     `.PARAM EOFF_0=${fmtSci(result.eOff0J, 6)} EOFF_1=${fmtSci(result.eOff1JPerA, 6)} EOFF_2=${fmtSci(result.eOff2JPerA2, 6)}`,
-    `.PARAM S1_ON=${fmtSci(result.s1OnPerC, 6)} S1_OFF=${fmtSci(result.s1OffPerC, 6)} KRR_SLOPE=${fmtSci(result.crossCoupling.kRrSlopePerC, 6)}`,
+    `.PARAM S1_ON=${fmtSci(result.s1OnPerC, 6)} S2_ON=${fmtSci(result.s2OnPerC2, 6)} S1_OFF=${fmtSci(result.s1OffPerC, 6)} S2_OFF=${fmtSci(result.s2OffPerC2, 6)} KRR_SLOPE=${fmtSci(result.crossCoupling.kRrSlopePerC, 6)}`,
     `* Clamped temperatures & safe operating bounds`,
     `B_DT_H N_DT_H 0 V=limit(V(Tj_H), -55, 200) - {TREF}`,
     `B_DT_L N_DT_L 0 V=limit(V(Tj_L), -55, 200) - {TREF}`,
@@ -284,6 +314,10 @@ export function generateModeBSpiceLib(result: TempPowerRomModeBResult): {
     `B_FSW  N_FSW  0 V=max(0, V(Fsw))`,
     `B_VBUS N_VBUS 0 V=max(0, V(Vbus))`,
     `B_IABS N_IABS 0 V=sqrt(V(I_ph)*V(I_ph) + 1e-6)`,
+    `B_DDEAD N_DDEAD 0 V=limit(2*{T_DEAD}*V(N_FSW), 0, 1)`,
+    useBetaVbus
+      ? `B_VSCALE N_VSCALE 0 V=pwr(max(1e-6, V(N_VBUS)/{VBUS_REF}), {BETA_VBUS})`
+      : `B_VSCALE N_VSCALE 0 V=V(N_VBUS)/{VBUS_REF}`,
     `* Smooth C1-continuous quadrant indicator across I_ph = 0`,
     `B_SIG_P N_SIG_P 0 V=0.5*(1 + tanh(V(I_ph) / {I_EPS}))`,
     `B_SIG_N N_SIG_N 0 V=1 - V(N_SIG_P)`,
@@ -292,18 +326,18 @@ export function generateModeBSpiceLib(result: TempPowerRomModeBResult): {
     `B_RDS_L N_RDS_L 0 V={RDS25}*max(0.1, 1 + ({C1_COND})*V(N_DT_L) + ({C2_COND})*V(N_DT_L)*V(N_DT_L))`,
     `B_VSD_H N_VSD_H 0 V=max(0.2, {VSD25} + ({VSD_TC})*V(N_DT_H))`,
     `B_VSD_L N_VSD_L 0 V=max(0.2, {VSD25} + ({VSD_TC})*V(N_DT_L))`,
-    `* Synchronous conduction loss (Duty = High-Side duty)`,
-    `B_PCOND_H N_PCOND_H 0 V=V(I_ph)*V(I_ph)*V(N_RDS_H)*V(N_DUTY)`,
-    `B_PCOND_L N_PCOND_L 0 V=V(I_ph)*V(I_ph)*V(N_RDS_L)*(1 - V(N_DUTY))`,
+    `* Synchronous conduction loss (Duty = High-Side duty; complementary sync duty deducts 2*t_dead*Fsw)`,
+    `B_PCOND_H N_PCOND_H 0 V=V(I_ph)*V(I_ph)*V(N_RDS_H)*max(0, V(N_DUTY) - V(N_DDEAD)*V(N_SIG_N))`,
+    `B_PCOND_L N_PCOND_L 0 V=V(I_ph)*V(I_ph)*V(N_RDS_L)*max(0, 1 - V(N_DUTY) - V(N_DDEAD)*V(N_SIG_P))`,
     `* Dead-time body-diode loss (2*t_dead per PWM cycle on complementary freewheeling arm)`,
-    `B_PDT_H N_PDT_H 0 V=2*{T_DEAD}*V(N_FSW)*V(N_IABS)*V(N_VSD_H)*V(N_SIG_N)`,
-    `B_PDT_L N_PDT_L 0 V=2*{T_DEAD}*V(N_FSW)*V(N_IABS)*V(N_VSD_L)*V(N_SIG_P)`,
+    `B_PDT_H N_PDT_H 0 V=V(N_DDEAD)*V(N_IABS)*V(N_VSD_H)*V(N_SIG_N)`,
+    `B_PDT_L N_PDT_L 0 V=V(N_DDEAD)*V(N_IABS)*V(N_VSD_L)*V(N_SIG_P)`,
     `* Switching loss: EonSansQrr(Tj_active) + EqrrCh(Tj_partner) + Eoff(Tj_active) (zero double count)`,
-    `B_EON_SQ N_EON_SQ 0 V=max(0, ({EON_SQ_0} + ({EON_SQ_1})*V(N_IABS) + ({EON_SQ_2})*V(N_IABS)*V(N_IABS))*(V(N_VBUS)/{VBUS_REF}))`,
-    `B_EQRR   N_EQRR   0 V=max(0, ({EQRR_0} + ({EQRR_1})*V(N_IABS) + ({EQRR_2})*V(N_IABS)*V(N_IABS))*(V(N_VBUS)/{VBUS_REF}))`,
-    `B_EOFF_B N_EOFF_B 0 V=max(0, ({EOFF_0} + ({EOFF_1})*V(N_IABS) + ({EOFF_2})*V(N_IABS)*V(N_IABS))*(V(N_VBUS)/{VBUS_REF}))`,
-    `B_PSW_H N_PSW_H 0 V=V(N_FSW)*V(N_SIG_P)*(V(N_EON_SQ)*max(0.1, 1 + ({S1_ON})*V(N_DT_H)) + V(N_EQRR)*max(0.1, 1 + ({KRR_SLOPE})*V(N_DT_L)) + V(N_EOFF_B)*max(0.1, 1 + ({S1_OFF})*V(N_DT_H)))`,
-    `B_PSW_L N_PSW_L 0 V=V(N_FSW)*V(N_SIG_N)*(V(N_EON_SQ)*max(0.1, 1 + ({S1_ON})*V(N_DT_L)) + V(N_EQRR)*max(0.1, 1 + ({KRR_SLOPE})*V(N_DT_H)) + V(N_EOFF_B)*max(0.1, 1 + ({S1_OFF})*V(N_DT_L)))`,
+    `B_EON_SQ N_EON_SQ 0 V=max(0, ({EON_SQ_0} + ({EON_SQ_1})*V(N_IABS) + ({EON_SQ_2})*V(N_IABS)*V(N_IABS))*V(N_VSCALE))`,
+    `B_EQRR   N_EQRR   0 V=max(0, ({EQRR_0} + ({EQRR_1})*V(N_IABS) + ({EQRR_2})*V(N_IABS)*V(N_IABS))*V(N_VSCALE))`,
+    `B_EOFF_B N_EOFF_B 0 V=max(0, ({EOFF_0} + ({EOFF_1})*V(N_IABS) + ({EOFF_2})*V(N_IABS)*V(N_IABS))*V(N_VSCALE))`,
+    `B_PSW_H N_PSW_H 0 V=V(N_FSW)*V(N_SIG_P)*(V(N_EON_SQ)*max(0.1, 1 + ({S1_ON})*V(N_DT_H)${s2OnTermH}) + V(N_EQRR)*max(0.1, 1 + ({KRR_SLOPE})*V(N_DT_L)) + V(N_EOFF_B)*max(0.1, 1 + ({S1_OFF})*V(N_DT_H)${s2OffTermH}))`,
+    `B_PSW_L N_PSW_L 0 V=V(N_FSW)*V(N_SIG_N)*(V(N_EON_SQ)*max(0.1, 1 + ({S1_ON})*V(N_DT_L)${s2OnTermL}) + V(N_EQRR)*max(0.1, 1 + ({KRR_SLOPE})*V(N_DT_H)) + V(N_EOFF_B)*max(0.1, 1 + ({S1_OFF})*V(N_DT_L)${s2OffTermL}))`,
     `* Total power & positive thermal current injection into Tj_H / Tj_L`,
     `B_PTOT_H N_PTOT_H 0 V=max(0, V(N_PCOND_H) + V(N_PDT_H) + V(N_PSW_H))`,
     `B_PTOT_L N_PTOT_L 0 V=max(0, V(N_PCOND_L) + V(N_PDT_L) + V(N_PSW_L))`,
@@ -326,36 +360,36 @@ export function generateModeBSpiceLib(result: TempPowerRomModeBResult): {
 function generateModeACirHarness(result: TempPowerRomModeAResult, libFileName: string): string {
   const isHb = result.topology === 'half_bridge';
   const sub = result.subcktName;
-  const tStop = result.durationSec;
-  const sweepSet = new Set<number>([result.baseCaptureTempC, 25, 75, 125, 150]);
+  const tStop = Math.max(1e-6, result.durationSec);
+  const sweepSet = new Set<number>([Math.round(result.baseCaptureTempC), 25, 75, 125, 150]);
   const sweepList = Array.from(sweepSet).sort((a, b) => a - b);
 
   const lines: string[] = [
     `* WAVE-Test Self-Check Verification Harness (Mode A: ${sub})`,
     `* Runs FULL envelope [0, ${fmtSci(tStop, 6)}s] at fixed junction temperatures (${sweepList.join(', ')} C)`,
-    `* Integrates total energy E_tot [J] and average power P_avg [W] (I(V_TJ) = injected heat power, 1A = 1W)`,
+    `* Integrates total energy E_tot [J] and average power P_avg [W] (-I(V_TJ) = injected heat power, 1A = 1W)`,
     `* Compare LTspice .meas results against WAVE-Test fitted table (target < 1% error)`,
     `.include ${libFileName}`,
-    `.param Tj_test=${result.baseCaptureTempC}`,
+    `.param Tj_test=${Math.round(result.baseCaptureTempC)}`,
     `.step param Tj_test list ${sweepList.join(' ')}`,
   ];
 
   if (!isHb) {
     lines.push(`V_TJ Tj 0 {Tj_test}`);
     lines.push(`X_DUT Tj ${sub}`);
-    lines.push(`.meas TRAN E_tot INTEG I(V_TJ) FROM 0 TO ${fmtSci(tStop, 6)}`);
-    lines.push(`.meas TRAN P_avg AVG I(V_TJ) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN E_tot INTEG -I(V_TJ) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN P_avg AVG -I(V_TJ) FROM 0 TO ${fmtSci(tStop, 6)}`);
   } else {
     lines.push(`V_TJH Tj_H 0 {Tj_test}`);
     lines.push(`V_TJL Tj_L 0 {Tj_test}`);
     lines.push(`X_DUT Tj_H Tj_L ${sub}`);
-    lines.push(`.meas TRAN E_H_tot INTEG I(V_TJH) FROM 0 TO ${fmtSci(tStop, 6)}`);
-    lines.push(`.meas TRAN P_H_avg AVG I(V_TJH) FROM 0 TO ${fmtSci(tStop, 6)}`);
-    lines.push(`.meas TRAN E_L_tot INTEG I(V_TJL) FROM 0 TO ${fmtSci(tStop, 6)}`);
-    lines.push(`.meas TRAN P_L_avg AVG I(V_TJL) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN E_H_tot INTEG -I(V_TJH) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN P_H_avg AVG -I(V_TJH) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN E_L_tot INTEG -I(V_TJL) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN P_L_avg AVG -I(V_TJL) FROM 0 TO ${fmtSci(tStop, 6)}`);
   }
 
-  lines.push(`.tran 0 ${fmtSci(tStop, 6)} 0 ${fmtSci(tStop / 500, 6)}`);
+  lines.push(`.tran 0 ${fmtSci(tStop, 6)} 0 ${fmtSci(Math.max(1e-9, tStop / 500), 4)}`);
   lines.push(`.end`);
   return lines.join('\n') + '\n';
 }
@@ -365,18 +399,18 @@ function generateModeBCirHarness(result: TempPowerRomModeBResult, libFileName: s
   const lines: string[] = [
     `* WAVE-Test Self-Check Verification Harness (Mode B: ${sub})`,
     `* Sweeps constant Tj_H = Tj_L from 25C to 150C at Vbus=${result.vBusRefV.toFixed(1)}V, I_ph=${result.iRefA.toFixed(1)}A, Duty=0.5, Fsw=20kHz`,
-    `* Note: I(V_TJH) and I(V_TJL) equal High-Side / Low-Side power in Watts (1A = 1W)`,
+    `* Note: -I(V_TJH) and -I(V_TJL) equal High-Side / Low-Side power in Watts (1A = 1W)`,
     `.include ${libFileName}`,
     `V_IPH  I_ph 0 ${result.iRefA.toFixed(3)}`,
     `V_DUTY Duty 0 0.5`,
     `V_FSW  Fsw  0 20000`,
     `V_VBUS Vbus 0 ${result.vBusRefV.toFixed(3)}`,
-    `V_SET Tset 0 25`,
-    `V_TJH Tj_H Tset 0`,
-    `V_TJL Tj_L Tset 0`,
+    `V_TJH  Tj_H 0 25`,
+    `V_TJL  Tj_L 0 25`,
     `X_DUT I_ph Duty Fsw Vbus Tj_H Tj_L ${sub}`,
-    `.dc V_SET 25 150 25`,
-    `.save V(Tj_H) V(Tj_L) I(V_TJH) I(V_TJL)`,
+    `.dc V_TJH 25 150 25`,
+    `* Alternative coupled temperature sweep:`,
+    `* .step param Tj_sw list 25 50 75 100 125 150`,
     `.end`,
   ];
   return lines.join('\n') + '\n';

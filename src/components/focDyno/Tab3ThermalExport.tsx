@@ -251,18 +251,38 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
   return (
     <div className="space-y-4">
       {/* Steady-state point & Export Configuration */}
-      <div className="dyno-card space-y-4 rounded-sm border p-4">
+      <div className="dyno-card space-y-4 rounded-md border p-4">
       {pointResult.alerts.iqSignAmbiguous && (
-        <label className="block rounded-md p-3 dyno-alert-warn text-sm">
-          根据实测相电流或控制器指令确认 Iq，再送入 MOS 热仿真
-          <select className="dyno-input ml-2" value={confirmedIqA ?? ''} onChange={(event) =>
-            setBranch(event.target.value === '' ? undefined : { key: branchKey, iq: Number(event.target.value) })}>
-            <option value="">待确认（预览使用绝对值最小的解）</option>
-            {pointResult.iqCandidatesA.map((candidate) => (
-              <option key={candidate} value={candidate}>{candidate.toFixed(4)} A</option>
-            ))}
-          </select>
-        </label>
+        <div className="dyno-alert-warn flex flex-wrap items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <div className="min-w-0">
+              <div className="font-semibold">检测到双根/符号歧义，请先确认 Iq 物理分支</div>
+              <div className="opacity-85">请依据实测相电流或控制器指令选定正确分支，确认前将锁定热交接与导出操作。</div>
+            </div>
+          </div>
+          <label className="flex items-center gap-2 shrink-0">
+            <span className="font-semibold whitespace-nowrap">Iq 分支:</span>
+            <select
+              aria-label="确认 Iq 物理分支"
+              className="dyno-input rounded-sm border px-2.5 py-1 font-mono text-xs font-semibold focus:outline-none cursor-pointer"
+              value={confirmedIqA ?? ''}
+              onChange={(event) =>
+                setBranch(event.target.value === '' ? undefined : { key: branchKey, iq: Number(event.target.value) })
+              }
+            >
+              <option value="">待确认（预览取 |Iq| 最小解）</option>
+              {pointResult.iqCandidatesA.map((candidate) => (
+                <option key={candidate} value={candidate}>
+                  {candidate >= 0 ? '+' : ''}{candidate.toFixed(4)} A
+                </option>
+              ))}
+            </select>
+            <span className={`rounded-xs border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${needsIqConfirmation ? 'dyno-alert-warn' : 'dyno-alert-ok'}`}>
+              {needsIqConfirmation ? '待确认' : '已确认'}
+            </span>
+          </label>
+        </div>
       )}
 
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -299,12 +319,19 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
 
             <button
               type="button"
-              disabled={Boolean(synth.error)}
+              disabled={Boolean(synth.error) || needsIqConfirmation}
+              title={
+                synth.error
+                  ? synth.error
+                  : needsIqConfirmation
+                  ? '存在双根/符号歧义，请先在上方“Iq 分支”下拉框确认物理分支'
+                  : '将当前恒定稳态工况导入 MOS Thermal 6-MOS 工作台'
+              }
               onClick={handleImportToThermal}
               className="dyno-btn-primary inline-flex items-center gap-1.5 rounded-sm px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
             >
               <Flame className="h-3.5 w-3.5" />
-              {synth.error ? '工况无解' : '导入恒定工况到 MOS Thermal'}
+              {synth.error ? '工况无解' : needsIqConfirmation ? '请先确认 Iq 分支' : '导入恒定工况到 MOS Thermal'}
             </button>
 
             <div className="relative" ref={exportMenuRef}>
@@ -327,7 +354,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
                   <button
                     type="button"
                     role="menuitem"
-                    disabled={Boolean(synth.error)}
+                    disabled={Boolean(synth.error) || needsIqConfirmation}
                     onClick={() => {
                       setExportMenuOpen(false);
                       handleViewInScope();
@@ -341,7 +368,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
                   <button
                     type="button"
                     role="menuitem"
-                    disabled={Boolean(synth.error)}
+                    disabled={Boolean(synth.error) || needsIqConfirmation}
                     onClick={() => {
                       setExportMenuOpen(false);
                       handleDownloadCsv();
@@ -356,7 +383,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
                     <button
                       type="button"
                       role="menuitem"
-                      disabled={Boolean(synth.error)}
+                      disabled={Boolean(synth.error) || needsIqConfirmation}
                       onClick={() => {
                         setExportMenuOpen(false);
                         handleAppendMissionStage();
@@ -630,7 +657,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
                   { label: 'Ic (A)', color: chartPalette.tertiary, values: previewSamples.map((s) => s.icA) },
                 ]}
               />
-              <div className="dyno-card rounded-sm border p-3.5">
+              <div className="dyno-card rounded-md border p-3.5">
                 <div className="mb-1.5 text-[11px] dyno-text-muted">CSV 前 4 行格式预览 (UTF-8, Time 单位: s)</div>
                 <pre className="overflow-x-auto font-mono text-[11px] leading-relaxed tabular-nums dyno-text-secondary">
                   {synth.csvContent.split('\n').slice(0, 5).join('\n')}
@@ -638,14 +665,14 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
               </div>
             </>
           ) : (
-            <div className="dyno-card flex h-64 items-center justify-center rounded-sm border px-6 text-center text-sm text-rose-400">
+            <div className="dyno-card flex h-64 items-center justify-center rounded-md border px-6 text-center text-sm text-rose-400">
               当前输入工况无物理实数解，请调整 V_meas / I_bus / n 后导出。
             </div>
           )}
         </div>
 
         {/* Handoff Preview Card (Two-group split: Written vs Preserved) */}
-        <div className="dyno-card space-y-3 rounded-sm border p-3.5 xl:col-span-5">
+        <div className="dyno-card space-y-3 rounded-md border p-3.5 xl:col-span-5">
           <div className="flex flex-wrap items-start justify-between gap-2 border-b dyno-border pb-2">
             <div>
               <h4 className="text-sm font-semibold dyno-text-primary">交接参数预览</h4>
@@ -718,7 +745,7 @@ export const Tab3ThermalExport: React.FC<Tab3Props> = ({
               {preservedThermalParams.map((item) => (
                 <div
                   key={item.key}
-                  className="dyno-well rounded-xs border px-2 py-1 font-mono text-[11px] dyno-text-muted"
+                  className="dyno-well rounded-sm px-2 py-1 font-mono text-[11px] dyno-text-muted"
                 >
                   {item.label}
                 </div>

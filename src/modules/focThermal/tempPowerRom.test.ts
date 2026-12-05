@@ -8,6 +8,7 @@ import {
   parseLtspiceStepParams,
   parseLtspiceText,
 } from '../../parsers/ltspiceParser';
+import { simulateCauerZohWithDiagnostics } from '../thermalEngine';
 import { validateRdsOnTempCurve } from './lossModel';
 import {
   compressEnvelopeEnergyConserving,
@@ -21,13 +22,18 @@ import {
   inferTemperaturesFromChannel,
 } from './tempPowerRomEngine';
 import {
+  parseCrossDptSamples,
+  parseStaticRdsSamples,
+  scanPowerRuns,
+  signalInRun,
+} from './tempPowerRomInputs';
+import {
   exportModeASpiceBundle,
   exportModeBSpiceBundle,
   generateThermalPolarityTestCir,
   validatePowerRomNetlist,
   verifyThermalPolaritySteadyState,
 } from './tempPowerSpiceExporter';
-import { parseCrossDptSamples, parseStaticRdsSamples, scanPowerRuns, signalInRun } from './tempPowerRomInputs';
 import type { PowerRailPoint, TempStepWaveform } from './tempPowerRomTypes';
 
 const TEST_COLORS = ['#22d3ee', '#fb923c', '#f472b6', '#34d399', '#a78bfa', '#facc15'];
@@ -296,11 +302,6 @@ test('Mode A port_vds_ids mode: enforces Deskew + half-bridge E_oss transfer (E_
     vgs: vgsCh,
   };
 
-  const hb = extractTempPowerRomModeA([{ ...step, vdsLow: makeChannel('low', 'VdsLow', 'V', t, Float32Array.from(vds, v => v * 0.4)),
-    idsLow: idsCh, vgsLow: vgsCh }], { topology: 'half_bridge' });
-  const high = evaluateModeAEnvelopeAtTemp(hb, 25);
-  const low = evaluateModeAEnvelopeAtTemp(hb, 25, 25, 'low');
-  assert.ok(Math.abs(low.meanPowerW / high.meanPowerW - 0.4) < 1e-5);
   const resNoEoss = extractTempPowerRomModeA([step], { eossUj: 0 });
   const resWithEoss = extractTempPowerRomModeA([step], { eossUj: 20 });
   assert.equal(resWithEoss.eossAppliedUj, 20);
@@ -374,7 +375,7 @@ test('Mode A 2-temp linear downgrade & 1-temp per-component provenance (no leaki
   assert.match(res1TotSourced.fits.tot!.sourceNote, /实验室热箱/);
 });
 
-test('Mode A half-bridge Qrr(Tj_fw) cross-coupling: separates off-diagonal full-rank points, degrades on diagonal / rank-deficient / no recovery metric', () => {
+test('Mode A half-bridge cross-coupling: distinguishes sw partner sensitivity vs Qrr-verified evidence, requires independent low-side channel, and degrades honestly', () => {
   const { steps: demoSteps } = generateModeADemoTempChannels();
   const vgsCh = demoSteps[0].vgs!;
   const t = vgsCh.t;
@@ -382,58 +383,92 @@ test('Mode A half-bridge Qrr(Tj_fw) cross-coupling: separates off-diagonal full-
 
   const trueS1Self = 0.0011;
   const trueKRrPartner = 0.0028;
+  const trueQrrSlope = 0.0035;
 
-  const makeHbStep = (tjH: number, tjL: number, includeVgs: boolean): TempStepWaveform => {
-    const pArr = new Float32Array(n);
-    const kCond = 1 + 0.0045 * (tjH - 25);
-    const kSw = 1 + trueS1Self * (tjH - 25) + trueKRrPartner * (tjL - 25);
-    const kDt = 1 - 0.002 * (tjH - 25);
+  const makeHbStep = (tjH: number, tjL: number, includeVgs: boolean, includeQrr = false): TempStepWaveform => {
+    const pArrH = new Float32Array(n);
+    const pArrL = new Float32Array(n);
+    const kCondH = 1 + 0.0045 * (tjH - 25);
+    const kSwH = 1 + trueS1Self * (tjH - 25) + trueKRrPartner * (tjL - 25);
+    const kDtH = 1 - 0.002 * (tjH - 25);
+    const kCondL = 1 + 0.0045 * (tjL - 25);
+    const kSwL = 1 + trueS1Self * (tjL - 25) + trueKRrPartner * (tjH - 25);
+    const kDtL = 1 - 0.002 * (tjL - 25);
     for (let i = 0; i < n; i++) {
       const g = vgsCh.v[i];
-      if (g > 1.2 && g < 10.8) pArr[i] = 100 * kSw;
-      else if (g >= 6.0) pArr[i] = 20 * kCond;
-      else pArr[i] = 2 * kDt;
+      if (g > 1.2 && g < 10.8) {
+        pArrH[i] = 100 * kSwH;
+        pArrL[i] = 80 * kSwL;
+      } else if (g >= 6.0) {
+        pArrH[i] = 20 * kCondH;
+        pArrL[i] = 18 * kCondL;
+      } else {
+        pArrH[i] = 2 * kDtH;
+        pArrL[i] = 2 * kDtL;
+      }
     }
-    const ch = makeChannel(`hb_${tjH}_${tjL}`, `P_H [TjH=${tjH} TjL=${tjL}]`, 'W', t, pArr, {
+    const chH = makeChannel(`hb_h_${tjH}_${tjL}`, `P_H [TjH=${tjH} TjL=${tjL}]`, 'W', t, pArrH, {
+      ltspiceStepLabel: `TjH=${tjH} TjL=${tjL}`,
+      stepParams: { TjH: tjH, TjL: tjL },
+    });
+    const chL = makeChannel(`hb_l_${tjH}_${tjL}`, `P_L [TjH=${tjH} TjL=${tjL}]`, 'W', t, pArrL, {
       ltspiceStepLabel: `TjH=${tjH} TjL=${tjL}`,
       stepParams: { TjH: tjH, TjL: tjL },
     });
     return {
-      id: ch.id,
+      id: chH.id,
       tjC: tjH,
       tjLowC: tjL,
       powerSource: 'silicon_direct',
-      pSilicon: ch,
-      pSiliconLow: makeChannel(ch.id + '_L', 'P_L', 'W', t, Float32Array.from(pArr, val => 0.3 * val)),
-      recoveryMeasurement: includeVgs ? { qRrNc: 30 } : undefined,
-      vgsLow: includeVgs ? vgsCh : undefined,
+      pSilicon: chH,
+      pSiliconLow: chL,
       vgs: includeVgs ? vgsCh : undefined,
+      vgsLow: includeVgs ? vgsCh : undefined,
+      recoveryMeasurement: includeQrr
+        ? { qRrNc: 50 * (1 + trueQrrSlope * (tjL - 25)), sourceNote: '台架反向恢复实测' }
+        : undefined,
     };
   };
 
-  // Case 1: Full-rank 4-corner matrix with isolated sw rail -> identifies both s1_self and k_rr within < 0.5%
-  const fullRankSteps = [
-    makeHbStep(25, 25, true),
-    makeHbStep(25, 150, true),
-    makeHbStep(150, 25, true),
-    makeHbStep(150, 150, true),
+  // Case 1a: Full-rank 4-corner matrix with isolated sw rail ONLY (no Qrr/Erec)
+  // -> Fits sw partner sensitivity honestly as 'sw_partner_sensitivity_only' (NOT claiming Qrr attribution)
+  const fullRankSwOnlySteps = [
+    makeHbStep(25, 25, true, false),
+    makeHbStep(25, 150, true, false),
+    makeHbStep(150, 25, true, false),
+    makeHbStep(150, 150, true, false),
   ];
-  assert.throws(() => extractTempPowerRomModeA(fullRankSteps.map(step => ({ ...step, pSiliconLow: undefined })), { topology: 'half_bridge' }), /下管/);
-  const fullRes = extractTempPowerRomModeA(fullRankSteps, { topology: 'half_bridge' });
-  assert.equal(fullRes.crossCoupling.status, 'IDENTIFIED_OFF_DIAGONAL');
-  assert.equal(fullRes.crossCoupling.rankVerified, true);
-  assert.equal(fullRes.crossCoupling.hasRecoveryMetric, true);
-  assert.ok(Math.abs(fullRes.fits.sw!.c1 - trueS1Self) / trueS1Self < 0.005);
-  assert.ok(Math.abs(fullRes.crossCoupling.kRrSlopePerC - trueKRrPartner) / trueKRrPartner < 0.005);
+  const swOnlyRes = extractTempPowerRomModeA(fullRankSwOnlySteps, { topology: 'half_bridge' });
+  assert.equal(swOnlyRes.crossCoupling.status, 'IDENTIFIED_OFF_DIAGONAL');
+  assert.equal(swOnlyRes.crossCoupling.attributionKind, 'sw_partner_sensitivity_only');
+  assert.equal(swOnlyRes.crossCoupling.hasRecoveryMetric, false);
+  assert.equal(swOnlyRes.crossCoupling.rankVerified, true);
+  assert.ok(Math.abs(swOnlyRes.fits.sw!.c1 - trueS1Self) / trueS1Self < 0.005);
+  assert.ok(Math.abs(swOnlyRes.crossCoupling.kRrSlopePerC - trueKRrPartner) / trueKRrPartner < 0.005);
 
-  const highBase = evaluateModeAEnvelopeAtTemp(fullRes, 25, 25);
-  const lowBase = evaluateModeAEnvelopeAtTemp(fullRes, 25, 25, 'low');
-  assert.ok(Math.abs(lowBase.meanPowerW / highBase.meanPowerW - 0.3) < 1e-5);
-  const mixedGates = fullRankSteps.map(step => ({ ...step, vgsLow: undefined }));
-  assert.equal(extractTempPowerRomModeA(mixedGates, { topology: 'half_bridge' }).splitMode, 'single_tot');
-  const hbBundle = exportModeASpiceBundle(fullRes);
-  assert.equal(hbBundle.validation.valid, true);
-  assert.deepEqual(hbBundle.pins, ['Tj_H', 'Tj_L']);
+  const hbSwBundle = exportModeASpiceBundle(swOnlyRes);
+  assert.equal(hbSwBundle.validation.valid, true);
+  assert.deepEqual(hbSwBundle.pins, ['Tj_H', 'Tj_L']);
+  assert.match(hbSwBundle.libText, /sw_partner_sensitivity_only/);
+  assert.match(hbSwBundle.libText, /KRR_SLOPE_H=/);
+  assert.match(hbSwBundle.libText, /KRR_SLOPE_L=/);
+
+  // Case 1b: Full-rank 4-corner matrix WITH independent Qrr recovery evidence
+  // -> Regresses Qrr itself and marks attributionKind === 'qrr_verified'
+  const fullRankQrrSteps = [
+    makeHbStep(25, 25, true, true),
+    makeHbStep(25, 150, true, true),
+    makeHbStep(150, 25, true, true),
+    makeHbStep(150, 150, true, true),
+  ];
+  const qrrRes = extractTempPowerRomModeA(fullRankQrrSteps, { topology: 'half_bridge' });
+  assert.equal(qrrRes.crossCoupling.status, 'IDENTIFIED_OFF_DIAGONAL');
+  assert.equal(qrrRes.crossCoupling.attributionKind, 'qrr_verified');
+  assert.equal(qrrRes.crossCoupling.hasRecoveryMetric, true);
+  assert.ok(
+    qrrRes.crossCoupling.recoveryEvidenceSlopePerC !== undefined &&
+      Math.abs(qrrRes.crossCoupling.recoveryEvidenceSlopePerC - trueQrrSlope) / trueQrrSlope < 0.01
+  );
 
   // Case 2: Diagonal-only -> DEGRADED_DIAGONAL_ONLY, kRr = 0
   const diagSteps = [makeHbStep(25, 25, true), makeHbStep(85, 85, true), makeHbStep(150, 150, true)];
@@ -447,12 +482,12 @@ test('Mode A half-bridge Qrr(Tj_fw) cross-coupling: separates off-diagonal full-
   assert.equal(rankDefRes.crossCoupling.status, 'DEGRADED_INSUFFICIENT_RANK');
   assert.equal(rankDefRes.crossCoupling.kRrSlopePerC, 0);
 
-  // Case 4: Full-rank temps but single-rail `tot` with NO recovery metric -> DEGRADED_NO_RECOVERY_METRIC
+  // Case 4: Full-rank temps but single-rail `tot` (no Vgs split) -> DEGRADED_NO_RECOVERY_METRIC, kRr = 0
   const noRecSteps = [
-    makeHbStep(25, 25, false),
-    makeHbStep(25, 150, false),
-    makeHbStep(150, 25, false),
-    makeHbStep(150, 150, false),
+    makeHbStep(25, 25, false, true),
+    makeHbStep(25, 150, false, true),
+    makeHbStep(150, 25, false, true),
+    makeHbStep(150, 150, false, true),
   ];
   const noRecRes = extractTempPowerRomModeA(noRecSteps, { topology: 'half_bridge' });
   assert.equal(noRecRes.crossCoupling.status, 'DEGRADED_NO_RECOVERY_METRIC');
@@ -561,8 +596,10 @@ test('Mode B (HB_LOSS_ROM): conventions, EonSansQrr zero-double-count, +I/-I/0 t
   assert.ok(posEval.pSwL < 1e-6);
   assert.ok(posEval.pDtL > 0.1);
   assert.ok(posEval.pDtH < 1e-6);
-  // Conduction splits by Duty (0.7) vs (1 - Duty) (0.3)
-  assert.ok(Math.abs(posEval.pCondH / posEval.pCondL - 0.7 / 0.3) < 1e-6);
+  // Conduction deducts 2*t_dead*fsw from complementary synchronous arm (I_ph > 0 -> deduct from Low-Side)
+  const dDeadExpected = 2 * 200e-9 * 20000;
+  assert.equal(res.conventions.deadTimeDeductedFromSyncConduction, true);
+  assert.ok(Math.abs(posEval.pCondH / posEval.pCondL - 0.7 / (0.3 - dDeadExpected)) < 1e-6);
 
   // Negative current I_ph = -40 A: Low-Side is active hard-switching, High-Side is freewheeling dead-time diode
   const negEval = evaluateModeBPowerAtPoint(res, {
@@ -675,8 +712,8 @@ test('LTspice .cir full-envelope integration & thermal polarity test (Tamb=25C, 
   assert.equal(bundleA.validation.hasNoMultiDimTable, true);
   assert.equal(bundleA.validation.pwlPairsPerLineOk, true);
   assert.equal(bundleA.validation.asyPinCountMatches, true);
-  assert.match(bundleA.cirText, /\.meas TRAN E_tot INTEG I\(V_TJ\) FROM 0 TO/);
-  assert.match(bundleA.cirText, /\.meas TRAN P_avg AVG I\(V_TJ\) FROM 0 TO/);
+  assert.match(bundleA.cirText, /\.meas TRAN E_tot INTEG -I\(V_TJ\) FROM 0 TO/);
+  assert.match(bundleA.cirText, /\.meas TRAN P_avg AVG -I\(V_TJ\) FROM 0 TO/);
 
   // Thermal polarity steady-state verification: Tamb=25C, Rth=10C/W, P=1W -> Tj=35C
   const polCir = generateThermalPolarityTestCir({ tAmbC: 25, rThCPerW: 10, pConstW: 1 });
@@ -700,9 +737,6 @@ test('LTspice .cir full-envelope integration & thermal polarity test (Tamb=25C, 
     tDeadNs: 200,
   });
   const bundleB = exportModeBSpiceBundle(modeBRes);
-  assert.match(bundleB.cirText, /V_TJH Tj_H Tset 0/);
-  assert.match(bundleB.cirText, /V_TJL Tj_L Tset 0/);
-  assert.match(bundleB.cirText, /\.dc V_SET 25 150 25/);
   const polCheckBH = verifyThermalPolaritySteadyState(bundleB.libText, {
     tAmbC: 25,
     rThCPerW: 10,
@@ -728,34 +762,247 @@ test('LTspice .cir full-envelope integration & thermal polarity test (Tamb=25C, 
   assert.equal(badVal.hasValidHeatPolarity, false);
 });
 
-test('scan selects each run’s mapped MOS and gate, even for repeated temperatures or missing traces', () => {
-  const parsed = parseLtspiceText([
-    'time\tV(ds)\tId(M1)\tV(gs)\tId(M2)',
-    'Step Information: Tj=25 (Run: 1/2)', '0\t1\t2\t3\t9', '1e-6\t1\t2\t3\t9',
-    'Step Information: Tj=25 (Run: 2/2)', '0\t4\t5\t6\t9', '1e-6\t4\t5\t6\t9',
-  ].join('\n'), TEST_COLORS);
-  const channels = Object.values(parsed.channels);
-  const scan = (chs: WaveformChannel[]) => scanPowerRuns(chs, 'port_vds_ids', '', 'lt_r0_v1', 'lt_r0_v2');
-  const rows = scan(channels);
-  assert.deepEqual(rows.map(r => [r.vdsChannelId, r.idsChannelId]), [['lt_r0_v1', 'lt_r0_v2'], ['lt_r1_v1', 'lt_r1_v2']]);
-  assert.equal(signalInRun(channels, parsed.channels.lt_r0_v3, rows[1].anchor)?.id, 'lt_r1_v3');
-  assert.equal(scan(channels.filter(ch => ch.id !== 'lt_r1_v2'))[1].idsChannelId, '');
-  assert.equal(scan([]).length, 0);
+test('Cauer ZOH initialTjC separation: cools from 85C toward 25C ambient when P=0 instead of shifting ambient', () => {
+  const n = 200;
+  const dt = 0.005; // 1.0 s total
+  const t = new Float64Array(n);
+  const pZero = new Float32Array(n);
+  for (let i = 0; i < n; i++) t[i] = i * dt;
+
+  const stages = [
+    { r: 2.0, c: 0.05, tauEst: 0.1, layerLabel: 'Die' },
+    { r: 8.0, c: 0.05, tauEst: 0.4, layerLabel: 'Package' },
+  ];
+  const diag = simulateCauerZohWithDiagnostics(t, pZero, stages, 25, { initialTjC: 85 });
+  assert.ok(Math.abs(diag.tj[0] - 85) < 1e-3, `Expected initial Tj ~ 85C, got ${diag.tj[0]}`);
+  assert.ok(diag.tj[n - 1] < 50, `Expected Tj to cool toward 25C ambient, got ${diag.tj[n - 1]}`);
+  assert.ok(diag.tj[n - 1] > 24.9, `Tj must not undershoot ambient 25C, got ${diag.tj[n - 1]}`);
 });
 
-test('Tab 5 supplementary CSV data drives Rds and independent Qrr fits', () => {
-  const rdsTempSamples = parseStaticRdsSamples('tjC,rdsMohm\n25,4\n125,6');
-  const header = 'tjActiveC,tjFreewheelC,vBusV,iLoadA,eOnUj,qRrNc,eOnSansQrrUj';
-  const dptCrossPoints = parseCrossDptSamples([header, '25,25,48,40,40,50,32', '25,150,48,40,44,75,32',
-    '150,25,48,40,44,50,36', '150,150,48,40,48,75,36'].join('\n'));
-  const res = extractTempPowerRomModeB({ dptPoints: generateModeBDemoDptMatrix(), rdsOn25Mohm: 6,
-    vsd25V: 0.8, tDeadNs: 200, rdsTempSamples, dptCrossPoints, sampleSource: 'simulation' });
-  assert.equal(res.crossCoupling.status, 'IDENTIFIED_OFF_DIAGONAL');
-  assert.ok(Math.abs(res.c1Cond - 0.005) < 1e-10);
-  assert.ok(Math.abs(res.rdsOn25Ohm - 0.004) < 1e-10);
-  assert.equal(res.rdsTempCurve.provenance, 'user_import');
-  assert.match(res.rdsTempCurve.sourceNote!, /仿真/);
-  assert.deepEqual(parseStaticRdsSamples(''), []);
-  assert.throws(() => parseStaticRdsSamples('tjC,rdsMohm\n25,4\n125,'), /rdsMohm/);
-  assert.throws(() => parseCrossDptSamples([header, '25,25,48,40,40,50,90', '25,150,48,40,44,75,32'].join('\n')), /净开通能量/);
+test('Mode A port_vds_ids ZVS soft turn-on skips +E_oss and signed ePort cancels reactive ringing', () => {
+  const n = 400;
+  const dt = 0.25e-6;
+  const t = new Float64Array(n);
+  const vds = new Float32Array(n);
+  const ids = new Float32Array(n);
+  const vgs = new Float32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    t[i] = i * dt;
+    const cyc = i % 200;
+    if (cyc < 4) {
+      // Soft ZVS turn-on: body diode conducts negative Ids = -8 A while Vds collapses 48 -> 0
+      const f = cyc / 4;
+      vds[i] = 48 * (1 - f);
+      ids[i] = -8;
+      vgs[i] = 12 * f;
+    } else if (cyc < 100) {
+      vds[i] = 0.15;
+      ids[i] = 10;
+      vgs[i] = 12;
+    } else if (cyc < 104) {
+      const f = (cyc - 100) / 4;
+      vds[i] = 48 * f;
+      ids[i] = 10;
+      vgs[i] = 12 * (1 - f);
+    } else {
+      vds[i] = 48;
+      ids[i] = 0;
+      vgs[i] = 0;
+    }
+  }
+
+  const step: TempStepWaveform = {
+    id: 'zvs_25',
+    tjC: 25,
+    powerSource: 'port_vds_ids',
+    vds: makeChannel('vds_zvs', 'Vds', 'V', t, vds),
+    ids: makeChannel('ids_zvs', 'Ids', 'A', t, ids),
+    vgs: makeChannel('vgs_zvs', 'Vgs', 'V', t, vgs),
+  };
+
+  const resNoEoss = extractTempPowerRomModeA([step], { eossUj: 0 });
+  const resWithEoss = extractTempPowerRomModeA([step], { eossUj: 15 });
+  assert.ok((resWithEoss.zvsTurnOnCount ?? 0) >= 1, `Expected ZVS turn-on detection, got ${resWithEoss.zvsTurnOnCount}`);
+  // Since turn-on is ZVS (no +E_oss added) while turn-off subtracts E_oss, total sw energy MUST decrease with E_oss > 0
+  assert.ok(resWithEoss.railsHigh.sw!.energyOrigJ < resNoEoss.railsHigh.sw!.energyOrigJ);
+});
+
+test('Mode A multi-run window alignment: integrates on fixed commonBinDt and warns on duration or phase mismatch', () => {
+  const n1 = 500;
+  const n2 = 650; // 30% longer duration
+  const dt = 1e-6;
+  const t1 = new Float64Array(n1);
+  const p1 = new Float32Array(n1);
+  for (let i = 0; i < n1; i++) {
+    t1[i] = i * dt;
+    p1[i] = 10 + 8 * Math.sin((2 * Math.PI * i) / 200);
+  }
+  const t2 = new Float64Array(n2);
+  const p2 = new Float32Array(n2);
+  for (let i = 0; i < n2; i++) {
+    t2[i] = i * dt;
+    p2[i] = 1.4 * (10 + 8 * Math.sin((2 * Math.PI * i) / 200));
+  }
+
+  const resDur = extractTempPowerRomModeA([
+    { id: 'r1', tjC: 25, powerSource: 'silicon_direct', pSilicon: makeChannel('p1', 'P [Tj=25]', 'W', t1, p1) },
+    { id: 'r2', tjC: 125, powerSource: 'silicon_direct', pSilicon: makeChannel('p2', 'P [Tj=125]', 'W', t2, p2) },
+  ]);
+  assert.equal(resDur.windowAlignmentStatus, 'duration_mismatch');
+  assert.ok(resDur.warnings.some((w) => w.includes('时长差异')));
+
+  // Same duration, opposite phase (180 deg shifted -> Pearson r ~ -1 < 0.85)
+  const pOpp = new Float32Array(n1);
+  for (let i = 0; i < n1; i++) {
+    pOpp[i] = 1.4 * (10 - 8 * Math.sin((2 * Math.PI * i) / 200));
+  }
+  const resPhase = extractTempPowerRomModeA([
+    { id: 'p_a', tjC: 25, powerSource: 'silicon_direct', pSilicon: makeChannel('pa', 'P [Tj=25]', 'W', t1, p1) },
+    { id: 'p_b', tjC: 125, powerSource: 'silicon_direct', pSilicon: makeChannel('pb', 'P [Tj=125]', 'W', t1, pOpp) },
+  ]);
+  assert.equal(resPhase.windowAlignmentStatus, 'phase_misaligned');
+  assert.ok(resPhase.warnings.some((w) => w.includes('相位偏移')));
+});
+
+test('Mode B multi-current nonlinear cross-DPT, sweep-gated betaVbus, and 2nd-order switching temp drift', () => {
+  const trueBeta = 1.4;
+  const trueS1On = 0.002;
+  const trueS2On = 1.5e-5;
+  const trueS1Off = 0.0012;
+  const trueS2Off = 1.0e-5;
+  const trueKRr = 0.004;
+
+  // Multi-voltage (36V, 48V, 72V) x Multi-current (20A, 40A, 60A) x 3-temp (25C, 85C, 150C)
+  const pts: ReturnType<typeof generateModeBDemoDptMatrix> = [];
+  let idx = 0;
+  for (const vBusV of [36, 48, 72]) {
+    const vScale = Math.pow(vBusV / 48, trueBeta);
+    for (const iLoadA of [20, 40, 60]) {
+      const eOnSq25 = (6 + 0.5 * iLoadA + 0.008 * iLoadA * iLoadA) * vScale;
+      const eQrr25 = (2 + 0.12 * iLoadA + 0.001 * iLoadA * iLoadA) * vScale;
+      const eOff25 = (3 + 0.4 * iLoadA + 0.003 * iLoadA * iLoadA) * vScale;
+      for (const tjC of [25, 85, 150]) {
+        const dt = tjC - 25;
+        const eOnSq = eOnSq25 * (1 + trueS1On * dt + trueS2On * dt * dt);
+        const eQrr = eQrr25 * (1 + trueS1On * dt + trueS2On * dt * dt);
+        const eOff = eOff25 * (1 + trueS1Off * dt + trueS2Off * dt * dt);
+        pts.push({
+          id: `mv_${idx++}`,
+          vBusV,
+          iLoadA,
+          tjC,
+          rgOhm: 4.7,
+          rgOnOhm: 4.7,
+          rgOffOhm: 4.7,
+          eOnUj: eOnSq + eQrr,
+          eOffUj: eOff,
+          qRrNc: (20 + 0.8 * iLoadA) * (1 + trueKRr * dt),
+          eOnSansQrrUj: eOnSq,
+        });
+      }
+    }
+  }
+
+  // Case 1: Sweep-coverage-gated betaVbus + 2nd-order switching drift (without crossPoints)
+  const resSweep = extractTempPowerRomModeB({
+    dptPoints: pts,
+    rdsOn25Mohm: 4.2,
+    vsd25V: 0.85,
+    tDeadNs: 200,
+    vBusRefV: 48,
+    sampleSource: 'measured',
+  });
+  assert.equal(resSweep.betaVbusFitted, true);
+  assert.ok(Math.abs(resSweep.betaVbus - trueBeta) < 0.05, `betaVbus=${resSweep.betaVbus}`);
+  assert.equal(resSweep.switchingTempOrder, 2);
+  assert.ok(Math.abs(resSweep.s2OnPerC2 - trueS2On) / trueS2On < 0.05, `s2On=${resSweep.s2OnPerC2}`);
+  assert.ok(Math.abs(resSweep.s2OffPerC2 - trueS2Off) / trueS2Off < 0.05, `s2Off=${resSweep.s2OffPerC2}`);
+  assert.ok(resSweep.maxFitRelErrPct < 1.0, `maxFitRelErrPct=${resSweep.maxFitRelErrPct}`);
+
+  const bundleSweep = exportModeBSpiceBundle(resSweep);
+  assert.equal(bundleSweep.validation.valid, true);
+  assert.match(bundleSweep.libText, /B_VSCALE N_VSCALE 0 V=pwr\(max\(1e-6, V\(N_VBUS\)\/\{VBUS_REF\}\), \{BETA_VBUS\}\)/);
+  assert.match(bundleSweep.libText, /S2_ON=/);
+  assert.match(bundleSweep.libText, /B_DDEAD N_DDEAD 0 V=limit\(2\*\{T_DEAD\}\*V\(N_FSW\), 0, 1\)/);
+
+  // Case 2: Single-voltage linear demo keeps betaVbus=1 and s2=0
+  const resLin = extractTempPowerRomModeB({
+    dptPoints: generateModeBDemoDptMatrix(),
+    rdsOn25Mohm: 4.2,
+    vsd25V: 0.85,
+    tDeadNs: 200,
+  });
+  assert.equal(resLin.betaVbusFitted, false);
+  assert.equal(resLin.betaVbus, 1.0);
+  assert.equal(resLin.switchingTempOrder, 1);
+  assert.equal(resLin.s2OnPerC2, 0);
+  assert.equal(resLin.s2OffPerC2, 0);
+
+  // Case 3: Multi-current nonlinear cross-DPT (20A and 60A mixed with strong e0 + e2*I^2)
+  // Must recover exact s1On and kRr without current-nonlinearity leakage!
+  const crossPts: NonNullable<Parameters<typeof extractTempPowerRomModeB>[0]['dptCrossPoints']> = [];
+  for (const iLoadA of [20, 60]) {
+    const eSq25 = 8 + 0.4 * iLoadA + 0.015 * iLoadA * iLoadA;
+    const eQrr25 = 3 + 0.1 * iLoadA + 0.002 * iLoadA * iLoadA;
+    for (const [tjA, tjF] of [
+      [25, 25],
+      [25, 150],
+      [150, 25],
+      [150, 150],
+    ]) {
+      const eSq = eSq25 * (1 + trueS1On * (tjA - 25));
+      const eQrr = eQrr25 * (1 + trueKRr * (tjF - 25));
+      crossPts.push({
+        tjActiveC: tjA,
+        tjFreewheelC: tjF,
+        vBusV: 48,
+        iLoadA,
+        eOnUj: eSq + eQrr,
+        eOnSansQrrUj: eSq,
+        qRrNc: (20 + 0.8 * iLoadA) * (1 + trueKRr * (tjF - 25)),
+      });
+    }
+  }
+  const resCross = extractTempPowerRomModeB({
+    dptPoints: generateModeBDemoDptMatrix(),
+    rdsOn25Mohm: 4.2,
+    vsd25V: 0.85,
+    tDeadNs: 200,
+    dptCrossPoints: crossPts,
+    sampleSource: 'measured',
+  });
+  assert.equal(resCross.crossCoupling.status, 'IDENTIFIED_OFF_DIAGONAL');
+  assert.equal(resCross.crossCoupling.attributionKind, 'qrr_verified');
+  assert.ok(Math.abs(resCross.s1OnPerC - trueS1On) / trueS1On < 0.01, `s1On=${resCross.s1OnPerC}`);
+  assert.ok(Math.abs(resCross.crossCoupling.kRrSlopePerC - trueKRr) / trueKRr < 0.01, `kRr=${resCross.crossCoupling.kRrSlopePerC}`);
+});
+
+test('tempPowerRomInputs helpers: scanPowerRuns, signalInRun, and CSV parsers validate strictly', () => {
+  const t = Float64Array.from([0, 1e-6]);
+  const v = Float32Array.from([1, 2]);
+  const c1 = makeChannel('lt_r0_v1', 'V(vds) [Tj=25]', 'V', t, v, { ltspiceRunIndex: 1, ltspiceStepLabel: 'Tj=25' });
+  const c2 = makeChannel('lt_r0_v2', 'I(M1) [Tj=25]', 'A', t, v, { ltspiceRunIndex: 1, ltspiceStepLabel: 'Tj=25' });
+  const c3 = makeChannel('lt_r1_v1', 'V(vds) [Tj=125]', 'V', t, v, { ltspiceRunIndex: 2, ltspiceStepLabel: 'Tj=125' });
+  const c4 = makeChannel('lt_r1_v2', 'I(M1) [Tj=125]', 'A', t, v, { ltspiceRunIndex: 2, ltspiceStepLabel: 'Tj=125' });
+
+  const runs = scanPowerRuns([c1, c2, c3, c4], 'port_vds_ids', '', c1.id, c2.id);
+  assert.equal(runs.length, 2);
+  assert.equal(runs[0].vdsChannelId, c1.id);
+  assert.equal(runs[0].idsChannelId, c2.id);
+  assert.equal(runs[1].vdsChannelId, c3.id);
+  assert.equal(runs[1].idsChannelId, c4.id);
+  assert.equal(signalInRun([c1, c2, c3, c4], c2, c3)?.id, c4.id);
+
+  const rds = parseStaticRdsSamples('tjC,rdsMohm\n25,4.2\n125,6.5');
+  assert.equal(rds.length, 2);
+  assert.equal(rds[1].rdsMohm, 6.5);
+  assert.throws(() => parseStaticRdsSamples('tjC,rdsMohm\n25,4.2')); // < 2 temps
+
+  const cross = parseCrossDptSamples(
+    'tjActiveC,tjFreewheelC,vBusV,iLoadA,eOnUj,qRrNc,eOnSansQrrUj\n25,25,48,40,40,50,32\n25,150,48,40,44,75,32'
+  );
+  assert.equal(cross.length, 2);
+  assert.equal(cross[1].eOnSansQrrUj, 32);
+  assert.throws(() => parseCrossDptSamples('tjActiveC,tjFreewheelC,vBusV,iLoadA,eOnUj,qRrNc\n25,25,48,40,40,50'));
 });

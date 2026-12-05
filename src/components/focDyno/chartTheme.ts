@@ -18,6 +18,15 @@ export interface FocChartPalette {
   neutral: string;      // Slate muted (I_bus_raw, T_load)
   crosshair: string;    // Interactive vertical hover cursor
   hoverOutline: string; // Heatmap cell highlight stroke
+  borderSubtle: string; // Grid / subtle axis line synced with --border-subtle
+  borderControl: string;// Control/frame stroke synced with --border-control
+  textMuted: string;    // Axis label color synced with --text-muted
+}
+
+function readCssToken(name: string, fallback: string): string {
+  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') return fallback;
+  const val = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return val || fallback;
 }
 
 export function getFocChartPalette(themeId: ThemeId): FocChartPalette {
@@ -25,44 +34,53 @@ export function getFocChartPalette(themeId: ThemeId): FocChartPalette {
     return {
       themeId: 'daylight',
       isLight: true,
-      primary: '#0284c7',
+      primary: readCssToken('--accent', '#0369a1'),
       secondary: '#b45309',
       tertiary: '#059669',
       danger: '#be123c',
       violet: '#6d28d9',
       orange: '#c2410c',
-      neutral: '#64748b',
+      neutral: readCssToken('--text-muted', '#566579'),
       crosshair: '#d97706',
       hoverOutline: '#0f172a',
+      borderSubtle: readCssToken('--border-subtle', '#d8e0ea'),
+      borderControl: readCssToken('--border-control', '#8190a6'),
+      textMuted: readCssToken('--text-muted', '#566579'),
     };
   }
   if (themeId === 'midnight') {
     return {
       themeId: 'midnight',
       isLight: false,
-      primary: '#38bdf8',
+      primary: readCssToken('--accent', '#38bdf8'),
       secondary: '#fbbf24',
       tertiary: '#34d399',
       danger: '#fb7185',
       violet: '#c084fc',
       orange: '#fb923c',
-      neutral: '#94a3b8',
+      neutral: readCssToken('--text-muted', '#94a3b8'),
       crosshair: '#fbbf24',
       hoverOutline: '#f8fafc',
+      borderSubtle: readCssToken('--border-subtle', '#2c4065'),
+      borderControl: readCssToken('--border-control', '#62779c'),
+      textMuted: readCssToken('--text-muted', '#94a3b8'),
     };
   }
   return {
     themeId: 'obsidian',
     isLight: false,
-    primary: '#22d3ee',
+    primary: readCssToken('--accent', '#06b6d4'),
     secondary: '#f59e0b',
     tertiary: '#34d399',
     danger: '#f43f5e',
     violet: '#a78bfa',
     orange: '#fb923c',
-    neutral: '#94a3b8',
+    neutral: readCssToken('--text-muted', '#8b9ab0'),
     crosshair: '#f59e0b',
     hoverOutline: '#f8fafc',
+    borderSubtle: readCssToken('--border-subtle', '#2b3748'),
+    borderControl: readCssToken('--border-control', '#5d6c82'),
+    textMuted: readCssToken('--text-muted', '#8b9ab0'),
   };
 }
 

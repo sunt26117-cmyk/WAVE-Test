@@ -202,6 +202,8 @@ export interface LossSimulationOptions {
   eossCurve?: NonlinearEossCurve;
   rdsOn25Mohm: number;
   tempCoeffAlphaPerC: number; // e.g. 0.0045 (/°C)
+  /** Optional normalized Rds(on)(Tj)/Rds(on)(25°C) evaluator shared with FOC Rds(on)-Tj module. */
+  rdsFactorAtTj?: (tjC: number) => number;
   tAmbC: number;
   vOnThreshV?: number;
   rdsFeedbackEnabled?: boolean;
@@ -2661,7 +2663,8 @@ export function simulateCauerZohWithDiagnostics(
   time: Float64Array,
   power: Float32Array | Float64Array,
   cauer: CauerStage[],
-  tAmbC: number
+  tAmbC: number,
+  opts?: { initialTjC?: number; initialNodeT?: number[] }
 ): CauerZohResult {
   if (time.length !== power.length) {
     throw new Error(`Cauer 热求解时间和值数组长度不一致：time=${time.length}, power=${power.length}。`);
@@ -2670,6 +2673,12 @@ export function simulateCauerZohWithDiagnostics(
     throw new Error('Cauer 热求解至少需要一个时间/功率样本。');
   }
   if (!Number.isFinite(tAmbC)) throw new Error('Cauer 热求解环境温度必须为有限值。');
+  if (opts?.initialTjC !== undefined && (!Number.isFinite(opts.initialTjC) || opts.initialTjC <= -273.15 || opts.initialTjC > 1000)) {
+    throw new Error('初始结温 initialTjC 必须高于绝对零度且不超过 1000°C。');
+  }
+  if (opts?.initialNodeT !== undefined && (opts.initialNodeT.length !== cauer.length || !opts.initialNodeT.every((v) => Number.isFinite(v) && v > -273.15 && v <= 1000))) {
+    throw new Error('initialNodeT 必须与 Cauer 阶梯数量一致且为有限有效温度。');
+  }
   for (let i = 0; i < time.length; i++) {
     if (!Number.isFinite(time[i])) throw new Error(`Cauer 热求解时间戳第 ${i + 1} 点不是有限值。`);
     if (i > 0 && time[i] <= time[i - 1]) throw new Error(`Cauer 热求解时间轴在第 ${i + 1} 点重复或倒退。`);
@@ -2719,8 +2728,22 @@ export function simulateCauerZohWithDiagnostics(
   if (!isFinite(minTau)) minTau = 1e-4;
   if (!(maxTau > 0)) maxTau = minTau;
 
+  const warnings: string[] = [];
   const nodeT = new Float64Array(m).fill(tAmbC);
-  tj[0] = tAmbC;
+  if (opts?.initialNodeT && opts.initialNodeT.length === m) {
+    for (let s = 0; s < m; s++) nodeT[s] = opts.initialNodeT[s];
+    warnings.push(`已注入自定义 Cauer 初始节点温度历史（初始 Tj=${nodeT[0].toFixed(2)}°C，边界热沉保持 Tamb=${tAmbC.toFixed(1)}°C）。`);
+  } else if (opts?.initialTjC !== undefined && Math.abs(opts.initialTjC - tAmbC) > 1e-6) {
+    const rTotal = cauer.reduce((acc, st) => acc + Math.max(1e-9, st.r), 0);
+    let rRemaining = rTotal;
+    for (let s = 0; s < m; s++) {
+      const frac = rTotal > 1e-12 ? rRemaining / rTotal : 0;
+      nodeT[s] = tAmbC + (opts.initialTjC - tAmbC) * frac;
+      rRemaining -= Math.max(1e-9, cauer[s].r);
+    }
+    warnings.push(`已设定脉冲前热历史初温 Tj(0)=${nodeT[0].toFixed(2)}°C（沿 Cauer 热阻占比分布至内部节点，边界热沉保持 Tamb=${tAmbC.toFixed(1)}°C）。`);
+  }
+  tj[0] = nodeT[0];
 
   const sc = createCauerScratch(m);
   let maxSubsteps = 1;
@@ -2743,7 +2766,6 @@ export function simulateCauerZohWithDiagnostics(
     tj[i] = nodeT[0];
   }
 
-  const warnings: string[] = [];
   if (hitStepCap) {
     warnings.push(
       `Cauer 热网络求解达到单步最大子步保护上限 (32768)，请检查极短热时间常数或过大采样步长；当前节点最大估计误差 ${peakTempErrorC.toExponential(2)}°C。`
@@ -2933,8 +2955,8 @@ export function computeLossWithDeskewAndEoss(
   const alpha = tempCoeffAlphaPerC;
   const vOnThresh = opts.vOnThreshV ?? Math.max(0.5, vMin + vSpan * 0.15);
   const rdsFeedbackEnabled = opts.rdsFeedbackEnabled === true;
-  if (rdsFeedbackEnabled && (!(rdsOn25Mohm > 0) || !(tempCoeffAlphaPerC > 0))) {
-    throw new Error('已启用 Rds(on)(Tj) 反馈，但缺少有效的 Rds(on)@25°C 或温度系数 α；拒绝使用隐含默认值。');
+  if (rdsFeedbackEnabled && (!(rdsOn25Mohm > 0) || (!opts.rdsFactorAtTj && !(tempCoeffAlphaPerC > 0)))) {
+    throw new Error('已启用 Rds(on)(Tj) 反馈，但缺少有效的 Rds(on)@25°C 或温度系数 α / 温度曲线；拒绝使用隐含默认值。');
   }
 
   const sampleIdsStrict = (targetT: number): { val: number; covered: boolean } => {
@@ -3276,8 +3298,17 @@ export function computeLossWithDeskewAndEoss(
   if (zvsTurnOnCount > 0 && (eossJ > 0 || Boolean(opts.eossCurve))) {
     warnings.push(`检测到 ${zvsTurnOnCount} 次开通边沿处于零/反向电流 (ZVS/体二极管续流) 状态，已跳过 +Eoss 补偿以避免多加损耗。`);
   }
-  if (rdsFeedbackEnabled && r25Ohm > 0 && alpha !== 0) {
-    warnings.push('已启用 Rds(on)(Tj) 温度修正 (按实测 Vds 处于 25°C 参考态叠加热增阻)；若实测 Vds 本身已在高温稳态下采集，请关闭此开关避免重复计温。');
+  const hasRdsTempModel = Boolean(opts.rdsFactorAtTj) || alpha !== 0;
+  const evalRdsOhmAtTj = (tj: number): number => {
+    const factor = opts.rdsFactorAtTj ? opts.rdsFactorAtTj(tj) : 1 + alpha * (tj - 25);
+    return Math.max(1e-6, r25Ohm * (Number.isFinite(factor) ? factor : 1));
+  };
+  if (rdsFeedbackEnabled && r25Ohm > 0 && hasRdsTempModel) {
+    warnings.push(
+      opts.rdsFactorAtTj
+        ? '已启用共享目标 MOS Rds(on)(Tj) 归一化曲线温升修正 (按实测 Vds 处于 25°C 参考态叠加热增阻)；若实测 Vds 本身已在高温稳态下采集，请关闭此开关避免重复计温。'
+        : '已启用 Rds(on)(Tj) 温度修正 (按实测 Vds 处于 25°C 参考态叠加热增阻)；若实测 Vds 本身已在高温稳态下采集，请关闭此开关避免重复计温。'
+    );
   }
 
   // Advance closed-loop Tj(t) with optional temperature-dependent Rds(on)(Tj) feedback and Cauer sub-stepping
@@ -3294,9 +3325,9 @@ export function computeLossWithDeskewAndEoss(
       energyDeskewedJ += 0.5 * (pDeskewArr[k - 1] + pDeskewArr[k]) * dt;
 
       const vPrev = vScaledArr[k - 1];
-      if (rdsFeedbackEnabled && r25Ohm > 0 && alpha !== 0 && Math.abs(vPrev) <= vOnThresh) {
+      if (rdsFeedbackEnabled && r25Ohm > 0 && hasRdsTempModel && Math.abs(vPrev) <= vOnThresh) {
         const idsPrev = iAlignedArr[k - 1];
-        const rTj = Math.max(1e-6, r25Ohm * (1 + alpha * (nodeT[0] - 25)));
+        const rTj = evalRdsOhmAtTj(nodeT[0]);
         const deltaCond = idsPrev * idsPrev * (rTj - r25Ohm);
         pLossW[k - 1] += deltaCond;
       }
@@ -3311,9 +3342,9 @@ export function computeLossWithDeskewAndEoss(
         tjC[k] = opts.tAmbC;
       }
 
-      if (rdsFeedbackEnabled && r25Ohm > 0 && alpha !== 0 && Math.abs(vScaledArr[k]) <= vOnThresh) {
+      if (rdsFeedbackEnabled && r25Ohm > 0 && hasRdsTempModel && Math.abs(vScaledArr[k]) <= vOnThresh) {
         const idsCurr = iAlignedArr[k];
-        const rTjCurr = Math.max(1e-6, r25Ohm * (1 + alpha * (tjC[k] - 25)));
+        const rTjCurr = evalRdsOhmAtTj(tjC[k]);
         const deltaCondCurr = idsCurr * idsCurr * (rTjCurr - r25Ohm);
         const pCurr = pLossW[k] + deltaCondCurr;
         energyStrippedJ += 0.5 * (pStepSigned + pCurr) * dt;

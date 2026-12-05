@@ -227,13 +227,11 @@ function ensureFocDynoMounted(): Promise<void> {
               switchWorkspace('scope');
             },
             onSendToSixMosThermal: (payload) => {
-              switchWorkspace('scope');
               requestAnimationFrame(() => {
                 void ensureThermalWorkbench().then((ctrl) => ctrl.loadExternalFocAnalysis(payload));
               });
             },
             onAppendMissionStage: (stage: FocMissionStage) => {
-              switchWorkspace('scope');
               requestAnimationFrame(() => {
                 void ensureThermalWorkbench().then((ctrl) => ctrl.appendMissionStageFromDyno(stage, true));
               });

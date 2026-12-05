@@ -6,6 +6,7 @@
 
 import type { WaveformChannel } from '../../types/models';
 import type { DptOperatingPoint } from '../dptAnalyzer';
+import type { NonlinearEossCurve } from '../thermalEngine';
 import type { RdsOnTempCurve } from './types';
 
 export type PowerSourceMode = 'silicon_direct' | 'port_vds_ids';
@@ -65,12 +66,14 @@ export interface TempStepWaveform {
   vds?: WaveformChannel;
   /** Port drain current channel (A) for `port_vds_ids`. */
   ids?: WaveformChannel;
+  /** Optional Low-Side port drain-source voltage channel (V) for half-bridge `port_vds_ids`. */
+  vdsLow?: WaveformChannel;
+  /** Optional Low-Side port drain current channel (A) for half-bridge `port_vds_ids`. */
+  idsLow?: WaveformChannel;
   /** Optional gate-source voltage channel (V); omitting degrades cleanly to single `tot` rail. */
   vgs?: WaveformChannel;
   /** Optional Low-Side gate-source voltage channel (V) for half-bridge. */
   vgsLow?: WaveformChannel;
-  vdsLow?: WaveformChannel;
-  idsLow?: WaveformChannel;
   /** Optional explicit reverse-recovery measurement for validating Qrr cross-coupling. */
   recoveryMeasurement?: StepRecoveryMeasurement;
   /** Parsed `.step` numeric metadata from LTspice `.raw`/`.txt`/`.log` if available. */
@@ -121,6 +124,8 @@ export interface TempPowerRomModeAOptions {
   deskewNs?: number;
   /** Coss stored energy (µJ) for half-bridge Eoff/Eon heat transfer correction in `port_vds_ids` mode. */
   eossUj?: number;
+  /** Optional nonlinear Eoss(V)/Qoss(V) curve for voltage-accurate Coss energy stripping in `port_vds_ids` mode. */
+  eossCurve?: NonlinearEossCurve;
   /** Optional gate threshold (V) for three-state segmentation. */
   vgsThresholdV?: number;
   /** Optional on-state Vds threshold (V) for three-state segmentation. */
@@ -194,7 +199,11 @@ export interface TempPolyFit {
 
 export interface CrossCouplingFit {
   status: CrossCouplingStatus;
+  /** Distinguishes independent Qrr/Erec-verified attribution vs isolated sw-rail partner sensitivity only. */
+  attributionKind?: 'qrr_verified' | 'sw_partner_sensitivity_only' | 'none';
   kRrSlopePerC: number;
+  /** Independent Qrr/Erec partner-temperature slope (/°C) when explicit recovery measurements are provided. */
+  recoveryEvidenceSlopePerC?: number;
   offDiagonalCount: number;
   hasRecoveryMetric: boolean;
   rankVerified: boolean;
@@ -255,14 +264,18 @@ export interface TempPowerRomModeAResult {
   maxWindowRelErrPct: number;
   /** Aligned window-by-window RMSE across multi-temp steps (%). */
   rmseWindowRelErrPct: number;
+  /** Reliability status of multi-run window-by-window alignment (detects duration or phase mismatch). */
+  windowAlignmentStatus: 'aligned' | 'duration_mismatch' | 'phase_misaligned' | 'single_temp';
+  windowAlignmentNote?: string;
   railsHigh: Partial<Record<PowerRailKey, CompressedPowerRail>>;
   railsLow?: Partial<Record<PowerRailKey, CompressedPowerRail>>;
   fits: Partial<Record<PowerRailKey, TempPolyFit>>;
-  crossCouplingLow?: CrossCouplingFit;
   fitsLow?: Partial<Record<PowerRailKey, TempPolyFit>>;
   crossCoupling: CrossCouplingFit;
+  crossCouplingLow?: CrossCouplingFit;
   physicsAudit: TempPowerPhysicsAudit;
   eossAppliedUj: number;
+  zvsTurnOnCount?: number;
   warnings: string[];
   subcktName: string;
   deviceLabel: string;
@@ -279,7 +292,6 @@ export interface TempPowerRomModeBInput {
   rdsOn25Mohm: number;
   /** Optional multi-temperature Rds(on) points for quadratic fitting & Tab 4 curve export. */
   rdsTempSamples?: RdsTempSample[];
-  sampleSource?: 'simulation' | 'measured' | 'user_import';
   /** Linear temperature coefficient (/°C), e.g. 0.0045, used when rdsTempSamples has < 2 points. */
   rdsAlphaPerC?: number;
   /** Optional quadratic Rds(on) coefficient (/°C²). */
@@ -312,6 +324,8 @@ export interface TempPowerRomModeBInput {
     vBusV: number;
     iLoadA: number;
   }>;
+  /** Provenance source of the input DPT/static dataset. */
+  sampleSource?: 'user_import' | 'simulation' | 'measured';
   /** Reference gate voltage (V) for Tab 4 Rds(on)-Tj schema sync (default 10 V). */
   referenceGateVoltageV?: number;
   subcktName?: string;
@@ -323,6 +337,7 @@ export interface ModeBPhysicalConventions {
   dutyArmMapping: string;
   hardSwitchEventsPerCycle: number;
   deadTimeIntervalsPerCycle: number;
+  deadTimeDeductedFromSyncConduction: boolean;
   tDeadSource: string;
   vsdSource: string;
   eonQrrAttributionMode: 'separated_eon_sans_qrr' | 'lumped_eon_no_double_count';
@@ -338,6 +353,9 @@ export interface TempPowerRomModeBResult {
   conventions: ModeBPhysicalConventions;
   tRefC: number;
   vBusRefV: number;
+  /** Voltage scaling exponent beta in (Vbus / Vbus_ref)^beta (defaults to 1.0 unless multi-voltage sweep supports fitting). */
+  betaVbus: number;
+  betaVbusFitted: boolean;
   iRefA: number;
   rdsOn25Ohm: number;
   c1Cond: number;
@@ -346,7 +364,7 @@ export interface TempPowerRomModeBResult {
   vsd25V: number;
   vsdSlopeVPerC: number;
   tDeadSec: number;
-  /** Total E_on(I, Vbus, Tref) = (eOn0 + eOn1*|I| + eOn2*I^2) * (Vbus / VbusRef) [J] */
+  /** Total E_on(I, Vbus, Tref) = (eOn0 + eOn1*|I| + eOn2*I^2) * (Vbus / VbusRef)^betaVbus [J] */
   eOn0J: number;
   eOn1JPerA: number;
   eOn2JPerA2: number;
@@ -358,12 +376,15 @@ export interface TempPowerRomModeBResult {
   eQrrCh0J: number;
   eQrrCh1JPerA: number;
   eQrrCh2JPerA2: number;
-  /** E_off(I, Vbus, Tref) = (eOff0 + eOff1*|I| + eOff2*I^2) * (Vbus / VbusRef) [J] */
+  /** E_off(I, Vbus, Tref) = (eOff0 + eOff1*|I| + eOff2*I^2) * (Vbus / VbusRef)^betaVbus [J] */
   eOff0J: number;
   eOff1JPerA: number;
   eOff2JPerA2: number;
   s1OnPerC: number;
+  s2OnPerC2: number;
   s1OffPerC: number;
+  s2OffPerC2: number;
+  switchingTempOrder: 0 | 1 | 2;
   qrrRefC: number;
   crossCoupling: CrossCouplingFit;
   iEpsA: number;

@@ -372,11 +372,11 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
           <span className="hidden 2xl:inline font-mono text-[11px] tabular-nums dyno-text-muted">
             p={params.polePairs} · Ke&apos;={params.kePrime.toFixed(5)} · Rs_eff={rsEff.toFixed(4)} Ω · β={params.betaSat.toFixed(5)}
           </span>
-          <ScopeBindingsToolbar />
+          {activeScopeTab && activeScopeTab.drawOrder.length > 0 && <ScopeBindingsToolbar />}
           <button
             type="button"
             onClick={handleLoadDemo}
-            className="dyno-btn-primary rounded-sm px-2.5 py-1 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+            className="dyno-btn-ghost rounded-sm border px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 cursor-pointer"
           >
             载入 13.5V/30W Demo
           </button>
@@ -443,7 +443,9 @@ export const FocDynoLabApp: React.FC<FocDynoLabAppProps> = ({
         {sidebarOpen && (
           <div className="shrink-0 lg:sticky lg:top-[44px] lg:self-start lg:max-h-[calc(100vh-84px)] lg:overflow-y-auto">
             <SidebarParams
+              activeTab={activeTab}
               params={params}
+              isParamsDemo={isParamsDemo}
               onChange={(next) => {
                 setIsParamsDemo(false);
                 setParams(next);

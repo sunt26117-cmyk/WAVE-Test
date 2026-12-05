@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="daylight" class="h-full antialiased select-none">
+<html lang="zh-CN" data-theme="daylight" class="h-full antialiased">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -33,7 +33,7 @@
   </head>
   <body data-workspace="scope" class="h-full flex flex-col overflow-hidden bg-chassis text-fg">
     <!-- Top Instrument Chassis Header & File Tabs -->
-    <header class="flex items-center justify-between bg-panel border-b border-line px-3 h-10 shrink-0 gap-2">
+    <header class="flex items-center justify-between bg-panel border-b border-line px-3 h-10 shrink-0 gap-2 select-none">
       <div class="flex items-center gap-2 overflow-x-auto min-w-0">
         <div class="flex items-center gap-1.5 font-semibold text-xs tracking-wide text-fg shrink-0 whitespace-nowrap">
           <svg class="w-4 h-4 text-accent" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -42,10 +42,10 @@
           <span>Waveform Viewer Pro</span>
         </div>
         <div class="flex items-center wvp-seg-track rounded-sm p-0.5 text-[11px] font-medium shrink-0">
-          <button id="wsScopeBtn" type="button" aria-pressed="true" class="wvp-seg-btn wvp-seg-primary px-2.5 py-0.5 rounded-xs whitespace-nowrap cursor-pointer">
+          <button id="wsScopeBtn" type="button" aria-pressed="true" class="wvp-seg-btn wvp-ws-btn px-2.5 py-0.5 rounded-xs whitespace-nowrap cursor-pointer">
             示波器
           </button>
-          <button id="wsFocDynoBtn" type="button" aria-pressed="false" class="wvp-seg-btn wvp-seg-primary px-2.5 py-0.5 rounded-xs whitespace-nowrap cursor-pointer">
+          <button id="wsFocDynoBtn" type="button" aria-pressed="false" class="wvp-seg-btn wvp-ws-btn px-2.5 py-0.5 rounded-xs whitespace-nowrap cursor-pointer">
             FOC 测功台
           </button>
         </div>
@@ -133,7 +133,7 @@
       <!-- Left/Center Oscilloscope Screen Bay -->
       <section class="flex-1 flex flex-col min-w-0 bg-stage relative">
         <!-- Top Screen Telemetry & Scope Toolbar (2 compact non-overflowing rows) -->
-        <div class="bg-panel border-b border-line px-3 py-1.5 flex flex-col gap-1.5 shrink-0 text-xs">
+        <div class="bg-panel border-b border-line px-3 py-1.5 flex flex-col gap-1.5 shrink-0 text-xs select-none">
           <!-- Row 1: High-Frequency Timebase, Mode, Layout & Display Popover -->
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-1.5">
@@ -268,7 +268,7 @@
 
               <!-- Group 2: 电机工具 (Thermal, BLDC, Clarke/Park) -->
               <div class="flex items-center gap-1" role="group" aria-label="电机工具">
-                <button id="openThermalModalBtn" class="wvp-btn-accent-soft wvp-tb-btn px-2 py-1 rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap" aria-label="MOS 热仿真" data-tooltip="MOS 热仿真（电热反演 / Cauer / 损耗与结温 / SOA / 6-MOS FOC / DPT）">
+                <button id="openThermalModalBtn" class="wvp-btn-launcher wvp-tb-btn px-2 py-1 rounded cursor-pointer inline-flex items-center justify-center gap-1 whitespace-nowrap" aria-label="MOS 热仿真" data-tooltip="MOS 热仿真（电热反演 / Cauer / 损耗与结温 / SOA / 6-MOS FOC / DPT）">
                   <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"></path><circle cx="11.5" cy="17.5" r="1.5" fill="currentColor"></circle></svg>
                   <span class="wvp-tb-label">热仿真</span>
                 </button>
@@ -361,10 +361,10 @@
             </div>
           </div>
 
-          <!-- Discoverable Y-Axis Gutter Gesture Hint (dismissible) -->
-          <div id="yAxisGestureHint" class="hidden absolute bottom-10 right-2 max-w-[calc(100%_-_1rem)] bg-elevated/95 border border-line-strong text-fg-secondary px-2.5 py-1 rounded-sm text-[11px] font-mono shadow-md z-20 items-center gap-2">
-            <span>Y 轴槽：滚轮=V/div · 拖拽=偏移 · 双击=归零 · Alt+拖波形=调 Δt</span>
-            <button id="yAxisGestureHintCloseBtn" type="button" class="text-fg-muted hover:text-fg cursor-pointer leading-none" title="不再提示">✕</button>
+          <!-- Discoverable Canvas & Y-Axis Gesture Hint (dismissible) -->
+          <div id="yAxisGestureHint" class="hidden absolute bottom-3 right-3 max-w-[calc(100%_-_1.5rem)] bg-elevated/95 border border-line-strong text-fg-secondary px-2.5 py-1 rounded-sm text-[11px] font-mono shadow-md z-20 items-center gap-2 select-none">
+            <span>左缘拖拽=偏移 · 双击Y轴=归零 · Alt+拖=Δt · 右键=菜单 · 右键拖=框选</span>
+            <button id="yAxisGestureHintCloseBtn" type="button" class="text-fg-muted hover:text-fg cursor-pointer leading-none px-0.5" title="不再提示" aria-label="关闭手势提示">✕</button>
           </div>
 
           <!-- Canvas Right-Click Context Menu -->
@@ -407,7 +407,7 @@
         </div>
 
         <!-- Bottom Channel Softkeys Dock -->
-        <div class="bg-panel border-t border-line px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0 overflow-x-auto">
+        <div class="bg-panel border-t border-line px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0 overflow-x-auto select-none">
           <div id="channelSoftkeysBar" class="flex items-center gap-1.5 min-w-0 overflow-x-auto">
             <div class="text-[11px] text-fg-muted font-mono px-2 py-1">暂无活动通道</div>
           </div>
@@ -445,13 +445,13 @@
           <div class="flex items-center justify-between mb-2">
             <span class="text-xs font-semibold tracking-wide text-fg-secondary">垂直控制</span>
             <div class="flex items-center gap-1.5">
-              <input type="color" id="activeChannelColor" class="w-4 h-4 bg-transparent border border-line-strong rounded-sm cursor-pointer" value="#0284c7" title="修改通道曲线颜色" />
-              <select id="activeChannelSelect" class="bg-well border border-line rounded px-2 py-0.5 text-fg font-mono text-[11px] max-w-[162px] truncate"></select>
+              <input type="color" id="activeChannelColor" class="w-4 h-4 bg-transparent border border-line-strong rounded-sm cursor-pointer" value="#0369a1" title="修改通道曲线颜色" />
+              <select id="activeChannelSelect" class="bg-input border border-line-control rounded px-2 py-0.5 text-fg font-mono text-[11px] max-w-[162px] truncate"></select>
             </div>
           </div>
 
           <!-- Channel Mode Toggles -->
-          <div class="grid grid-cols-4 gap-1 mb-2.5 text-[11px]">
+          <div class="grid grid-cols-4 gap-1 mb-2.5 text-[11px] select-none">
             <button id="activeChVisibleBtn" class="wvp-btn py-1 rounded cursor-pointer">开启</button>
             <button id="activeChCouplingBtn" class="wvp-btn py-1 rounded font-mono cursor-pointer" title="切换直流 DC / 交流 AC 耦合">DC</button>
             <button id="activeChInvertBtn" class="wvp-btn py-1 rounded cursor-pointer" title="波形极性反相">反相</button>
@@ -461,21 +461,21 @@
           <!-- Vertical Scale (V/div) 1-2-5 Stepper -->
           <div class="flex items-center justify-between gap-2 mb-2">
             <span class="text-[11px] text-fg-muted w-11 shrink-0">刻度</span>
-            <div class="flex-1 flex items-center bg-well border border-line rounded overflow-hidden">
-              <button id="vDivDecBtn" class="px-2.5 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono font-bold border-r border-line cursor-pointer" title="垂直放大（更细 V/div）">−</button>
+            <div class="flex-1 flex items-center wvp-stepper overflow-hidden">
+              <button id="vDivDecBtn" class="px-2.5 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono font-bold border-r border-line cursor-pointer select-none" title="垂直放大（更细 V/div）">−</button>
               <select id="vDivSelect" class="flex-1 bg-transparent px-2 py-1 text-center font-mono font-semibold text-[11px] focus:outline-none cursor-pointer"></select>
-              <button id="vDivIncBtn" class="px-2.5 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono font-bold border-l border-line cursor-pointer" title="垂直缩小（更粗 V/div）">+</button>
+              <button id="vDivIncBtn" class="px-2.5 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono font-bold border-l border-line cursor-pointer select-none" title="垂直缩小（更粗 V/div）">+</button>
             </div>
           </div>
 
           <!-- Vertical Position / Offset -->
           <div class="flex items-center justify-between gap-2 mb-1.5">
             <span class="text-[11px] text-fg-muted w-11 shrink-0 whitespace-nowrap" title="平移通道在画布上的位置">位置偏移</span>
-            <div class="flex-1 flex items-center bg-well border border-line rounded overflow-hidden">
-              <button id="vOffsetDownBtn" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-r border-line cursor-pointer" title="向下平移 0.5 格 (Shift+↓)">▼</button>
+            <div class="flex-1 flex items-center wvp-stepper overflow-hidden">
+              <button id="vOffsetDownBtn" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-r border-line cursor-pointer select-none" title="向下平移 0.5 格 (Shift+↓)">▼</button>
               <input id="vOffsetInput" type="number" step="0.1" class="flex-1 min-w-0 bg-transparent px-2 py-1 text-center font-mono font-semibold text-[11px] focus:outline-none" value="0.00" />
-              <button id="vOffsetUpBtn" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-l border-line cursor-pointer" title="向上平移 0.5 格 (Shift+↑)">▲</button>
-              <button id="vOffsetZeroBtn" class="px-2 py-1 hover:bg-hover text-accent font-mono text-[11px] border-l border-line cursor-pointer" title="归零居中 (0V)">归零</button>
+              <button id="vOffsetUpBtn" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-l border-line cursor-pointer select-none" title="向上平移 0.5 格 (Shift+↑)">▲</button>
+              <button id="vOffsetZeroBtn" class="px-2 py-1 hover:bg-hover text-accent font-mono text-[11px] border-l border-line cursor-pointer select-none" title="归零居中 (0V)">归零</button>
             </div>
           </div>
 
@@ -486,12 +486,12 @@
           <!-- Horizontal Time Shift Δt -->
           <div class="flex items-center justify-between gap-2 mt-2 pt-2 border-t border-line">
             <span class="text-[11px] text-fg-muted w-11 shrink-0" title="当前通道横向时间偏移 Δt (秒)，也可在画布按 Alt+拖动波形">Δt (s)</span>
-            <div class="flex-1 flex items-center bg-well border border-line rounded overflow-hidden">
-              <button id="chTimeShiftDecBtn" type="button" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-r border-line cursor-pointer" title="向左平移 Δt (按住 Shift 为 10× 步长)">◀</button>
+            <div class="flex-1 flex items-center wvp-stepper overflow-hidden">
+              <button id="chTimeShiftDecBtn" type="button" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-r border-line cursor-pointer select-none" title="向左平移 Δt (按住 Shift 为 10× 步长)">◀</button>
               <input id="chTimeShiftInput" type="number" step="any" class="flex-1 min-w-0 bg-transparent px-1.5 py-1 text-center font-mono font-semibold text-[11px] focus:outline-none tabular-nums" value="0" title="当前通道时间偏移 Δt (秒)，正值向右平移" />
-              <button id="chTimeShiftIncBtn" type="button" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-l border-line cursor-pointer" title="向右平移 Δt (按住 Shift 为 10× 步长)">▶</button>
-              <button id="chTimeShiftSnapBtn" type="button" class="px-1.5 py-1 hover:bg-hover text-accent font-mono text-[11px] border-l border-line cursor-pointer" title="将当前通道起点对齐到主通道起点">对齐</button>
-              <button id="chTimeShiftZeroBtn" type="button" class="px-1.5 py-1 hover:bg-hover text-fg-secondary font-mono text-[11px] border-l border-line cursor-pointer" title="将当前通道 Δt 归零">归零</button>
+              <button id="chTimeShiftIncBtn" type="button" class="px-2 py-1 hover:bg-hover text-fg-secondary hover:text-fg font-mono text-[11px] border-l border-line cursor-pointer select-none" title="向右平移 Δt (按住 Shift 为 10× 步长)">▶</button>
+              <button id="chTimeShiftSnapBtn" type="button" class="px-1.5 py-1 hover:bg-hover text-accent font-mono text-[11px] border-l border-line cursor-pointer select-none" title="将当前通道起点对齐到主通道起点">对齐</button>
+              <button id="chTimeShiftZeroBtn" type="button" class="px-1.5 py-1 hover:bg-hover text-fg-secondary font-mono text-[11px] border-l border-line cursor-pointer select-none" title="将当前通道 Δt 归零">归零</button>
             </div>
           </div>
         </section>
@@ -711,11 +711,8 @@
     <!-- Embedded FOC DynoLab V2 Workspace -->
     <section id="focDynoLabView" class="hidden flex-1 min-h-0 overflow-y-auto"></section>
 
-    <!-- Global Non-Blocking Toast Banner (Shared by Scope & FOC DynoLab, supports inline Undo) -->
-    <div id="scopeToast" class="hidden fixed bottom-9 left-1/2 -translate-x-1/2 border px-3 py-1.5 rounded-sm text-xs font-mono shadow-lg z-[140] flex items-center gap-2.5 max-w-[90vw]">
-      <span id="scopeToastMsg" class="truncate"></span>
-      <button id="scopeToastUndoBtn" type="button" class="hidden px-1.5 py-0.5 rounded-xs border border-current text-[11px] font-semibold hover:opacity-80 cursor-pointer shrink-0">撤销</button>
-    </div>
+    <!-- Global Non-Blocking Stacked Toast Container (Shared by Scope & FOC DynoLab) -->
+    <div id="scopeToast" class="wvp-toast-stack" role="status" aria-live="polite"></div>
 
     <!-- Bottom Instrument Status Footer -->
     <footer class="h-7 bg-panel border-t border-line px-3 flex items-center justify-between text-[11px] font-mono text-fg-muted shrink-0 tabular-nums">
@@ -725,7 +722,7 @@
       <div id="hoverInfoReadout" class="scope-only text-accent font-medium px-2 select-text cursor-text">
         T = --   V = --
       </div>
-      <div class="scope-only hidden lg:flex items-center gap-3 text-[10px] text-fg-muted shrink-0">
+      <div class="scope-only hidden lg:flex items-center gap-3 text-[10px] text-fg-muted shrink-0 select-none">
         <span>Y轴拖动: 偏移</span>
         <span>Alt+拖动: Δt</span>
         <span>右键单击: 菜单</span>
@@ -1049,7 +1046,7 @@
     <!-- Math Channel Modal -->
     <div id="mathModal" class="modal-overlay tool-dockable fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl max-w-lg w-full p-5">
-        <div class="flex justify-between items-center pb-2 border-b border-[#222933] mb-3">
+        <div class="flex justify-between items-center pb-2 border-b border-line mb-3">
           <h2 class="text-sm font-semibold text-purple-300 tracking-wide">新建数学运算通道</h2>
           <button id="mathModalCloseBtn" class="text-slate-400 hover:text-white text-base cursor-pointer">✕</button>
         </div>
@@ -1059,7 +1056,7 @@
         <div class="space-y-3 text-xs">
           <div>
             <label class="block text-slate-400 mb-1">通道名称</label>
-            <input id="mathNameInput" type="text" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-3 py-1.5 text-white" value="Math 1" />
+            <input id="mathNameInput" type="text" class="w-full bg-[#0c0f13] border border-line rounded-sm px-3 py-1.5 text-white" value="Math 1" />
           </div>
 
           <div>
@@ -1067,13 +1064,13 @@
               <label class="text-slate-400">可用通道（点击插入）</label>
               <span class="text-[10px] text-slate-500">支持 CH1、CH2 等别名</span>
             </div>
-            <div id="mathAvailableChannels" class="flex flex-wrap gap-1.5 p-2 bg-[#0c0f13] border border-[#222933] rounded-sm min-h-[34px] items-center"></div>
+            <div id="mathAvailableChannels" class="flex flex-wrap gap-1.5 p-2 bg-[#0c0f13] border border-line rounded-sm min-h-[34px] items-center"></div>
           </div>
 
           <div>
             <label class="block text-slate-400 mb-1">运算表达式</label>
-            <input id="mathExprInput" type="text" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-3 py-2 text-white font-mono text-sm tracking-wide" placeholder="例如 CH1 - CH2, movrms(CH1, 0.01), integ(CH1*CH2)" />
-            <div id="mathLivePreview" class="mt-1 px-2 py-1 rounded-xs bg-[#0c0f13] border border-[#222933] font-mono text-[11px] text-slate-400">输入公式实时校验语法、参数个数与推演量纲…</div>
+            <input id="mathExprInput" type="text" class="w-full bg-[#0c0f13] border border-line rounded-sm px-3 py-2 text-white font-mono text-sm tracking-wide" placeholder="例如 CH1 - CH2, movrms(CH1, 0.01), integ(CH1*CH2)" />
+            <div id="mathLivePreview" class="mt-1 px-2 py-1 rounded-xs bg-[#0c0f13] border border-line font-mono text-[11px] text-slate-400">输入公式实时校验语法、参数个数与推演量纲…</div>
             <div class="text-[11px] text-slate-500 mt-1">支持函数: +, -, *, /, ^, abs, sqrt, sin, cos, tan, mean, rms, min, max, diff, deriv, integ, movrms(x,win), movavg(x,win), hypot(a,b), atan2(y,x)</div>
             <div class="text-[11px] text-fg-secondary mt-1">mean / rms 对公式波形的全记录按有效时间积分，跳过采样缺口和无效值。</div>
           </div>
@@ -1081,22 +1078,22 @@
           <div>
             <label class="block text-slate-400 mb-1">快捷函数键盘</label>
             <div id="mathKeypad" class="flex flex-wrap gap-1 text-xs">
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" + ">+</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" - ">-</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" * ">*</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" / ">/</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" ^ ">^</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm font-mono cursor-pointer" data-insert="()">()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="deriv()">deriv()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="integ()">integ()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm font-mono cursor-pointer" data-insert="movrms(, 0.01)">movrms()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm font-mono cursor-pointer" data-insert="movavg(, 0.005)">movavg()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="hypot(, )">hypot()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="atan2(, )">atan2()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="mean()">mean()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="rms()">rms()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="abs()">abs()</button>
-              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="sqrt()">sqrt()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" + ">+</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" - ">-</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" * ">*</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" / ">/</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm font-mono cursor-pointer" data-insert=" ^ ">^</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm font-mono cursor-pointer" data-insert="()">()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="deriv()">deriv()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="integ()">integ()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-cyan-300 rounded-sm font-mono cursor-pointer" data-insert="movrms(, 0.01)">movrms()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-cyan-300 rounded-sm font-mono cursor-pointer" data-insert="movavg(, 0.005)">movavg()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="hypot(, )">hypot()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="atan2(, )">atan2()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="mean()">mean()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="rms()">rms()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="abs()">abs()</button>
+              <button type="button" class="keypad-btn px-2 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-purple-300 rounded-sm font-mono cursor-pointer" data-insert="sqrt()">sqrt()</button>
             </div>
           </div>
 
@@ -1106,9 +1103,9 @@
           </div>
         </div>
 
-        <div class="flex justify-end gap-2 mt-5 pt-3 border-t border-[#222933]">
-          <button id="mathCancelBtn" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] rounded-sm text-slate-300 text-xs cursor-pointer">取消</button>
-          <button id="mathApplyBtn" class="px-4 py-1.5 bg-purple-600 hover:bg-purple-500 rounded-sm text-white font-semibold text-xs cursor-pointer">创建数学通道</button>
+        <div class="flex justify-end gap-2 mt-5 pt-3 border-t border-line">
+          <button id="mathCancelBtn" class="wvp-btn px-3 py-1.5 rounded-sm text-xs cursor-pointer">取消</button>
+          <button id="mathApplyBtn" class="wvp-btn-primary px-4 py-1.5 rounded-sm text-xs cursor-pointer">创建数学通道</button>
         </div>
       </div>
     </div>
@@ -1116,13 +1113,13 @@
     <!-- 3-Phase Transform & Power Modal (Clarke αβ | Park dq0 | Power P(t)) -->
     <div id="transformModal" class="modal-overlay tool-dockable fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl max-w-md w-full p-5">
-        <div class="flex justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
+        <div class="flex justify-between items-center pb-2.5 border-b border-line mb-3">
           <h2 class="text-sm font-semibold text-slate-100 tracking-wide">三相坐标变换与瞬时功率</h2>
           <button id="transformCloseTopBtn" class="text-slate-400 hover:text-white text-base cursor-pointer">✕</button>
         </div>
 
         <!-- Segmented Tab Header -->
-        <div class="grid grid-cols-3 bg-[#0c0f13] border border-[#222933] rounded-sm p-0.5 mb-4 text-xs font-medium">
+        <div class="grid grid-cols-3 bg-[#0c0f13] border border-line rounded-sm p-0.5 mb-4 text-xs font-medium">
           <button id="tfTabClarkeBtn" type="button" class="tf-tab-btn py-1 rounded-sm bg-cyan-600 text-slate-950 font-semibold cursor-pointer">Clarke αβ</button>
           <button id="tfTabParkBtn" type="button" class="tf-tab-btn py-1 rounded-sm text-slate-300 hover:text-white cursor-pointer">Park dq0</button>
           <button id="tfTabPowerBtn" type="button" class="tf-tab-btn py-1 rounded-sm text-slate-300 hover:text-white cursor-pointer">功率 P(t)</button>
@@ -1132,19 +1129,19 @@
         <div id="tfPanelClarke" class="space-y-3 text-xs">
           <div>
             <label class="block text-slate-400 mb-1">A 相通道 (Ua / Ia)</label>
-            <select id="clarkeUaSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+            <select id="clarkeUaSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
           </div>
           <div>
             <label class="block text-slate-400 mb-1">B 相通道 (Ub / Ib)</label>
-            <select id="clarkeUbSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+            <select id="clarkeUbSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
           </div>
           <div>
             <label class="block text-slate-400 mb-1">C 相通道 (Uc / Ic)</label>
-            <select id="clarkeUcSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+            <select id="clarkeUcSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
           </div>
-          <div class="flex justify-end gap-2 mt-4 pt-3 border-t border-[#222933]">
-            <button id="transformCancelBtn" type="button" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] rounded-sm text-slate-300 text-xs cursor-pointer">取消</button>
-            <button id="clarkeApplyBtn" type="button" class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 rounded-sm text-slate-950 font-semibold text-xs cursor-pointer">生成 α / β 通道</button>
+          <div class="flex justify-end gap-2 mt-4 pt-3 border-t border-line">
+            <button id="transformCancelBtn" type="button" class="wvp-btn px-3 py-1.5 rounded-sm text-xs cursor-pointer">取消</button>
+            <button id="clarkeApplyBtn" type="button" class="wvp-btn-primary px-4 py-1.5 rounded-sm text-xs cursor-pointer">生成 α / β 通道</button>
           </div>
         </div>
 
@@ -1153,31 +1150,31 @@
           <div class="grid grid-cols-2 gap-2">
             <div>
               <label class="block text-slate-400 mb-1">Alpha (α) 通道</label>
-              <select id="parkAlphaSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+              <select id="parkAlphaSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
             </div>
             <div>
               <label class="block text-slate-400 mb-1">Beta (β) 通道</label>
-              <select id="parkBetaSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+              <select id="parkBetaSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
             </div>
           </div>
           <div>
             <label class="block text-slate-400 mb-1">电角度 θ(t) 来源</label>
-            <select id="parkAngleModeSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-cyan-200 font-mono">
+            <select id="parkAngleModeSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-cyan-200 font-mono">
               <option value="auto">自动 atan2(β, α) 估算</option>
               <option value="channel">指定电角度通道 (rad)</option>
             </select>
           </div>
           <div id="parkAngleChannelWrap" class="hidden">
             <label class="block text-slate-400 mb-1">电角度通道 (rad)</label>
-            <select id="parkAngleSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+            <select id="parkAngleSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
           </div>
           <div>
             <label class="block text-slate-400 mb-1">相位偏置 Δθ (°)</label>
-            <input id="parkOffsetDegInput" type="number" step="1" value="0" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-3 py-1.5 text-white font-mono" />
+            <input id="parkOffsetDegInput" type="number" step="1" value="0" class="w-full bg-[#0c0f13] border border-line rounded-sm px-3 py-1.5 text-white font-mono" />
           </div>
-          <div class="flex justify-end gap-2 mt-4 pt-3 border-t border-[#222933]">
-            <button id="parkCancelBtn" type="button" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] rounded-sm text-slate-300 text-xs cursor-pointer">取消</button>
-            <button id="parkApplyBtn" type="button" class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 rounded-sm text-slate-950 font-semibold text-xs cursor-pointer">生成 d / q 通道</button>
+          <div class="flex justify-end gap-2 mt-4 pt-3 border-t border-line">
+            <button id="parkCancelBtn" type="button" class="wvp-btn px-3 py-1.5 rounded-sm text-xs cursor-pointer">取消</button>
+            <button id="parkApplyBtn" type="button" class="wvp-btn-primary px-4 py-1.5 rounded-sm text-xs cursor-pointer">生成 d / q 通道</button>
           </div>
         </div>
 
@@ -1185,7 +1182,7 @@
         <div id="tfPanelPower" class="hidden space-y-2.5 text-xs">
           <div>
             <label class="block text-slate-400 mb-1">计算拓扑</label>
-            <select id="powerModeSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-cyan-200 font-mono">
+            <select id="powerModeSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-cyan-200 font-mono">
               <option value="3ph">三相瞬时功率: P(t) = Ua·Ia + Ub·Ib + Uc·Ic</option>
               <option value="1ph">单相 / 直流功率: P(t) = Ua·Ia</option>
             </select>
@@ -1193,36 +1190,36 @@
           <div class="grid grid-cols-2 gap-2">
             <div>
               <label class="block text-slate-400 mb-1">Ua 电压</label>
-              <select id="powerUaSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono"></select>
+              <select id="powerUaSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
             </div>
             <div>
               <label class="block text-slate-400 mb-1">Ia 电流</label>
-              <select id="powerIaSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono"></select>
+              <select id="powerIaSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
             </div>
           </div>
           <div id="power3PhRowB" class="grid grid-cols-2 gap-2">
             <div>
               <label class="block text-slate-400 mb-1">Ub 电压</label>
-              <select id="powerUbSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono"></select>
+              <select id="powerUbSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
             </div>
             <div>
               <label class="block text-slate-400 mb-1">Ib 电流</label>
-              <select id="powerIbSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono"></select>
+              <select id="powerIbSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
             </div>
           </div>
           <div id="power3PhRowC" class="grid grid-cols-2 gap-2">
             <div>
               <label class="block text-slate-400 mb-1">Uc 电压</label>
-              <select id="powerUcSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono"></select>
+              <select id="powerUcSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
             </div>
             <div>
               <label class="block text-slate-400 mb-1">Ic 电流</label>
-              <select id="powerIcSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono"></select>
+              <select id="powerIcSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
             </div>
           </div>
-          <div class="flex justify-end gap-2 mt-4 pt-3 border-t border-[#222933]">
-            <button id="powerCancelBtn" type="button" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] rounded-sm text-slate-300 text-xs cursor-pointer">取消</button>
-            <button id="powerApplyBtn" type="button" class="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 rounded-sm text-slate-950 font-semibold text-xs cursor-pointer">计算功率 P(t) [W]</button>
+          <div class="flex justify-end gap-2 mt-4 pt-3 border-t border-line">
+            <button id="powerCancelBtn" type="button" class="wvp-btn px-3 py-1.5 rounded-sm text-xs cursor-pointer">取消</button>
+            <button id="powerApplyBtn" type="button" class="wvp-btn-primary px-4 py-1.5 rounded-sm text-xs cursor-pointer">计算功率 P(t) [W]</button>
           </div>
         </div>
       </div>
@@ -1231,35 +1228,35 @@
     <!-- BLDC Motor Analysis & RPM Estimation Modal -->
     <div id="motorModal" class="modal-overlay tool-dockable fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl max-w-md w-full p-5">
-        <h2 class="text-sm font-semibold text-slate-100 tracking-wide mb-3">电机谐波标注与转速估算</h2>
+        <h2 class="text-sm font-semibold text-fg tracking-wide mb-3">电机谐波标注与转速估算</h2>
         <div class="space-y-3 text-xs">
           <div class="flex items-center gap-2">
-            <input type="checkbox" id="motorEnableChk" class="cursor-pointer accent-orange-500" checked />
+            <input type="checkbox" id="motorEnableChk" class="cursor-pointer accent-accent" checked />
             <label for="motorEnableChk" class="text-slate-200 font-medium">启用 FFT 谐波标记 (1x, 2x, 3x, 6x, 12x)</label>
           </div>
           <div class="grid grid-cols-2 gap-2">
             <div>
               <label class="block text-slate-400 mb-1">机械转速 (RPM)</label>
-              <input id="motorRpmInput" type="number" step="1" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-3 py-1.5 text-white font-mono" placeholder="例如 3000" />
+              <input id="motorRpmInput" type="number" step="1" class="w-full bg-[#0c0f13] border border-line rounded-sm px-3 py-1.5 text-white font-mono" placeholder="例如 3000" />
             </div>
             <div>
               <label class="block text-slate-400 mb-1">转子极对数 (p)</label>
-              <input id="motorPolesInput" type="number" step="1" min="1" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-3 py-1.5 text-white font-mono" placeholder="例如 4" />
+              <input id="motorPolesInput" type="number" step="1" min="1" class="w-full bg-[#0c0f13] border border-line rounded-sm px-3 py-1.5 text-white font-mono" placeholder="例如 4" />
             </div>
           </div>
 
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2.5 space-y-2">
-            <div class="text-[11px] font-semibold tracking-wide text-cyan-300">从过零信号自动估算转速</div>
+          <div class="wvp-modal-group p-2.5 space-y-2">
+            <div class="text-[11px] font-semibold tracking-wide text-fg-secondary">从过零信号自动估算转速</div>
             <div class="flex items-center gap-1.5">
-              <select id="motorEstChannelSelect" class="flex-1 bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono"></select>
-              <button id="motorEstBtn" type="button" class="px-2.5 py-1 bg-cyan-950/60 hover:bg-cyan-900/70 border border-cyan-500/60 text-cyan-200 font-semibold rounded-sm cursor-pointer whitespace-nowrap">估算 RPM</button>
+              <select id="motorEstChannelSelect" class="flex-1 bg-[#12161c] border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
+              <button id="motorEstBtn" type="button" class="wvp-btn-accent-soft px-2.5 py-1 rounded-sm cursor-pointer whitespace-nowrap">估算 RPM</button>
             </div>
             <div id="motorEstOutput" class="font-mono text-[11px] text-slate-400 tabular-nums">基于当前视口内上升沿中位过零间隔计算。</div>
           </div>
         </div>
         <div class="flex justify-end gap-2 mt-5">
-          <button id="motorCancelBtn" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] rounded-sm text-slate-300 text-xs cursor-pointer">取消</button>
-          <button id="motorApplyBtn" class="px-4 py-1.5 bg-orange-600 hover:bg-orange-500 rounded-sm text-white font-semibold text-xs cursor-pointer">应用标记</button>
+          <button id="motorCancelBtn" class="wvp-btn px-3 py-1.5 rounded-sm text-xs cursor-pointer">取消</button>
+          <button id="motorApplyBtn" class="wvp-btn-primary px-4 py-1.5 rounded-sm text-xs cursor-pointer">应用标记</button>
         </div>
       </div>
     </div>
@@ -1268,7 +1265,7 @@
     <div id="textAnnotationModal" class="modal-overlay modal-backdrop-dim fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-panel border border-line-strong rounded-sm shadow-2xl max-w-md w-full p-4 text-fg">
         <div class="flex items-center justify-between gap-2 pb-2 border-b border-line mb-3">
-          <h2 id="textAnnModalTitle" class="text-xs font-semibold text-accent tracking-wide">添加波形文字标注</h2>
+          <h2 id="textAnnModalTitle" class="text-xs font-semibold text-fg tracking-wide">添加波形文字标注</h2>
           <button id="textAnnCloseTopBtn" type="button" class="text-fg-muted hover:text-fg text-sm leading-none cursor-pointer" aria-label="关闭">✕</button>
         </div>
 
@@ -1282,7 +1279,7 @@
             <div>
               <label for="textAnnChannelSelect" class="block text-[11px] text-fg-secondary mb-1">关联通道（颜色同步）</label>
               <div class="flex items-center gap-1.5">
-                <span id="textAnnColorSwatch" class="w-3 h-3 rounded-xs border border-line-strong shrink-0" style="background-color:#0284c7;"></span>
+                <span id="textAnnColorSwatch" class="w-3 h-3 rounded-xs border border-line-strong shrink-0" style="background-color:#0369a1;"></span>
                 <select id="textAnnChannelSelect" class="flex-1 min-w-0 bg-well border border-line rounded-sm px-2 py-1 text-fg font-mono text-[11px]"></select>
               </div>
             </div>
@@ -1344,13 +1341,13 @@
     <!-- Verification / Test Suite Modal -->
     <div id="testSuiteModal" class="modal-overlay modal-backdrop-dim fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl max-w-xl w-full p-5 max-h-[85vh] flex flex-col">
-        <div class="flex justify-between items-center pb-2 border-b border-[#222933] mb-3">
-          <h2 class="text-sm font-semibold text-emerald-400 tracking-wide">算法自检与回归验证</h2>
-          <button id="testSuiteCloseTopBtn" class="text-slate-400 hover:text-white cursor-pointer">✕</button>
+        <div class="flex justify-between items-center pb-2 border-b border-line mb-3">
+          <h2 class="text-sm font-semibold text-fg tracking-wide">算法自检与回归验证</h2>
+          <button id="testSuiteCloseTopBtn" class="text-fg-muted hover:text-fg cursor-pointer">✕</button>
         </div>
         <div id="testResultsList" class="flex-1 overflow-y-auto pr-1"></div>
         <div class="flex justify-end mt-4">
-          <button id="testSuiteCloseBtn" class="px-4 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] rounded-sm text-white text-xs cursor-pointer">关闭</button>
+          <button id="testSuiteCloseBtn" class="wvp-btn px-4 py-1.5 rounded-sm text-xs cursor-pointer">关闭</button>
         </div>
       </div>
     </div>
@@ -1358,19 +1355,19 @@
     <!-- On-Demand Automated Measurements Modal -->
     <div id="measureModal" class="modal-overlay tool-dockable fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl max-w-2xl w-full p-5 flex flex-col max-h-[88vh]">
-        <div class="flex justify-between items-center pb-3 border-b border-[#222933] mb-3">
-          <h2 class="text-sm font-semibold text-cyan-300 tracking-wide">自动测量项配置</h2>
-          <button id="measureModalCloseTopBtn" class="text-slate-400 hover:text-white text-base cursor-pointer">✕</button>
+        <div class="flex justify-between items-center pb-3 border-b border-line mb-3">
+          <h2 class="text-sm font-semibold text-fg tracking-wide">自动测量项配置</h2>
+          <button id="measureModalCloseTopBtn" class="text-fg-muted hover:text-fg text-base cursor-pointer">✕</button>
         </div>
 
         <div class="grid grid-cols-2 gap-3 mb-4 text-xs">
           <div>
-            <label class="block text-[11px] text-slate-400 mb-1">目标通道</label>
-            <select id="measureModalChannelSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2.5 py-1.5 text-slate-100 font-mono"></select>
+            <label class="block text-[11px] text-fg-muted mb-1">目标通道</label>
+            <select id="measureModalChannelSelect" class="w-full bg-input border border-line-control rounded-sm px-2.5 py-1.5 text-fg font-mono"></select>
           </div>
           <div>
-            <label class="block text-[11px] text-slate-400 mb-1">测量门控窗口</label>
-            <select id="measureModalGateSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2.5 py-1.5 text-slate-100 font-mono">
+            <label class="block text-[11px] text-fg-muted mb-1">测量门控窗口</label>
+            <select id="measureModalGateSelect" class="w-full bg-input border border-line-control rounded-sm px-2.5 py-1.5 text-fg font-mono">
               <option value="view">当前视口</option>
               <option value="cursors">游标区间 (X1 ~ X2)</option>
               <option value="entire">全记录</option>
@@ -1379,26 +1376,26 @@
           <p id="measureGateSummary" class="col-span-2 text-[11px] text-fg-secondary"></p>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 overflow-y-auto pr-1 text-xs">
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3">
-            <div class="text-[11px] font-semibold tracking-wide text-amber-300 mb-2 pb-1 border-b border-[#222933]">幅值 / 电压类</div>
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5 overflow-y-auto pr-1 text-xs">
+          <div class="wvp-modal-group p-3">
+            <div class="text-[11px] font-semibold tracking-wide text-fg-secondary mb-2">幅值 / 电压类</div>
             <div id="measureVoltageList" class="space-y-1.5"></div>
           </div>
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3">
-            <div class="text-[11px] font-semibold tracking-wide text-cyan-300 mb-2 pb-1 border-b border-[#222933]">时间 / 频率类</div>
+          <div class="wvp-modal-group p-3">
+            <div class="text-[11px] font-semibold tracking-wide text-fg-secondary mb-2">时间 / 频率类</div>
             <div id="measureTimingList" class="space-y-1.5"></div>
           </div>
 
-          <div class="md:col-span-2 bg-[#0c0f13] border border-[#222933] rounded-sm p-3 space-y-2">
-            <div class="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#222933]">
-              <span class="text-[11px] font-semibold tracking-wide text-emerald-300">自定义扩展指标</span>
-              <span class="text-[10px] font-mono text-slate-400">可用变量: vmax, vmin, vpp, vmean, absmean, vrms, overshoot, undershoot, dvdt_rise, dvdt_fall, duty, maxduty, minduty, peak, crest, x</span>
+          <div class="md:col-span-2 wvp-modal-group p-3 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[11px] font-semibold tracking-wide text-fg-secondary">自定义扩展指标</span>
+              <span class="text-[10px] font-mono text-fg-muted">可用变量: vmax, vmin, vpp, vmean, absmean, vrms, overshoot, undershoot, dvdt_rise, dvdt_fall, duty, maxduty, minduty, peak, crest, x</span>
             </div>
             <div id="measureCustomPresets" class="flex flex-wrap gap-1.5"></div>
             <div class="grid grid-cols-1 sm:grid-cols-12 gap-1.5 items-center">
-              <input id="measureCustomLabelInput" type="text" placeholder="名称 (如 峰值因数)" class="sm:col-span-3 bg-[#12161c] border border-[#222933] rounded-xs px-2 py-1 text-slate-100 font-mono text-[11px]" />
-              <input id="measureCustomExprInput" type="text" placeholder="公式 (如 peak / vrms)" class="sm:col-span-4 bg-[#12161c] border border-[#222933] rounded-xs px-2 py-1 text-cyan-200 font-mono text-[11px]" />
-              <select id="measureCustomUnitSelect" class="sm:col-span-2 bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-slate-200 font-mono text-[11px]">
+              <input id="measureCustomLabelInput" type="text" placeholder="名称 (如 峰值因数)" class="sm:col-span-3 bg-input border border-line-control rounded-xs px-2 py-1 text-fg font-mono text-[11px]" />
+              <input id="measureCustomExprInput" type="text" placeholder="公式 (如 peak / vrms)" class="sm:col-span-4 bg-input border border-line-control rounded-xs px-2 py-1 text-accent font-mono text-[11px]" />
+              <select id="measureCustomUnitSelect" class="sm:col-span-2 bg-input border border-line-control rounded-xs px-1.5 py-1 text-fg font-mono text-[11px]">
                 <option value="signal">同信号单位</option>
                 <option value="ratio">比值</option>
                 <option value="percent">%</option>
@@ -1406,19 +1403,19 @@
                 <option value="time">s</option>
                 <option value="custom">自定义</option>
               </select>
-              <input id="measureCustomUnitCustomInput" type="text" placeholder="单位" class="sm:col-span-1 hidden bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-slate-100 font-mono text-[11px]" />
-              <button id="measureCustomAddBtn" type="button" class="sm:col-span-2 px-2.5 py-1 bg-emerald-700 hover:bg-emerald-600 text-slate-950 font-semibold rounded-xs cursor-pointer text-[11px]">+ 添加指标</button>
+              <input id="measureCustomUnitCustomInput" type="text" placeholder="单位" class="sm:col-span-1 hidden bg-input border border-line-control rounded-xs px-1.5 py-1 text-fg font-mono text-[11px]" />
+              <button id="measureCustomAddBtn" type="button" class="sm:col-span-2 wvp-btn-primary px-2.5 py-1 rounded-xs cursor-pointer text-[11px]">+ 添加指标</button>
             </div>
             <div id="measureCustomList" class="space-y-1 max-h-32 overflow-y-auto"></div>
           </div>
         </div>
 
-        <div class="flex items-center justify-between pt-3 mt-4 border-t border-[#222933] text-xs">
+        <div class="flex items-center justify-between pt-3 mt-4 border-t border-line text-xs">
           <div class="flex items-center gap-2">
-            <button id="measureSelectAllChBtn" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm cursor-pointer">全选本通道</button>
-            <button id="measureClearAllBtn" class="px-2.5 py-1 bg-[#161b22] hover:bg-red-950/50 border border-[#222933] text-slate-300 hover:text-red-300 rounded-sm cursor-pointer">清空全部</button>
+            <button id="measureSelectAllChBtn" class="wvp-btn px-2.5 py-1 rounded-sm cursor-pointer">全选本通道</button>
+            <button id="measureClearAllBtn" class="wvp-btn wvp-btn-danger-ghost px-2.5 py-1 rounded-sm cursor-pointer">清空全部</button>
           </div>
-          <button id="measureModalDoneBtn" class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm cursor-pointer">完成</button>
+          <button id="measureModalDoneBtn" class="wvp-btn-primary px-4 py-1.5 rounded-sm cursor-pointer">完成</button>
         </div>
       </div>
     </div>
@@ -1598,7 +1595,7 @@
     <!-- Time-Range Crop Export Modal (CSV / JSON) -->
     <div id="cropExportModal" class="modal-overlay tool-dockable fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl max-w-md w-full p-5">
-        <div class="flex justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
+        <div class="flex justify-between items-center pb-2.5 border-b border-line mb-3">
           <h2 class="text-sm font-semibold text-slate-100 tracking-wide">区间裁剪导出 (CSV / JSON)</h2>
           <button id="cropExportCloseTopBtn" class="text-slate-400 hover:text-white text-base cursor-pointer">✕</button>
         </div>
@@ -1606,7 +1603,7 @@
         <div class="space-y-3 text-xs">
           <div>
             <label class="block text-[11px] text-slate-400 mb-1">裁剪时间范围</label>
-            <select id="cropRangeModeSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2.5 py-1.5 text-slate-100 font-mono">
+            <select id="cropRangeModeSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2.5 py-1.5 text-slate-100 font-mono">
               <option value="view">当前视口范围</option>
               <option value="cursors">游标区间 [X1 ~ X2]</option>
             </select>
@@ -1615,12 +1612,12 @@
 
           <div>
             <label class="block text-[11px] text-slate-400 mb-1">选择导出通道</label>
-            <div id="cropChannelsList" class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2.5 space-y-1.5 max-h-44 overflow-y-auto"></div>
+            <div id="cropChannelsList" class="bg-[#0c0f13] border border-line rounded-sm p-2.5 space-y-1.5 max-h-44 overflow-y-auto"></div>
           </div>
         </div>
 
-        <div class="flex justify-end gap-2 mt-5 pt-3 border-t border-[#222933] text-xs">
-          <button id="cropCancelBtn" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-300 rounded-sm cursor-pointer">取消</button>
+        <div class="flex justify-end gap-2 mt-5 pt-3 border-t border-line text-xs">
+          <button id="cropCancelBtn" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-300 rounded-sm cursor-pointer">取消</button>
           <button id="cropConfirmJsonBtn" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-cyan-600/60 text-cyan-300 font-medium rounded-sm cursor-pointer">导出 JSON</button>
           <button id="cropConfirmCsvBtn" class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm cursor-pointer">导出 CSV</button>
         </div>
@@ -1630,7 +1627,7 @@
     <!-- Two-Channel Phase Difference (ΔΦ) Modal -->
     <div id="phaseModal" class="modal-overlay tool-dockable fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl max-w-md w-full p-5">
-        <div class="flex justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
+        <div class="flex justify-between items-center pb-2.5 border-b border-line mb-3">
           <h2 class="text-sm font-semibold text-cyan-300 tracking-wide">双通道相位差测量 (ΔΦ)</h2>
           <button id="phaseCloseTopBtn" class="text-slate-400 hover:text-white text-base cursor-pointer">✕</button>
         </div>
@@ -1638,22 +1635,22 @@
           <div class="grid grid-cols-2 gap-2">
             <div>
               <label class="block text-slate-400 mb-1">参考通道</label>
-              <select id="phaseRefSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+              <select id="phaseRefSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
             </div>
             <div>
               <label class="block text-slate-400 mb-1">目标通道</label>
-              <select id="phaseTargetSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+              <select id="phaseTargetSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
             </div>
           </div>
           <div>
             <label class="block text-slate-400 mb-1">分析窗口</label>
-            <select id="phaseGateSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-slate-100 font-mono">
+            <select id="phaseGateSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-slate-100 font-mono">
               <option value="view">当前视口</option>
               <option value="cursors">游标区间 (X1 ~ X2)</option>
               <option value="entire">全记录</option>
             </select>
           </div>
-          <div id="phaseResultCard" class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3 font-mono tabular-nums space-y-1">
+          <div id="phaseResultCard" class="bg-[#0c0f13] border border-line rounded-sm p-3 font-mono tabular-nums space-y-1">
             <div class="text-slate-500">选择两个周期信号以计算相位差 ΔΦ。</div>
           </div>
         </div>
@@ -1667,48 +1664,48 @@
     <!-- Automated Anomaly Scanner Modal -->
     <div id="anomalyModal" class="modal-overlay tool-dockable fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl max-w-2xl w-full p-5 flex flex-col max-h-[88vh]">
-        <div class="flex justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
-          <h2 class="text-sm font-semibold text-amber-300 tracking-wide">波形异常事件扫描</h2>
-          <button id="anomalyCloseTopBtn" class="text-slate-400 hover:text-white text-base cursor-pointer">✕</button>
+        <div class="flex justify-between items-center pb-2.5 border-b border-line mb-3">
+          <h2 class="text-sm font-semibold text-fg tracking-wide">波形异常事件扫描</h2>
+          <button id="anomalyCloseTopBtn" class="text-fg-muted hover:text-fg text-base cursor-pointer">✕</button>
         </div>
 
         <div class="grid grid-cols-2 md:grid-cols-5 gap-2 mb-3 text-xs">
           <div>
             <label class="block text-[10px] text-slate-400 mb-1">目标通道</label>
-            <select id="anomChannelSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono"></select>
+            <select id="anomChannelSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono"></select>
           </div>
           <div>
             <label class="block text-[10px] text-slate-400 mb-1">&gt; 上限阈值</label>
-            <input id="anomHighInput" type="number" step="any" placeholder="可选" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono" />
+            <input id="anomHighInput" type="number" step="any" placeholder="可选" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono" />
           </div>
           <div>
             <label class="block text-[10px] text-slate-400 mb-1">&lt; 下限阈值</label>
-            <input id="anomLowInput" type="number" step="any" placeholder="可选" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono" />
+            <input id="anomLowInput" type="number" step="any" placeholder="可选" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono" />
           </div>
           <div>
             <label class="block text-[10px] text-slate-400 mb-1">最小 |dv/dt| (/s)</label>
-            <input id="anomDvDtInput" type="number" step="any" placeholder="如 1e5" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono" />
+            <input id="anomDvDtInput" type="number" step="any" placeholder="如 1e5" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono" />
           </div>
           <div>
             <label class="block text-[10px] text-slate-400 mb-1">最大边沿间隔 (s)</label>
-            <input id="anomGapInput" type="number" step="any" placeholder="可选" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono" />
+            <input id="anomGapInput" type="number" step="any" placeholder="可选" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono" />
           </div>
         </div>
 
         <div class="flex items-center justify-between gap-2 mb-2 text-xs">
           <div id="anomSummaryCount" class="font-mono text-slate-400 tabular-nums">设置至少一项规则后点击“开始扫描”。</div>
           <div class="flex items-center gap-2">
-            <button id="anomClearBtn" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-300 rounded-sm cursor-pointer">清除标记</button>
-            <button id="anomRunBtn" class="px-3.5 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold rounded-sm cursor-pointer">开始扫描</button>
+            <button id="anomClearBtn" class="wvp-btn wvp-btn-danger-ghost px-2.5 py-1 rounded-sm cursor-pointer">清除标记</button>
+            <button id="anomRunBtn" class="wvp-btn-primary px-3.5 py-1 rounded-sm cursor-pointer">开始扫描</button>
           </div>
         </div>
 
-        <div id="anomResultsTableWrap" class="flex-1 overflow-y-auto border border-[#222933] rounded-sm bg-[#0c0f13] min-h-[180px]">
+        <div id="anomResultsTableWrap" class="flex-1 overflow-y-auto border border-line rounded-sm bg-[#0c0f13] min-h-[180px]">
           <div class="p-4 text-xs font-mono text-slate-500">点击扫描结果中的任意异常行，将自动跳转并缩放至对应时刻。</div>
         </div>
 
-        <div class="flex justify-end mt-3 pt-2.5 border-t border-[#222933]">
-          <button id="anomalyCloseBtn" class="px-4 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm text-xs cursor-pointer">关闭</button>
+        <div class="flex justify-end mt-3 pt-2.5 border-t border-line">
+          <button id="anomalyCloseBtn" class="wvp-btn px-4 py-1.5 rounded-sm text-xs cursor-pointer">关闭</button>
         </div>
       </div>
     </div>
@@ -1716,25 +1713,25 @@
     <!-- Batch Multi-File / Folder Measurement Modal (Centered Wide Workbench) -->
     <div id="batchModal" class="modal-overlay tool-wide-modal modal-backdrop-dim fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl w-[90vw] max-w-[1100px] p-5 flex flex-col max-h-[88vh]">
-        <div class="flex justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
-          <h2 class="text-sm font-semibold text-cyan-300 tracking-wide">批量多文件 / 文件夹自动测量</h2>
-          <button id="batchCloseTopBtn" class="text-slate-400 hover:text-white text-base cursor-pointer">✕</button>
+        <div class="flex justify-between items-center pb-2.5 border-b border-line mb-3">
+          <h2 class="text-sm font-semibold text-fg tracking-wide">批量多文件 / 文件夹自动测量</h2>
+          <button id="batchCloseTopBtn" class="text-fg-muted hover:text-fg text-base cursor-pointer">✕</button>
         </div>
 
         <div class="grid grid-cols-2 md:grid-cols-6 gap-2 mb-3 text-xs items-end">
           <div class="md:col-span-2 flex items-center gap-1.5">
-            <button id="batchPickFilesBtn" type="button" class="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm cursor-pointer whitespace-nowrap">选择文件...</button>
-            <button id="batchPickFolderBtn" type="button" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-cyan-600/60 text-cyan-200 rounded-sm cursor-pointer whitespace-nowrap">选择文件夹</button>
+            <button id="batchPickFilesBtn" type="button" class="wvp-btn-primary px-3 py-1.5 rounded-sm cursor-pointer whitespace-nowrap">选择文件...</button>
+            <button id="batchPickFolderBtn" type="button" class="wvp-btn px-3 py-1.5 rounded-sm cursor-pointer whitespace-nowrap">选择文件夹</button>
             <input id="batchFilesInput" type="file" multiple accept=".csv,.txt,.wfm,.raw,.xlsx,.xls,.xlsm,.xlsb" class="hidden" />
             <input id="batchFolderInput" type="file" webkitdirectory directory multiple class="hidden" />
           </div>
           <div>
             <label class="block text-[10px] text-slate-400 mb-0.5">通道序号</label>
-            <input id="batchChIndexInput" type="number" min="1" value="1" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono" />
+            <input id="batchChIndexInput" type="number" min="1" value="1" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono" />
           </div>
           <div>
             <label class="block text-[10px] text-slate-400 mb-0.5">判定指标</label>
-            <select id="batchRuleMetricSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono">
+            <select id="batchRuleMetricSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono">
               <option value="">无 (仅统计)</option>
               <option value="vpp">Vpp</option>
               <option value="max">Vmax</option>
@@ -1746,28 +1743,28 @@
           </div>
           <div>
             <label class="block text-[10px] text-slate-400 mb-0.5">下限</label>
-            <input id="batchMinLimitInput" type="number" step="any" placeholder="--" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono" />
+            <input id="batchMinLimitInput" type="number" step="any" placeholder="--" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono" />
           </div>
           <div>
             <label class="block text-[10px] text-slate-400 mb-0.5">上限</label>
-            <input id="batchMaxLimitInput" type="number" step="any" placeholder="--" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-white font-mono" />
+            <input id="batchMaxLimitInput" type="number" step="any" placeholder="--" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-white font-mono" />
           </div>
         </div>
 
         <div class="flex items-center justify-between gap-2 mb-2 text-xs">
           <div id="batchFileCountLabel" class="font-mono text-slate-400">尚未添加待测文件。</div>
           <div class="flex items-center gap-2">
-            <button id="batchRunBtn" type="button" class="px-3.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-semibold rounded-sm cursor-pointer">运行批量测量</button>
-            <button id="batchExportCsvBtn" type="button" class="px-3 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm cursor-pointer">导出汇总 CSV</button>
+            <button id="batchRunBtn" type="button" class="wvp-btn-primary px-3.5 py-1 rounded-sm cursor-pointer">运行批量测量</button>
+            <button id="batchExportCsvBtn" type="button" class="wvp-btn px-3 py-1 rounded-sm cursor-pointer">导出汇总 CSV</button>
           </div>
         </div>
 
-        <div id="batchResultsWrap" class="flex-1 overflow-auto border border-[#222933] rounded-sm bg-[#0c0f13] min-h-[220px]">
+        <div id="batchResultsWrap" class="flex-1 overflow-auto border border-line rounded-sm bg-[#0c0f13] min-h-[220px]">
           <div class="p-4 text-xs font-mono text-slate-500">选择多个 CSV/WFM/Excel 波形文件或测试文件夹，自动生成对比汇总表。</div>
         </div>
 
-        <div class="flex justify-end mt-3 pt-2.5 border-t border-[#222933]">
-          <button id="batchCloseBtn" class="px-4 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm text-xs cursor-pointer">关闭</button>
+        <div class="flex justify-end mt-3 pt-2.5 border-t border-line">
+          <button id="batchCloseBtn" class="px-4 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm text-xs cursor-pointer">关闭</button>
         </div>
       </div>
     </div>
@@ -1798,7 +1795,7 @@
     <!-- Cross-File / Cross-Channel Multi-Waveform Group Compare Modal (Centered Wide Workbench) -->
     <div id="compareModal" class="modal-overlay tool-wide-modal modal-backdrop-dim fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl w-[90vw] max-w-[1120px] p-5 flex flex-col max-h-[90vh]">
-        <div class="flex justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
+        <div class="flex justify-between items-center pb-2.5 border-b border-line mb-3">
           <div>
             <h2 class="text-sm font-semibold text-emerald-300 tracking-wide">多波形对比 · 时间对齐、误差评估与叠加</h2>
             <div class="text-[11px] text-slate-400 mt-0.5">按流程操作：①选择目标波形并导入/添加参考 → ②先处理时间单位/起点，再精调 Δt → ③检查时间覆盖率与误差 → ④应用到示波器。每次导入文件均会弹出采样率与通道设置，确认后直接加入对比队列。</div>
@@ -1808,10 +1805,10 @@
 
         <div class="space-y-2.5 text-xs overflow-y-auto pr-1 flex-1 min-h-0">
           <!-- Group Identity & Visual Binding Bar -->
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2.5 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+          <div class="bg-[#0c0f13] border border-line rounded-sm p-2.5 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
             <div class="md:col-span-3">
               <label class="block text-[10px] text-slate-400 uppercase mb-1">比较组名称 / 标签</label>
-              <input id="cmpGroupNameInput" type="text" value="CMP1" maxlength="20" placeholder="e.g. CMP1, MotorA" class="w-full bg-[#12161c] border border-[#222933] rounded-sm px-2.5 py-1 text-white font-mono" />
+              <input id="cmpGroupNameInput" type="text" value="CMP1" maxlength="20" placeholder="e.g. CMP1, MotorA" class="w-full bg-[#12161c] border border-line rounded-sm px-2.5 py-1 text-white font-mono" />
             </div>
             <div class="md:col-span-3">
               <label class="block text-[10px] text-slate-400 uppercase mb-1">比较组标识颜色</label>
@@ -1819,7 +1816,7 @@
             </div>
             <div class="md:col-span-4">
               <label class="block text-[10px] text-slate-400 uppercase mb-1">波形颜色模式</label>
-              <select id="cmpPaletteModeSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-sm px-2 py-1 text-slate-200 font-mono">
+              <select id="cmpPaletteModeSelect" class="w-full bg-[#12161c] border border-line rounded-sm px-2 py-1 text-slate-200 font-mono">
                 <option value="family">同色系渐变（便于识别同一组）</option>
                 <option value="distinct">高区分彩线（便于识别多条参考）</option>
               </select>
@@ -1836,7 +1833,7 @@
           <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
             <div class="md:col-span-4">
               <label class="block text-[11px] text-slate-400 mb-1">① 目标基准波形（当前 Scope）</label>
-              <select id="cmpTargetSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2.5 py-1.5 text-white font-mono"></select>
+              <select id="cmpTargetSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2.5 py-1.5 text-white font-mono"></select>
             </div>
             <div class="md:col-span-8">
               <div class="flex items-center justify-between mb-1">
@@ -1844,7 +1841,7 @@
                 <span id="cmpQueueCountBadge" class="text-[11px] font-mono text-emerald-300">0 waveform(s) in group</span>
               </div>
               <div class="flex flex-wrap items-center gap-1.5">
-                <select id="cmpRefSelect" class="flex-1 min-w-[180px] bg-[#0c0f13] border border-[#222933] rounded-sm px-2.5 py-1.5 text-white font-mono"></select>
+                <select id="cmpRefSelect" class="flex-1 min-w-[180px] bg-[#0c0f13] border border-line rounded-sm px-2.5 py-1.5 text-white font-mono"></select>
                 <button id="cmpAddRefBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-cyan-600/60 text-cyan-200 font-semibold rounded-sm cursor-pointer whitespace-nowrap">＋添加通道</button>
                 <button id="cmpLoadFileBtn" type="button" class="px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm cursor-pointer whitespace-nowrap">＋导入文件</button>
                 <input type="file" id="cmpRefFileInput" multiple class="hidden" accept=".csv,.wfm,.raw,.txt,.xlsx,.xls,.xlsm,.xlsb" />
@@ -1853,7 +1850,7 @@
           </div>
 
           <!-- Live Mini Oscilloscope Comparison Preview -->
-          <div class="bg-[#080b0f] border border-[#222933] rounded-sm overflow-hidden">
+          <div class="bg-[#080b0f] border border-line rounded-sm overflow-hidden">
             <div class="flex items-center justify-between px-2.5 py-1 bg-[#0c0f13] border-b border-[#1b222c] font-mono text-[10px]">
               <span id="cmpPreviewBanner" class="text-slate-300 truncate">实时叠加预览（目标 + 参考组）</span>
               <span id="cmpScaleWarnBanner" class="text-amber-300 hidden"></span>
@@ -1862,25 +1859,25 @@
           </div>
 
           <!-- Batch Alignment, Time-Scale & Conditioning -->
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div class="bg-[#0c0f13] border border-line rounded-sm p-2.5 flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="text-slate-400 font-semibold mr-0.5">② 时间对齐（先选方法，再逐条微调）：</span>
-              <button id="cmpAlignStartBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-emerald-300 rounded-sm cursor-pointer" title="将所有参考波形的首样本时间戳与目标首样本对齐；不证明采集设备同时触发">首样本对齐</button>
-              <button id="cmpAlignEdgeBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm cursor-pointer">上升沿对齐</button>
-              <button id="cmpAlignFallEdgeBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm cursor-pointer">下降沿对齐</button>
-              <select id="cmpEdgeThreshSelect" class="bg-[#12161c] border border-[#222933] rounded-sm px-1.5 py-1 font-mono text-[11px] text-slate-200" title="边沿穿越阈值百分比">
+              <button id="cmpAlignStartBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-line text-emerald-300 rounded-sm cursor-pointer" title="将所有参考波形的首样本时间戳与目标首样本对齐；不证明采集设备同时触发">首样本对齐</button>
+              <button id="cmpAlignEdgeBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-line text-cyan-300 rounded-sm cursor-pointer">上升沿对齐</button>
+              <button id="cmpAlignFallEdgeBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-line text-cyan-300 rounded-sm cursor-pointer">下降沿对齐</button>
+              <select id="cmpEdgeThreshSelect" class="bg-[#12161c] border border-line rounded-sm px-1.5 py-1 font-mono text-[11px] text-slate-200" title="边沿穿越阈值百分比">
                 <option value="10">阈值 10%</option>
                 <option value="50" selected>阈值 50%</option>
                 <option value="90">阈值 90%</option>
               </select>
-              <button id="cmpAlignPeakBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm cursor-pointer">峰值对齐</button>
-              <button id="cmpAlignXCorrBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-amber-300 rounded-sm cursor-pointer">互相关自动对齐</button>
+              <button id="cmpAlignPeakBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-line text-cyan-300 rounded-sm cursor-pointer">峰值对齐</button>
+              <button id="cmpAlignXCorrBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-line text-amber-300 rounded-sm cursor-pointer">互相关自动对齐</button>
               <label class="flex items-center gap-1 text-[11px] text-slate-300 cursor-pointer ml-0.5" title="勾选后仅在当前示波器可见时间窗口内搜索边沿/峰值/互相关对齐点">
                 <input id="cmpAlignViewOnlyChk" type="checkbox" class="accent-cyan-400 cursor-pointer" />
                 <span>仅当前视口</span>
               </label>
               <button id="cmpMatchSpanBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-amber-500/50 text-amber-200 rounded-sm cursor-pointer" title="Auto-scale ms vs s time steps to match Target span and align start">自动匹配时长/单位</button>
-              <button id="cmpAlignResetBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-300 rounded-sm cursor-pointer">重置 1× / Δt=0</button>
+              <button id="cmpAlignResetBtn" type="button" class="px-2 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-300 rounded-sm cursor-pointer">重置 1× / Δt=0</button>
             </div>
             <div id="cmpAlignDiagBanner" class="hidden w-full px-2 py-1 rounded-xs bg-[#111821] border border-[#26313d] font-mono text-[11px] text-slate-300"></div>
 
@@ -1895,13 +1892,13 @@
               </label>
               <div class="flex items-center gap-1.5">
                 <span class="text-slate-400">容差：</span>
-                <select id="cmpTolModeSelect" class="bg-[#12161c] border border-[#222933] rounded-sm px-1.5 py-1 font-mono text-slate-200">
+                <select id="cmpTolModeSelect" class="bg-[#12161c] border border-line rounded-sm px-1.5 py-1 font-mono text-slate-200">
                   <option value="percent">% 满幅 Vpp</option>
                   <option value="absolute">± 绝对值</option>
                 </select>
-                <input id="cmpTolValueInput" type="number" step="0.5" min="0.01" value="5" class="w-14 bg-[#12161c] border border-[#222933] rounded-sm px-1.5 py-1 font-mono text-white" />
+                <input id="cmpTolValueInput" type="number" step="0.5" min="0.01" value="5" class="w-14 bg-[#12161c] border border-line rounded-sm px-1.5 py-1 font-mono text-white" />
                 <span class="text-slate-500" title="按连续有效时间长度计算，不按样本数量计算；时间缺口不计入覆盖。">最低有效时间覆盖</span>
-                <select id="cmpMinCoverageSelect" class="bg-[#12161c] border border-[#222933] rounded-sm px-1.5 py-1 font-mono text-slate-200" title="覆盖率低于该值时禁止 PASS 判定">
+                <select id="cmpMinCoverageSelect" class="bg-[#12161c] border border-line rounded-sm px-1.5 py-1 font-mono text-slate-200" title="覆盖率低于该值时禁止 PASS 判定">
                   <option value="50">50%</option>
                   <option value="80" selected>80%</option>
                   <option value="95">95%</option>
@@ -1916,19 +1913,19 @@
           </div>
 
           <!-- Multi-Waveform Comparison Table -->
-          <div id="cmpQueueTableWrap" class="border border-[#222933] rounded-sm bg-[#0c0f13] overflow-auto max-h-[210px] min-h-[120px]"></div>
+          <div id="cmpQueueTableWrap" class="border border-line rounded-sm bg-[#0c0f13] overflow-auto max-h-[210px] min-h-[120px]"></div>
         </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-2 pt-3 mt-3 border-t border-[#222933] text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-3 mt-3 border-t border-line text-xs">
           <div class="flex flex-wrap items-center gap-2">
-            <button id="cmpClearQueueBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-red-950/50 border border-[#222933] text-slate-300 hover:text-red-300 rounded-sm cursor-pointer">清空参考队列</button>
-            <button id="cmpClearBandBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-300 rounded-sm cursor-pointer">清除容差带</button>
+            <button id="cmpClearQueueBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-red-950/50 border border-line text-slate-300 hover:text-red-300 rounded-sm cursor-pointer">清空参考队列</button>
+            <button id="cmpClearBandBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-300 rounded-sm cursor-pointer">清除容差带</button>
           </div>
           <div class="flex flex-wrap items-center gap-2">
-            <button id="cmpExportCsvBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-cyan-300 rounded-sm cursor-pointer">导出对比表 (CSV)</button>
+            <button id="cmpExportCsvBtn" type="button" class="px-2.5 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-cyan-300 rounded-sm cursor-pointer">导出对比表 (CSV)</button>
             <button id="cmpAddDiffBtn" type="button" class="px-3 py-1.5 bg-rose-950/60 hover:bg-rose-900/70 border border-rose-600/60 text-rose-200 font-semibold rounded-sm cursor-pointer">＋生成全部差值通道</button>
             <button id="cmpApplyOverlayBtn" type="button" class="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold rounded-sm cursor-pointer">④ 应用到 Scope</button>
-            <button id="cmpCloseBtn" type="button" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm cursor-pointer">关闭</button>
+            <button id="cmpCloseBtn" type="button" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm cursor-pointer">关闭</button>
           </div>
         </div>
       </div>
@@ -1937,13 +1934,13 @@
     <!-- BLDC Motor & Inverter Diagnostics Suite Modal (Centered Wide Workbench) -->
     <div id="bldcModal" class="modal-overlay tool-wide-modal modal-backdrop-dim fixed inset-0 z-50 hidden items-center justify-center p-4">
       <div class="bg-[#12161c] border border-[#2c3543] rounded-sm shadow-2xl w-[88vw] max-w-[1040px] p-5 flex flex-col max-h-[88vh]">
-        <div class="flex shrink-0 justify-between items-center pb-2.5 border-b border-[#222933] mb-3">
+        <div class="flex shrink-0 justify-between items-center pb-2.5 border-b border-line mb-3">
           <div>
             <h2 class="text-sm font-semibold text-orange-300 tracking-wide">BLDC 电机与逆变器波形诊断</h2>
             <div class="text-[11px] font-mono text-slate-400 mt-0.5">三相平衡 · 霍尔六步换相 · PWM 死区与振铃 · 6× 齿槽转矩纹波</div>
           </div>
           <div class="flex items-center gap-2">
-            <select id="bldcGateSelect" class="bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1 text-[11px] font-mono text-slate-200" title="分析时间窗口">
+            <select id="bldcGateSelect" class="bg-[#0c0f13] border border-line rounded-sm px-2 py-1 text-[11px] font-mono text-slate-200" title="分析时间窗口">
               <option value="view">范围: 当前视口</option>
               <option value="cursors">范围: 游标 X1~X2</option>
               <option value="entire">范围: 全部数据</option>
@@ -1953,7 +1950,7 @@
         </div>
 
         <!-- 4 BLDC Diagnostic Tabs -->
-        <div class="grid shrink-0 grid-cols-4 bg-[#0c0f13] border border-[#222933] rounded-sm p-0.5 mb-3 text-xs font-medium">
+        <div class="grid shrink-0 grid-cols-4 bg-[#0c0f13] border border-line rounded-sm p-0.5 mb-3 text-xs font-medium">
           <button id="bldcTabBalanceBtn" type="button" class="bldc-tab-btn py-1.5 rounded-sm bg-orange-600 text-slate-950 font-semibold cursor-pointer">3-Ph Balance</button>
           <button id="bldcTabHallBtn" type="button" class="bldc-tab-btn py-1.5 rounded-sm text-slate-300 hover:text-white cursor-pointer">Hall / 6-Step</button>
           <button id="bldcTabPwmBtn" type="button" class="bldc-tab-btn py-1.5 rounded-sm text-slate-300 hover:text-white cursor-pointer">PWM / Dead-Time</button>
@@ -1966,15 +1963,15 @@
             <div class="grid grid-cols-3 gap-2">
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Phase U / A</label>
-                <select id="bldcBalUSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+                <select id="bldcBalUSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Phase V / B</label>
-                <select id="bldcBalVSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+                <select id="bldcBalVSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Phase W / C</label>
-                <select id="bldcBalWSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+                <select id="bldcBalWSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
               </div>
             </div>
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -1985,12 +1982,12 @@
                 <button id="bldcGenSvmMagBtn" type="button" class="px-2.5 py-1 bg-[#161b22] hover:bg-[#1e2530] border border-emerald-600/50 text-emerald-300 rounded-sm cursor-pointer" title="Generate Space Vector Magnitude |Vs| = sqrt(α² + β²)">+ Space Vector |Vs|</button>
               </div>
             </div>
-            <div id="bldcBalResultCard" class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3 font-mono tabular-nums space-y-2">
+            <div id="bldcBalResultCard" class="bg-[#0c0f13] border border-line rounded-sm p-3 font-mono tabular-nums space-y-2">
               <div class="text-slate-400">Select 3 phase voltage or current channels to evaluate amplitude unbalance %, 120° phase symmetry, and zero-sequence offset.</div>
             </div>
 
             <!-- Single-Shunt Idc + Duty_A/B/C -> Ia/Ib/Ic Phase Reconstruction -->
-            <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3 space-y-2">
+            <div class="bg-[#0c0f13] border border-line rounded-sm p-3 space-y-2">
               <div class="flex flex-wrap items-center justify-between gap-2">
                 <span class="text-[11px] font-semibold text-cyan-300">单电阻母线电流三相重构 (Single-Shunt Idc + Duty_A/B/C → Ia/Ib/Ic)</span>
                 <span class="text-[10px] font-mono text-slate-400">自动识别 SVPWM 扇区盲区 ΔD·Tsw &lt; T_min</span>
@@ -1998,31 +1995,31 @@
               <div class="grid grid-cols-2 sm:grid-cols-6 gap-2">
                 <div>
                   <label class="block text-[10px] text-slate-400 mb-0.5">DC Shunt Idc</label>
-                  <select id="bldcSsIdcSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]"></select>
+                  <select id="bldcSsIdcSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]"></select>
                 </div>
                 <div>
                   <label class="block text-[10px] text-slate-400 mb-0.5">Duty/PWM A</label>
-                  <select id="bldcSsDaSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]"></select>
+                  <select id="bldcSsDaSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]"></select>
                 </div>
                 <div>
                   <label class="block text-[10px] text-slate-400 mb-0.5">Duty/PWM B</label>
-                  <select id="bldcSsDbSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]"></select>
+                  <select id="bldcSsDbSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]"></select>
                 </div>
                 <div>
                   <label class="block text-[10px] text-slate-400 mb-0.5">Duty/PWM C</label>
-                  <select id="bldcSsDcSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]"></select>
+                  <select id="bldcSsDcSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]"></select>
                 </div>
                 <div>
                   <label class="block text-[10px] text-slate-400 mb-0.5">f_sw (kHz)</label>
-                  <input id="bldcSsFswKhzInput" type="number" step="1" min="1" value="20" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                  <input id="bldcSsFswKhzInput" type="number" step="1" min="1" value="20" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
                 </div>
                 <div>
                   <label class="block text-[10px] text-slate-400 mb-0.5">T_min (µs)</label>
-                  <input id="bldcSsTminUsInput" type="number" step="0.1" min="0" value="1.5" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-amber-200 font-mono text-[11px]" />
+                  <input id="bldcSsTminUsInput" type="number" step="0.1" min="0" value="1.5" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-amber-200 font-mono text-[11px]" />
                 </div>
               </div>
               <div class="flex items-center justify-between gap-2">
-                <button id="bldcSsRunBtn" type="button" class="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">重构 Ia / Ib / Ic 并注入示波器</button>
+                <button id="bldcSsRunBtn" type="button" class="wvp-btn-primary px-3 py-1 rounded-sm text-[11px] cursor-pointer">重构 Ia / Ib / Ic 并注入示波器</button>
                 <div id="bldcSsResultCard" class="text-[10px] font-mono text-slate-400 truncate">选择单电阻 Idc 与三路占空比/PWM 信号进行重构。</div>
               </div>
             </div>
@@ -2033,25 +2030,25 @@
             <div class="grid grid-cols-4 gap-2">
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Hall A / BEMF U</label>
-                <select id="bldcHallASelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+                <select id="bldcHallASelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Hall B / BEMF V</label>
-                <select id="bldcHallBSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+                <select id="bldcHallBSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Hall C / BEMF W</label>
-                <select id="bldcHallCSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+                <select id="bldcHallCSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Pole Pairs (p)</label>
-                <input id="bldcHallPolesInput" type="number" min="1" step="1" value="4" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono" />
+                <input id="bldcHallPolesInput" type="number" min="1" step="1" value="4" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono" />
               </div>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
               <div class="sm:col-span-5">
                 <label class="block text-[10px] text-slate-400 mb-1">Hall 换相序表 (电机专用配置)</label>
-                <select id="bldcHallSeqPresetSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-cyan-200 font-mono text-[11px]">
+                <select id="bldcHallSeqPresetSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-cyan-200 font-mono text-[11px]">
                   <option value="std_120" selected>标准 120° Hall [5,1,3,2,6,4]</option>
                   <option value="alt_120">换相序 120° [5,4,6,2,3,1]</option>
                   <option value="gray_60">60° 排布 Hall [1,3,7,6,4,0]</option>
@@ -2060,17 +2057,17 @@
               </div>
               <div class="sm:col-span-4">
                 <label class="block text-[10px] text-slate-400 mb-1">自定义序列 (6个0~7态)</label>
-                <input id="bldcHallCustomSeqInput" type="text" value="5,1,3,2,6,4" placeholder="5,1,3,2,6,4" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono text-[11px]" />
+                <input id="bldcHallCustomSeqInput" type="text" value="5,1,3,2,6,4" placeholder="5,1,3,2,6,4" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono text-[11px]" />
               </div>
               <div class="sm:col-span-3">
                 <label class="block text-[10px] text-slate-400 mb-1">电角度偏置 (°)</label>
-                <input id="bldcHallOffsetInput" type="number" step="1" min="-180" max="180" value="0" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono text-[11px]" />
+                <input id="bldcHallOffsetInput" type="number" step="1" min="-180" max="180" value="0" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono text-[11px]" />
               </div>
             </div>
             <div>
-              <button id="bldcHallRunBtn" type="button" class="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-slate-950 font-semibold rounded-sm cursor-pointer">Audit 6-Step Sectors &amp; Jitter</button>
+              <button id="bldcHallRunBtn" type="button" class="wvp-btn-primary px-3.5 py-1.5 rounded-sm cursor-pointer">Audit 6-Step Sectors &amp; Jitter</button>
             </div>
-            <div id="bldcHallResultCard" class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3 font-mono tabular-nums space-y-2">
+            <div id="bldcHallResultCard" class="bg-[#0c0f13] border border-line rounded-sm p-3 font-mono tabular-nums space-y-2">
               <div class="text-slate-400">Measures each 60° electrical Hall sector width, sensor mounting error, CW/CCW sequence direction, illegal states, and cycle RPM ripple.</div>
             </div>
           </div>
@@ -2080,24 +2077,24 @@
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Channel 1 (High Gate or SW)</label>
-                <select id="bldcPwmHighSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+                <select id="bldcPwmHighSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Channel 1 物理定义</label>
-                <select id="bldcPwmRoleSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-cyan-200 font-mono text-[11px]">
+                <select id="bldcPwmRoleSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-cyan-200 font-mono text-[11px]">
                   <option value="gate_h" selected>高侧栅极/驱动 (Vgs_H / PWM_H)</option>
                   <option value="sw_node">相节点电压 (SW Node, 禁用死区/直通判别)</option>
                 </select>
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Complementary Low-Side Gate</label>
-                <select id="bldcPwmLowSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+                <select id="bldcPwmLowSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
               </div>
             </div>
             <div>
-              <button id="bldcPwmRunBtn" type="button" class="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-slate-950 font-semibold rounded-sm cursor-pointer">Inspect PWM, Dead-Time &amp; Ringing</button>
+              <button id="bldcPwmRunBtn" type="button" class="wvp-btn-primary px-3.5 py-1.5 rounded-sm cursor-pointer">Inspect PWM, Dead-Time &amp; Ringing</button>
             </div>
-            <div id="bldcPwmResultCard" class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3 font-mono tabular-nums space-y-2">
+            <div id="bldcPwmResultCard" class="bg-[#0c0f13] border border-line rounded-sm p-3 font-mono tabular-nums space-y-2">
               <div class="text-slate-400">Extracts switching carrier frequency (kHz), duty cycle modulation range, edge dV/dt, overshoot %, LC ringing frequency (MHz); dead-time &amp; shoot-through require true Vgs_H + Vgs_L gate signals.</div>
             </div>
           </div>
@@ -2107,24 +2104,24 @@
             <div class="grid grid-cols-2 gap-3">
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Signal Channel (Torque / Current / Power)</label>
-                <select id="bldcRippleChSelect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2 py-1.5 text-white font-mono"></select>
+                <select id="bldcRippleChSelect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2 py-1.5 text-white font-mono"></select>
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-1">Electrical Freq fe (Hz, blank = Auto FFT)</label>
-                <input id="bldcRippleFeInput" type="number" step="any" placeholder="Auto detect" class="w-full bg-[#0c0f13] border border-[#222933] rounded-sm px-2.5 py-1.5 text-white font-mono" />
+                <input id="bldcRippleFeInput" type="number" step="any" placeholder="Auto detect" class="w-full bg-[#0c0f13] border border-line rounded-sm px-2.5 py-1.5 text-white font-mono" />
               </div>
             </div>
             <div>
-              <button id="bldcRippleRunBtn" type="button" class="px-3.5 py-1.5 bg-orange-600 hover:bg-orange-500 text-slate-950 font-semibold rounded-sm cursor-pointer">Analyze Signal Ripple &amp; 6× Harmonic</button>
+              <button id="bldcRippleRunBtn" type="button" class="wvp-btn-primary px-3.5 py-1.5 rounded-sm cursor-pointer">Analyze Signal Ripple &amp; 6× Harmonic</button>
             </div>
-            <div id="bldcRippleResultCard" class="bg-[#0c0f13] border border-[#222933] rounded-sm p-3 font-mono tabular-nums space-y-2">
+            <div id="bldcRippleResultCard" class="bg-[#0c0f13] border border-line rounded-sm p-3 font-mono tabular-nums space-y-2">
               <div class="text-slate-400">Quantifies Peak-to-Peak &amp; RMS ripple factor %, plus 1×, 2×, 6×, and 12× harmonic amplitudes (explicitly separates current/power ripple from true shaft torque).</div>
             </div>
           </div>
         </div>
 
-        <div class="flex shrink-0 justify-end gap-2 mt-4 pt-3 border-t border-[#222933]">
-          <button id="bldcCloseBtn" type="button" class="px-4 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm text-xs cursor-pointer">Close</button>
+        <div class="flex shrink-0 justify-end gap-2 mt-4 pt-3 border-t border-line">
+          <button id="bldcCloseBtn" type="button" class="px-4 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm text-xs cursor-pointer">Close</button>
         </div>
       </div>
     </div>
@@ -2137,23 +2134,24 @@
           <button id="shortcutsCloseTopBtn" class="text-fg-muted hover:text-fg text-base cursor-pointer">✕</button>
         </div>
         <div class="grid grid-cols-2 gap-2 text-xs font-mono">
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">1 – 8 / [ ]</span><span class="text-fg-secondary">切换活动通道</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Shift + 1 – 8 / H</span><span class="text-fg-secondary">显示/隐藏通道</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">A / F</span><span class="text-fg-secondary">自动设置 / 全局适配</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">U</span><span class="text-fg-secondary">同量纲统一刻度</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">C / T</span><span class="text-fg-secondary">循环游标 / 开关 X+Y</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">M</span><span class="text-fg-secondary">打开/聚焦测量抽屉</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Z / Esc</span><span class="text-fg-secondary">框选放大 / 退出工具</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">O / G / S</span><span class="text-fg-secondary">叠加 / 按单位 / 分栏</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">← / →</span><span class="text-fg-secondary">时间轴平移 ±1 格</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">↑ / ↓</span><span class="text-fg-secondary">垂直 V/div 步进</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Shift+↑ / ↓</span><span class="text-fg-secondary">通道偏移 ±0.5 格</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">+ / −</span><span class="text-fg-secondary">时间轴缩放</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Alt + 拖动波形</span><span class="text-fg-secondary">横向平移当前通道 Δt</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">拖动通道卡</span><span class="text-fg-secondary">调整通道排序</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">双击 / Alt+软键</span><span class="text-fg-secondary">独显通道 / 单通道适配</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between"><span class="text-accent">Ctrl+Z / Y</span><span class="text-fg-secondary">撤销 / 重做</span></div>
-          <div class="bg-well border border-line p-2 flex justify-between col-span-2"><span class="text-accent">Ctrl+S / F12</span><span class="text-fg-secondary">导出 PNG 示波器截图</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">1 – 8 / [ ]</span><span class="text-fg-secondary">切换活动通道</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">Shift + 1 – 8 / H</span><span class="text-fg-secondary">显示/隐藏通道</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">A / F</span><span class="text-fg-secondary">自动设置 / 全局适配</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">U</span><span class="text-fg-secondary">同量纲统一刻度</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">C / T</span><span class="text-fg-secondary">循环游标 / 开关 X+Y</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">M</span><span class="text-fg-secondary">打开/聚焦测量抽屉</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">Z / Esc</span><span class="text-fg-secondary">框选放大 / 退出工具</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">O / G / S</span><span class="text-fg-secondary">叠加 / 按单位 / 分栏</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">← / →</span><span class="text-fg-secondary">时间轴平移 ±1 格</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">↑ / ↓</span><span class="text-fg-secondary">垂直 V/div 步进</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">Shift+↑ / ↓</span><span class="text-fg-secondary">通道偏移 ±0.5 格</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">+ / −</span><span class="text-fg-secondary">时间轴缩放</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">Alt + 拖动波形</span><span class="text-fg-secondary">横向平移当前通道 Δt</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">拖动通道卡</span><span class="text-fg-secondary">调整通道排序</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">双击 / Alt+软键</span><span class="text-fg-secondary">独显通道 / 单通道适配</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">Delete / Backspace</span><span class="text-fg-secondary">删除选中波形标注</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">Ctrl+Z / Y</span><span class="text-fg-secondary">撤销 / 重做</span></div>
+          <div class="wvp-modal-group p-2 flex justify-between"><span class="text-accent">Ctrl+S / F12</span><span class="text-fg-secondary">导出 PNG 示波器截图</span></div>
         </div>
         <div class="flex justify-end mt-4">
           <button id="shortcutsCloseBtn" class="wvp-btn-primary px-4 py-1.5 rounded-sm text-xs cursor-pointer">关闭</button>
@@ -2162,12 +2160,12 @@
     </div>
 
     <!-- MOS Electro-Thermal & Dynamic SOA Workbench Modal (Centered Wide Workbench) -->
-    <div id="thermalModal" class="modal-overlay tool-wide-modal modal-backdrop-dim fixed inset-0 z-50 hidden items-center justify-center p-4">
-      <div id="thermalModalDialog" class="bg-panel border border-line-strong rounded-sm shadow-2xl w-[94vw] max-w-[1360px] h-[90vh] p-4 sm:p-5 flex flex-col text-xs">
+    <div id="thermalModal" class="modal-overlay tool-wide-modal modal-backdrop-dim fixed inset-0 z-50 hidden items-center justify-center p-2.5 sm:p-3">
+      <div id="thermalModalDialog" class="bg-panel border border-line-strong rounded-md shadow-2xl w-[95vw] max-w-[1380px] h-[94vh] max-h-[95vh] p-3 sm:p-4 flex flex-col text-xs">
         <!-- Pinned Header -->
         <div class="flex justify-between items-center pb-2 border-b border-line mb-2.5 shrink-0 gap-2">
           <div class="min-w-0">
-            <h2 class="text-sm font-semibold text-cyan-300 tracking-wide truncate">MOS 电热仿真、Dynamic SOA 与 6-MOS FOC 工作台</h2>
+            <h2 class="text-sm font-semibold text-fg tracking-wide truncate">MOS 电热仿真、Dynamic SOA 与 6-MOS FOC 工作台</h2>
             <div class="text-[11px] font-mono text-fg-muted mt-0.5 truncate">Foster/Cauer 反演 · 损耗剥离与 Tj(t) · Dynamic SOA · 6-MOS FOC · 双脉冲 DPT</div>
           </div>
           <div class="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
@@ -2197,9 +2195,17 @@
         </div>
 
         <!-- Global Shared Channel Mapping Bar -->
-        <div id="thermGlobalMapBar" class="bg-well border border-line rounded-sm px-2.5 py-1.5 mb-2 shrink-0">
-          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
-            <span class="text-[10px] font-semibold text-fg-secondary whitespace-nowrap shrink-0" title="一次指认共享通道，自动同步到各 Tab 下拉框；仍可在各 Tab 内单独覆盖">全局通道映射:</span>
+        <div id="thermGlobalMapBar" class="bg-well border border-line rounded-sm px-2.5 py-1 mb-2 shrink-0">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-[10px] font-semibold text-fg-secondary whitespace-nowrap shrink-0" title="一次指认共享通道，自动同步到各 Tab 下拉框；仍可在各 Tab 内单独覆盖">全局通道映射</span>
+              <span id="thermGlobalMapSummary" class="font-mono text-[10px] text-fg-muted truncate">未加载示波器波形 · 可点击顶部“载入热阻+开关演示数据”或切至 4. FOC 恒定工况</span>
+            </div>
+            <button id="thermGlobalMapToggleBtn" type="button" aria-expanded="false" class="px-1.5 py-0.5 rounded-xs border border-line bg-panel hover:bg-hover text-[10px] font-mono text-fg-secondary whitespace-nowrap shrink-0 cursor-pointer">展开映射 ▾</button>
+          </div>
+          <div id="thermGlobalMapSelectsRow" class="hidden flex flex-wrap items-center gap-x-2.5 gap-y-1.5 pt-1.5 mt-1.5 border-t border-line">
+            <!-- global map selects -->
+
             <label class="flex items-center gap-1 text-[10px] text-fg-muted">
               <span>Vds</span>
               <select id="thermMapVdsSelect" class="max-w-[115px] bg-panel border border-line rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]"></select>
@@ -2235,13 +2241,13 @@
           </div>
         </div>
 
-        <!-- Pinned 5-Tab Segmented Switcher -->
-        <div role="tablist" aria-label="MOS 热仿真工作区" class="grid grid-cols-5 gap-1 bg-well border border-line rounded-sm p-1 mb-2.5 shrink-0">
-          <button id="thermalTabDeconvBtn" type="button" role="tab" aria-selected="true" title="1. 热阻反演与 LTspice .subckt 网表校验" class="wvp-thermal-tab py-1.5 px-2 rounded-sm text-xs cursor-pointer truncate">1. 热阻</button>
-          <button id="thermalTabLossBtn" type="button" role="tab" aria-selected="false" title="2. 损耗剥离 (Deskew + Eoss) 与闭环 Tj(t)" class="wvp-thermal-tab py-1.5 px-2 rounded-sm text-xs cursor-pointer truncate">2. 损耗</button>
-          <button id="thermalTabSoaBtn" type="button" role="tab" aria-selected="false" title="3. Dynamic SOA 对数轨迹安全裕量评估" class="wvp-thermal-tab py-1.5 px-2 rounded-sm text-xs cursor-pointer truncate">3. SOA</button>
-          <button id="thermalTabFocBtn" type="button" role="tab" aria-selected="false" title="4. BLDC FOC 六管逆变器电热协同工作台" class="wvp-thermal-tab py-1.5 px-2 rounded-sm text-xs cursor-pointer truncate">4. FOC</button>
-          <button id="thermalTabDptBtn" type="button" role="tab" aria-selected="false" title="5. 双脉冲 DPT 开关损耗与 4D LUT 提取" class="wvp-thermal-tab py-1.5 px-2 rounded-sm text-xs cursor-pointer truncate">5. DPT</button>
+        <!-- Pinned 5-Tab Underline Switcher -->
+        <div role="tablist" aria-label="MOS 热仿真工作区" class="grid grid-cols-5 gap-1 border-b border-line mb-2.5 shrink-0">
+          <button id="thermalTabDeconvBtn" type="button" role="tab" aria-selected="true" title="1. 热阻反演与 LTspice .subckt 网表校验" class="wvp-thermal-tab py-1.5 px-2 text-xs cursor-pointer truncate">1. 热阻</button>
+          <button id="thermalTabLossBtn" type="button" role="tab" aria-selected="false" title="2. 损耗剥离 (Deskew + Eoss) 与闭环 Tj(t)" class="wvp-thermal-tab py-1.5 px-2 text-xs cursor-pointer truncate">2. 损耗</button>
+          <button id="thermalTabSoaBtn" type="button" role="tab" aria-selected="false" title="3. Dynamic SOA 对数轨迹安全裕量评估" class="wvp-thermal-tab py-1.5 px-2 text-xs cursor-pointer truncate">3. SOA</button>
+          <button id="thermalTabFocBtn" type="button" role="tab" aria-selected="false" title="4. BLDC FOC 六管逆变器电热协同工作台" class="wvp-thermal-tab py-1.5 px-2 text-xs cursor-pointer truncate">4. FOC<span id="thermTabBadgeFoc" class="hidden"></span></button>
+          <button id="thermalTabDptBtn" type="button" role="tab" aria-selected="false" title="5. 双脉冲 DPT 开关损耗与 4D LUT 提取" class="wvp-thermal-tab py-1.5 px-2 text-xs cursor-pointer truncate">5. DPT</button>
         </div>
 
         <!-- Workbench Body (2-column split on wide modal, 1-column scroll on narrow/docked) -->
@@ -2389,7 +2395,7 @@
                   </div>
 
                   <div class="pt-2 border-t border-line space-y-1.5">
-                    <button id="thermRunDeconvBtn" type="button" class="w-full px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm cursor-pointer">运行 Relaxed-LASSO 热阻反演</button>
+                    <button id="thermRunDeconvBtn" type="button" class="wvp-btn-primary w-full px-4 py-1.5 rounded-sm cursor-pointer">运行 Relaxed-LASSO 热阻反演</button>
                     <p class="text-[10px] text-fg-muted leading-snug">两阶段去偏反演，含物理参数核验、自动重拟合与降阶保护。</p>
                   </div>
                 </div>
@@ -2593,13 +2599,20 @@
                   </div>
 
                   <div class="space-y-2 pt-1.5 border-t border-line">
-                    <div id="thermLossRdsFeedbackWrap">
-                      <label class="flex items-start gap-1.5 text-[10px] text-fg-secondary cursor-pointer" title="默认关闭：Vds×Ids 已直接计入实测导通损耗。只有当 Vds 是 25°C 参考态/模型波形且未包含当前结温增阻时，才勾选；勾选后必须输入本器件 Rds25 与 α。">
+                    <div id="thermLossRdsFeedbackWrap" class="space-y-1.5">
+                      <label class="flex items-start gap-1.5 text-[10px] text-fg-secondary cursor-pointer" title="默认关闭：Vds×Ids 已直接计入实测导通损耗。只有当 Vds 是 25°C 参考态/模型波形且未包含当前结温增阻时，才勾选；勾选后复用目标 MOS Rds(on)-Tj 共享配置。">
                         <input id="thermLossRdsFeedbackChk" type="checkbox" class="mt-0.5 accent-cyan-400 cursor-pointer" />
                         <span>叠加 Rds(on)(Tj) 温升修正（默认关闭；仅适用于 25°C 参考态 Vds）</span>
                       </label>
+                      <div class="bg-panel border border-line rounded-xs p-2 space-y-1.5">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-[10px] font-semibold text-emerald-200">目标 MOS Rds(on)-Tj 模块（与 FOC 共享）</span>
+                          <button id="thermLossOpenRdsModalBtn" type="button" class="px-2 py-0.5 bg-emerald-950/60 hover:bg-emerald-900/70 border border-emerald-600/60 text-emerald-200 rounded-xs text-[10px] font-mono cursor-pointer shrink-0">配置 Rds(on)-Tj</button>
+                        </div>
+                        <div id="thermLossSharedRdsSummary" class="text-[10px] font-mono text-fg-secondary truncate">4.50 mΩ · 线性 α=0.45%/°C</div>
+                      </div>
                     </div>
-                    <button id="thermRunLossBtn" type="button" class="w-full px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm cursor-pointer">计算损耗与闭环 Tj(t)</button>
+                    <button id="thermRunLossBtn" type="button" class="wvp-btn-primary w-full px-4 py-1.5 rounded-sm cursor-pointer">计算损耗与闭环 Tj(t)</button>
                   </div>
                 </div>
               </div>
@@ -2658,13 +2671,14 @@
                           <th class="px-1.5 py-1">功率 / Vds·Ids 通道</th>
                           <th class="px-1.5 py-1 w-20">Tj (°C)</th>
                           <th class="px-1.5 py-1 w-20 therm-rom-hb-only hidden">Tj_L (°C)</th>
-                          <th class="px-1.5 py-1 therm-rom-hb-only hidden">下管波形 / 恢复电荷</th>
+                          <th class="px-1.5 py-1 therm-rom-hb-only hidden">下管功率 / Vds·Ids</th>
+                          <th class="px-1.5 py-1 w-20 therm-rom-hb-only hidden">恢复量 Qrr(nC)</th>
                           <th class="px-1.5 py-1">温度来源</th>
                           <th class="px-1.5 py-1 text-center w-7"></th>
                         </tr>
                       </thead>
                       <tbody id="thermRomModeAStepBody">
-                        <tr><td colspan="7" class="px-2 py-2 text-center text-fg-muted font-sans">暂无温度映射行；点击「扫描通道」、「+ 添加温度行」或「载入 3 温演示波形」。</td></tr>
+                        <tr><td colspan="8" class="px-2 py-2 text-center text-fg-muted font-sans">暂无温度映射行；点击「扫描通道」、「+ 添加温度行」或「载入 3 温演示波形」。</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -2753,12 +2767,9 @@
                   <!-- Extract & Export Toolbar -->
                   <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="flex flex-wrap items-center gap-1.5">
-                      <button id="thermRomModeAExtractBtn" type="button" class="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-xs text-[11px] cursor-pointer">提取并生成模式 A 模型</button>
+                      <button id="thermRomModeAExtractBtn" type="button" class="wvp-btn-primary px-3 py-1 rounded-xs text-[11px] cursor-pointer">提取并生成模式 A 模型</button>
                       <button id="thermRomModeACopyLibBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-fg rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">复制 .lib</button>
                       <button id="thermRomModeADownloadLibBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-cyan-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载 .lib</button>
-                      <button id="thermRomModeADownloadAsyBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-emerald-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载 .asy</button>
-                      <button id="thermRomModeADownloadCirBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-purple-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载校验 .cir</button>
-                      <button id="thermRomModeADownloadPolCirBtn" type="button" class="px-2 py-1 bg-elevated hover:bg-hover border border-line text-fg-secondary rounded-xs text-[10px] cursor-pointer" title="验证 Tamb=25°C, Rth=10°C/W, P=1W 稳态 Tj=35°C">极性自检 .cir</button>
                       <button id="thermRomModeAWatchBtn" type="button" class="px-2 py-1 bg-accent/10 hover:bg-accent/20 border border-cyan-600/50 text-cyan-300 font-mono text-[10px] rounded-xs cursor-pointer">联动 Watch LTspice</button>
                     </div>
                     <span id="thermRomModeASpiceBadge" class="px-1.5 py-0.5 bg-panel border border-line text-fg-muted font-mono text-[10px] rounded-xs">PENDING</span>
@@ -2879,7 +2890,7 @@
                     </div>
                   </div>
 
-                  <button id="thermRunSoaBtn" type="button" class="w-full px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm cursor-pointer">评估 Dynamic SOA</button>
+                  <button id="thermRunSoaBtn" type="button" class="wvp-btn-primary w-full px-4 py-1.5 rounded-sm cursor-pointer">评估 Dynamic SOA</button>
                 </div>
 
                 <!-- Breakpoint Editor Table -->
@@ -2997,24 +3008,24 @@
                       <span class="text-[11px] font-semibold text-cyan-300">分析类型</span>
                       <span class="text-[10px] font-mono text-fg-muted">单主路径运行 · 结果见右侧</span>
                     </div>
-                    <div id="focAnalysisTypeBar" role="tablist" aria-label="FOC 分析类型" class="grid grid-cols-5 gap-1 bg-panel p-0.5 border border-line rounded-xs font-mono text-[10px]">
-                      <button type="button" role="tab" aria-selected="true" data-foc-analysis-mode="steady" class="wvp-foc-mode-tab py-1 rounded-xs truncate">稳态</button>
-                      <button type="button" role="tab" aria-selected="false" data-foc-analysis-mode="transient" class="wvp-foc-mode-tab py-1 rounded-xs truncate">瞬态</button>
-                      <button type="button" role="tab" aria-selected="false" data-foc-analysis-mode="stall" class="wvp-foc-mode-tab py-1 rounded-xs truncate">堵转</button>
-                      <button type="button" role="tab" aria-selected="false" data-foc-analysis-mode="mission" class="wvp-foc-mode-tab py-1 rounded-xs truncate">任务剖面</button>
-                      <button type="button" role="tab" aria-selected="false" data-foc-analysis-mode="derating" class="wvp-foc-mode-tab py-1 rounded-xs truncate">降额</button>
+                    <div id="focAnalysisTypeBar" role="tablist" aria-label="FOC 分析类型" class="grid grid-cols-5 gap-1 border-b border-line font-mono text-[10px]">
+                      <button type="button" role="tab" aria-selected="true" data-foc-analysis-mode="steady" class="wvp-foc-mode-tab py-1 truncate cursor-pointer">稳态</button>
+                      <button type="button" role="tab" aria-selected="false" data-foc-analysis-mode="transient" class="wvp-foc-mode-tab py-1 truncate cursor-pointer">瞬态</button>
+                      <button type="button" role="tab" aria-selected="false" data-foc-analysis-mode="stall" class="wvp-foc-mode-tab py-1 truncate cursor-pointer">堵转</button>
+                      <button type="button" role="tab" aria-selected="false" data-foc-analysis-mode="mission" class="wvp-foc-mode-tab py-1 truncate cursor-pointer">任务剖面</button>
+                      <button type="button" role="tab" aria-selected="false" data-foc-analysis-mode="derating" class="wvp-foc-mode-tab py-1 truncate cursor-pointer">降额</button>
                     </div>
 
                     <!-- Mode 1: Steady Operating Point -->
                     <div data-foc-mode-panel="steady" class="border border-cyan-700/40 bg-cyan-950/15 rounded-xs p-2 space-y-2">
-                      <div class="text-[11px] font-semibold text-cyan-200">恒定工况 · 平均损耗 / 六管稳态结温</div>
+                      <div class="text-[11px] font-semibold text-fg-secondary">恒定工况 · 平均损耗 / 六管稳态结温</div>
                       <div id="focSteadyOperatingPointHint" class="text-[10px] text-fg-secondary leading-relaxed">等待从 FOC 测功台导入固定 Id/Iq 工作点。</div>
                       <label id="focSteadyAngleWrap" class="hidden items-center gap-1.5 text-[10px] text-fg-secondary" title="零速时转子电角度决定三相直流电流分配；必须按实际转子位置输入，90°仅为默认相位约定。">
                         <span>锁定转子 θe</span>
                         <input id="focSteadyAngleInput" type="number" min="0" max="360" step="1" value="90" class="w-16 bg-panel border border-line-strong rounded-xs px-1.5 py-0.5 text-fg font-mono" />°
                       </label>
                       <div class="flex flex-wrap items-center gap-1.5 pt-1">
-                        <button id="focRunSteadyBtn" type="button" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">运行稳态评估</button>
+                        <button id="focRunSteadyBtn" type="button" class="wvp-btn-primary px-3.5 py-1.5 rounded-sm text-[11px] cursor-pointer">运行稳态评估</button>
                         <button id="focRunVoltageEnvelopeBtn" type="button" class="wvp-btn px-2.5 py-1.5 font-semibold rounded-sm text-[11px] cursor-pointer">9 / 13.5 / 16V 边界</button>
                       </div>
                       <div class="text-[10px] text-fg-muted leading-relaxed">典型 13.5V（汽车 9～16V）；旋转工况按完整电周期平均，零速按固定电角度计算。</div>
@@ -3022,11 +3033,11 @@
 
                     <!-- Mode 2: Transient Waveform 6-MOS Tj(t) -->
                     <div data-foc-mode-panel="transient" class="hidden border border-line bg-well rounded-xs p-2 space-y-2">
-                      <div class="text-[11px] font-semibold text-cyan-200">波形瞬态 6-MOS Tj(t) 与调制扫频</div>
+                      <div class="text-[11px] font-semibold text-fg-secondary">波形瞬态 6-MOS Tj(t) 与调制扫频</div>
                       <p class="text-[10px] text-fg-muted">基于左侧三相实测电流/占空比波形，计算六管耦合瞬态结温曲线。</p>
                       <div class="flex flex-wrap items-center gap-1.5">
-                        <button id="focRunSimBtn" type="button" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">运行瞬态 6-MOS Tj(t)</button>
-                        <button id="focInjectBtn" type="button" class="px-2.5 py-1.5 bg-elevated hover:bg-hover border border-line text-emerald-200 rounded-sm text-[11px] cursor-pointer">注入 Tj 到示波器</button>
+                        <button id="focRunSimBtn" type="button" class="wvp-btn-primary px-3.5 py-1.5 rounded-sm text-[11px] cursor-pointer">运行瞬态 6-MOS Tj(t)</button>
+                        <button id="focInjectBtn" type="button" class="wvp-btn px-2.5 py-1.5 rounded-sm text-[11px] cursor-pointer">注入 Tj 到示波器</button>
                         <button id="focRunSweepBtn" type="button" class="wvp-btn px-2.5 py-1.5 rounded-sm text-[11px] cursor-pointer">SVPWM vs DPWM1 扫频</button>
                       </div>
                     </div>
@@ -3053,7 +3064,7 @@
                         <option value="user_m">强制使用设定 m 与调制方式</option>
                       </select>
                       <div class="text-[10px] text-fg-muted" title="需要先将线间电阻换算成单相等效值，并修正到堵转绕组温度">0.25Ω 为默认假设；请用实测单相等效相电阻替换。</div>
-                      <button id="focRunStallBtn" type="button" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">运行堵转扫描与 I²t 评估</button>
+                      <button id="focRunStallBtn" type="button" class="wvp-btn-primary px-3.5 py-1.5 rounded-sm text-[11px] cursor-pointer">运行堵转扫描与 I²t 评估</button>
                     </div>
 
                     <!-- Mode 4: Card 1B Multi-Stage Mission Profile -->
@@ -3094,7 +3105,7 @@
                         </table>
                       </div>
                       <div class="flex flex-wrap items-center gap-1.5">
-                        <button id="focRunMissionBtn" type="button" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">运行任务剖面</button>
+                        <button id="focRunMissionBtn" type="button" class="wvp-btn-primary px-3.5 py-1.5 rounded-sm text-[11px] cursor-pointer">运行任务剖面</button>
                         <button id="focInjectMissionBtn" type="button" class="px-2.5 py-1.5 bg-elevated hover:bg-hover border border-line text-emerald-200 rounded-sm text-[11px] cursor-pointer">注入剖面 Tj(t) 到示波器</button>
                       </div>
                       <div class="text-[10px] text-fg-muted">阶段间连续继承六管芯片与 PCB 热电容状态；结果见右侧图表与剖面汇总表。</div>
@@ -3113,7 +3124,7 @@
                         <label class="text-fg-muted">Vbus 序列 (V) <input id="focDerateVbusListInput" type="text" value="9,13.5,16" class="mt-0.5 w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-cyan-200" /></label>
                       </div>
                       <div class="flex flex-wrap items-center gap-1.5">
-                        <button id="focRunDeratingBtn" type="button" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">计算降额曲线</button>
+                        <button id="focRunDeratingBtn" type="button" class="wvp-btn-primary px-3.5 py-1.5 rounded-sm text-[11px] cursor-pointer">计算降额曲线</button>
                         <button id="focExportDeratingCsvBtn" type="button" class="px-2.5 py-1.5 bg-elevated hover:bg-hover border border-line text-cyan-300 rounded-sm text-[11px] cursor-pointer">导出 CSV 标定表</button>
                       </div>
                     </div>
@@ -3217,22 +3228,6 @@
                         <input id="focTdeadNsInput" type="number" step="20" min="0" value="500" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
                       </div>
                       <div>
-                        <label class="block text-[10px] text-fg-muted mb-0.5" title="4.5 mΩ 仅为示例起点，不是通用推荐；未勾选器件参数确认时仍用于趋势估算，但输出会标记为 Tj*，不可用于器件热设计签核。">Rds25 (mΩ) *</label>
-                        <input id="focRdsInput" type="number" step="0.1" min="0.1" value="4.5" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
-                      </div>
-                      <div>
-                        <label class="block text-[10px] text-fg-muted mb-0.5" title="实际 MOS 导通期间栅源电压；使用 Rds(on)-Tj 曲线时必须与曲线测试 Vgs 一致，允许偏差 ±0.10V。">Vgs,on (V)</label>
-                        <input id="focRdsOperatingVgsInput" type="number" step="0.1" min="0.1" max="30" value="" placeholder="曲线时必填" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
-                      </div>
-                      <div>
-                        <label class="block text-[10px] text-fg-muted mb-0.5" title="Rds(on)@25°C 绝对值在数据手册或实测中对应的 Vgs；使用归一化温度曲线时必须与曲线参考 Vgs 匹配。">Rds25 测试 Vgs</label>
-                        <input id="focRds25ReferenceVgsInput" type="number" step="0.1" min="0.1" max="30" value="" placeholder="曲线时必填" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
-                      </div>
-                      <div>
-                        <label class="block text-[10px] text-fg-muted mb-0.5" title="0.45%/°C 为硅 MOS 的简化起算系数；优先使用目标器件 Rds(on)-Tj 曲线。使用曲线时本 α 不参与计算。">α (%/°C)</label>
-                        <input id="focAlphaInput" type="number" step="0.05" value="0.45" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
-                      </div>
-                      <div>
                         <label class="block text-[10px] text-fg-muted mb-0.5">V_SD (V)</label>
                         <input id="focVsdInput" type="number" step="0.05" min="0" value="0.9" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
                       </div>
@@ -3282,11 +3277,49 @@
                       </div>
                     </div>
 
+                    <!-- Shared Target MOSFET Rds(on)-Tj Module (Docked in Tab 4 FOC; reused live via modal in Tab 2 Loss) -->
+                    <div id="focRdsModuleSlot" class="pt-1 border-t border-line">
+                      <div id="sharedRdsOnTjModuleCard" class="rounded border border-emerald-800/50 bg-panel/70 p-2 space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                          <span class="text-[10px] font-semibold text-emerald-200">目标 MOS Rds(on)-Tj 参数与温度曲线</span>
+                          <span class="text-[9px] font-mono text-fg-muted">FOC / 损耗页实时共享</span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-1.5">
+                          <div>
+                            <label class="block text-[10px] text-fg-muted mb-0.5" title="4.5 mΩ 仅为示例起点，不是通用推荐；未勾选器件参数确认时仍用于趋势估算，但输出会标记为 Tj*，不可用于器件热设计签核。">Rds25 (mΩ) *</label>
+                            <input id="focRdsInput" type="number" step="0.1" min="0.1" value="4.5" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                          </div>
+                          <div>
+                            <label class="block text-[10px] text-fg-muted mb-0.5" title="0.45%/°C 为硅 MOS 的简化起算系数；优先使用目标器件 Rds(on)-Tj 曲线。使用曲线时本 α 不参与计算。">α (%/°C)</label>
+                            <input id="focAlphaInput" type="number" step="0.05" value="0.45" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                          </div>
+                          <div>
+                            <label class="block text-[10px] text-fg-muted mb-0.5" title="实际 MOS 导通期间栅源电压；使用 Rds(on)-Tj 曲线时必须与曲线测试 Vgs 一致，允许偏差 ±0.10V。">Vgs,on (V)</label>
+                            <input id="focRdsOperatingVgsInput" type="number" step="0.1" min="0.1" max="30" value="" placeholder="曲线时必填" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                          </div>
+                          <div>
+                            <label class="block text-[10px] text-fg-muted mb-0.5" title="Rds(on)@25°C 绝对值在数据手册或实测中对应的 Vgs；使用归一化温度曲线时必须与曲线参考 Vgs 匹配。">Rds25 测试 Vgs</label>
+                            <input id="focRds25ReferenceVgsInput" type="number" step="0.1" min="0.1" max="30" value="" placeholder="曲线时必填" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                          </div>
+                        </div>
+                        <label class="inline-flex items-center gap-1.5 text-[10px] text-fg-secondary cursor-pointer" title="确认 Rds25 已按目标 MOS 型号、Vgs 和所需结温条件核对；此勾选进入计算指纹、结果来源分类和 Tj* 标记；勾选不等于验证热模型或完成安全签核。">
+                          <input id="focRdsConfirmedChk" type="checkbox" class="accent-emerald-400 cursor-pointer" />
+                          <span>Rds25 已按目标器件数据手册/实测核对</span>
+                        </label>
+                        <details class="rounded border border-line bg-well p-2">
+                          <summary class="cursor-pointer text-[10px] text-emerald-200">导入目标 MOS 的 Rds(on)-Tj 归一化曲线（优先于 α）</summary>
+                          <div class="flex flex-wrap items-center gap-2 my-2">
+                            <input id="focRdsTempCurveJsonFileInput" type="file" accept=".json,application/json" class="text-[10px] text-fg-secondary" />
+                            <button id="focRdsTempCurveTemplateBtn" type="button" class="rounded border border-emerald-700 px-2 py-1 text-[10px] text-emerald-200 cursor-pointer">生成 JSON 模板</button>
+                          </div>
+                          <textarea id="focRdsTempCurveJsonInput" rows="3" spellcheck="false" placeholder='{"schema":"wave-test-rdson-temperature","schemaVersion":1,"referenceTemperatureC":25,"referenceGateVoltageV":10,"provenance":"datasheet","partNumber":"目标器件型号","points":[]}' class="mt-1 w-full rounded border border-line bg-well p-2 font-mono text-[10px] text-fg"></textarea>
+                          <p class="mt-1 text-[10px] text-fg-muted">必须包含 25°C=1.0 基准点，且曲线参考 Vgs、Rds25 测试 Vgs 与实际 Vgs,on 一致（偏差 ±0.10V）。</p>
+                        </details>
+                        <div id="sharedRdsOnTjLivePreview" class="text-[10px] font-mono text-fg-secondary tabular-nums"></div>
+                      </div>
+                    </div>
+
                     <div class="pt-1 border-t border-line space-y-1">
-                      <label class="inline-flex items-center gap-1.5 text-[10px] text-fg-secondary cursor-pointer" title="确认 Rds25 已按目标 MOS 型号、Vgs 和所需结温条件核对；此勾选进入计算指纹、结果来源分类和 Tj* 标记；勾选不等于验证热模型或完成安全签核。">
-                        <input id="focRdsConfirmedChk" type="checkbox" class="accent-emerald-400 cursor-pointer" />
-                        <span>Rds25 已按目标器件数据手册/实测核对</span>
-                      </label>
                       <div class="flex flex-col gap-1 text-[10px]">
                         <label class="inline-flex items-center gap-1.5 text-emerald-200 cursor-pointer" title="当 Esw 来自双脉冲波形实测积分 Eon+Eoff 时，Eon 已包含二极管反向恢复功耗，勾选后可防止与 Qrr 重复叠加。">
                           <input id="focEonIncludesQrrChk" type="checkbox" class="accent-emerald-400 cursor-pointer" />
@@ -3302,16 +3335,6 @@
                         </label>
                       </div>
                     </div>
-
-                    <details class="rounded border border-line bg-well p-2">
-                      <summary class="cursor-pointer text-[10px] text-emerald-200">导入目标 MOS 的 Rds(on)-Tj 归一化曲线（优先于 α）</summary>
-                      <div class="flex flex-wrap items-center gap-2 my-2">
-                        <input id="focRdsTempCurveJsonFileInput" type="file" accept=".json,application/json" class="text-[10px] text-fg-secondary" />
-                        <button id="focRdsTempCurveTemplateBtn" type="button" class="rounded border border-emerald-700 px-2 py-1 text-[10px] text-emerald-200">生成 JSON 模板</button>
-                      </div>
-                      <textarea id="focRdsTempCurveJsonInput" rows="3" spellcheck="false" placeholder='{"schema":"wave-test-rdson-temperature","schemaVersion":1,"referenceTemperatureC":25,"referenceGateVoltageV":10,"provenance":"datasheet","partNumber":"目标器件型号","points":[]}' class="mt-1 w-full rounded border border-line bg-well p-2 font-mono text-[10px] text-fg"></textarea>
-                      <p class="mt-1 text-[10px] text-fg-muted">必须包含 25°C=1.0 基准点，且曲线参考 Vgs、Rds25 测试 Vgs 与实际 Vgs,on 一致（偏差 ±0.10V）。</p>
-                    </details>
 
                     <!-- Gate Resistance & PCB Thermal Topology -->
                     <div class="grid grid-cols-2 gap-1.5 pt-1 border-t border-line">
@@ -3583,15 +3606,38 @@
                       <input id="dptDeskewInput" type="number" step="0.5" value="0" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-cyan-300 font-mono text-[11px]" />
                     </div>
                     <div>
-                      <label class="block text-[10px] text-fg-muted mb-0.5">Vbus 手动覆盖 (V)</label>
+                      <label for="dptVbusOverrideInput" class="block text-[10px] text-fg-muted mb-0.5">Vbus 手动覆盖 (V)</label>
                       <input id="dptVbusOverrideInput" type="number" step="1" min="0" placeholder="自动" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                    </div>
+                    <div>
+                      <div class="flex items-center justify-between gap-1 mb-0.5">
+                        <label for="dptAvgFswInput" class="text-[10px] text-fg-muted truncate" title="自动读取 Measure 实测开关频率；留空时按分析窗口总时长 T 平均 (P=E/T)">开关频率 f_sw (kHz)</label>
+                        <span id="dptFswSourceBadge" class="text-[9px] font-mono px-1 py-0 rounded-xs border border-line bg-panel text-fg-muted shrink-0">全窗 T</span>
+                      </div>
+                      <input id="dptAvgFswInput" type="number" step="0.1" min="0" placeholder="自动 / 全窗 T" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-cyan-200 font-mono text-[11px]" />
+                    </div>
+                    <div>
+                      <div class="flex items-center justify-between gap-1 mb-0.5">
+                        <label for="dptDutyInput" class="text-[10px] text-fg-muted truncate" title="自动读取 Measure 实测占空比；用于计算单周期导通损耗 Cond = P_cond_on × Duty">占空比 Duty (%)</label>
+                        <span id="dptDutySourceBadge" class="text-[9px] font-mono px-1 py-0 rounded-xs border border-line bg-panel text-fg-muted shrink-0">波形导通</span>
+                      </div>
+                      <input id="dptDutyInput" type="number" step="0.1" min="0" max="100" placeholder="自动读取" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-emerald-200 font-mono text-[11px]" />
+                    </div>
+                    <div>
+                      <label for="dptDeadTimeNsInput" class="block text-[10px] text-fg-muted mb-0.5" title="半桥每周期包含两个死区边沿 (2 × t_dead)，死区体二极管损耗 E_dt = V_SD × I_load × 2·t_dead；留空或 0 时回退至实测续流积分">死区 t_dead (ns)</label>
+                      <input id="dptDeadTimeNsInput" type="number" step="10" min="0" value="500" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-amber-200 font-mono text-[11px]" />
+                    </div>
+                    <div>
+                      <label for="dptVsdInput" class="block text-[10px] text-fg-muted mb-0.5" title="死区体二极管续流正向压降 V_SD (V)，默认 0.9 V">续流压降 V_SD (V)</label>
+                      <input id="dptVsdInput" type="number" step="0.05" min="0" value="0.9" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
                     </div>
                   </div>
                   <div class="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-line">
-                    <button id="dptRunBtn" type="button" class="px-3.5 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-[11px] cursor-pointer">分析 DPT 脉冲</button>
+                    <button id="dptRunBtn" type="button" class="wvp-btn-primary px-3.5 py-1.5 rounded-sm text-[11px] cursor-pointer">分析 DPT 脉冲</button>
+                    <button id="dptResetMeasuredParamsBtn" type="button" class="px-2 py-1.5 bg-elevated hover:bg-hover border border-line text-cyan-200 rounded-sm text-[10px] font-mono cursor-pointer" title="重新从示波器 Measure 自动读取 f_sw 与 Duty 实测值，清除手动覆盖状态">重置为实测值</button>
                     <button id="dptApplyToFocBtn" type="button" disabled class="px-2.5 py-1.5 bg-emerald-950/60 hover:bg-emerald-900/70 disabled:opacity-40 border border-emerald-600/60 text-emerald-200 rounded-sm text-[11px] cursor-pointer disabled:cursor-not-allowed">同步至 Tab 4 FOC</button>
                   </div>
-                  <div class="text-[10px] font-mono text-fg-muted">基于统一时间轴线性插值同步 + Vgs 门限/米勒平台识别</div>
+                  <div class="text-[10px] font-mono text-fg-muted">基于统一时间轴线性插值同步 + Vds 边沿严格米勒平台识别 + Measure 参数联动</div>
                 </div>
 
                 <!-- Add Current Point & 4D Matrix Actions -->
@@ -3637,15 +3683,44 @@
                 <!-- DPT KPI Grid -->
                 <div class="thermal-kpi-sticky">
                   <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 font-mono text-[11px] tabular-nums">
-                    <div class="bg-well border border-line p-2 rounded-sm"><div class="text-[9px] text-fg-muted">E_on (开通损耗)</div><div id="dptKpiEon" class="text-emerald-300 font-semibold mt-0.5">--</div></div>
-                    <div class="bg-well border border-line p-2 rounded-sm"><div class="text-[9px] text-fg-muted">E_off (关断损耗)</div><div id="dptKpiEoff" class="text-fg font-semibold mt-0.5">--</div></div>
-                    <div class="bg-well border border-line p-2 rounded-sm"><div class="text-[9px] text-fg-muted">E_sw 总开关损耗</div><div id="dptKpiEsw" class="text-cyan-300 font-semibold mt-0.5">--</div></div>
+                    <div class="bg-well border border-line p-2 rounded-sm">
+                      <div class="text-[9px] text-fg-muted">E_on (开通损耗 / 均功)</div>
+                      <div id="dptKpiEon" class="text-emerald-300 font-semibold mt-0.5">--</div>
+                      <div id="dptKpiPonAvg" class="text-[10px] text-fg-secondary mt-0.5">均功 --</div>
+                    </div>
+                    <div class="bg-well border border-line p-2 rounded-sm">
+                      <div class="text-[9px] text-fg-muted">E_off (关断损耗 / 均功)</div>
+                      <div id="dptKpiEoff" class="text-fg font-semibold mt-0.5">--</div>
+                      <div id="dptKpiPoffAvg" class="text-[10px] text-fg-secondary mt-0.5">均功 --</div>
+                    </div>
+                    <div class="bg-well border border-line p-2 rounded-sm">
+                      <div class="text-[9px] text-fg-muted">E_sw 总开关损耗 / 均功</div>
+                      <div id="dptKpiEsw" class="text-cyan-300 font-semibold mt-0.5">--</div>
+                      <div id="dptKpiPswAvg" class="text-[10px] text-fg-secondary mt-0.5">均功 --</div>
+                    </div>
+                    <div class="bg-well border border-line p-2 rounded-sm">
+                      <div class="text-[9px] text-fg-muted">Cond (持续导通损耗 / 均功)</div>
+                      <div id="dptKpiEcond" class="text-teal-300 font-semibold mt-0.5">--</div>
+                      <div id="dptKpiPcondAvg" class="text-[10px] text-fg-secondary mt-0.5">均功 --</div>
+                    </div>
+                    <div class="bg-well border border-line p-2 rounded-sm">
+                      <div class="text-[9px] text-fg-muted">DT (死区损耗 / 均功)</div>
+                      <div id="dptKpiEdt" class="text-amber-300 font-semibold mt-0.5">--</div>
+                      <div id="dptKpiPdtAvg" class="text-[10px] text-fg-secondary mt-0.5">均功 --</div>
+                    </div>
                     <div class="bg-well border border-line p-2 rounded-sm"><div class="text-[9px] text-fg-muted">Vds 峰值 / 过冲</div><div id="dptKpiVdsPeak" class="text-rose-300 font-semibold mt-0.5">--</div></div>
                     <div class="bg-well border border-line p-2 rounded-sm"><div class="text-[9px] text-fg-muted">关断 dv/dt &amp; di/dt</div><div id="dptKpiDvDiOff" class="text-fg font-semibold mt-0.5">--</div></div>
                     <div class="bg-well border border-line p-2 rounded-sm"><div class="text-[9px] text-fg-muted">开通 dv/dt &amp; di/dt</div><div id="dptKpiDvDiOn" class="text-fg font-semibold mt-0.5">--</div></div>
-                    <div class="bg-well border border-line p-2 rounded-sm"><div class="text-[9px] text-fg-muted">米勒平台 (Vgp / t)</div><div id="dptKpiMiller" class="text-purple-300 font-semibold mt-0.5">--</div></div>
-                    <div class="bg-well border border-line p-2 rounded-sm"><div class="text-[9px] text-fg-muted">Irr / Qrr / Erec</div><div id="dptKpiQrr" class="text-pink-300 font-semibold mt-0.5">--</div></div>
-                    <div class="bg-well border border-line p-2 rounded-sm col-span-2 sm:col-span-1 lg:col-span-2"><div class="text-[9px] text-fg-muted">振铃频率 (关断 / 开通)</div><div id="dptKpiRing" class="text-sky-300 font-semibold mt-0.5">--</div></div>
+                    <div class="bg-well border border-line p-2 rounded-sm"><div class="text-[9px] text-fg-muted">米勒平台 Vgp (开 / 关)</div><div id="dptKpiMiller" class="text-purple-300 font-semibold mt-0.5">--</div></div>
+                    <div class="bg-well border border-line p-2 rounded-sm">
+                      <div class="text-[9px] text-fg-muted">Irr / Qrr / Erec (均功)</div>
+                      <div id="dptKpiQrr" class="text-pink-300 font-semibold mt-0.5">--</div>
+                      <div id="dptKpiPrecAvg" class="text-[10px] text-fg-secondary mt-0.5">均功 --</div>
+                    </div>
+                    <div class="bg-well border border-line px-2.5 py-1.5 rounded-sm col-span-2 sm:col-span-3 lg:col-span-5 flex items-center justify-between gap-2">
+                      <span class="text-[9px] text-fg-muted">振铃频率 (关断 / 开通)</span>
+                      <span id="dptKpiRing" class="text-sky-300 font-semibold">--</span>
+                    </div>
                   </div>
                 </div>
 
@@ -3735,13 +3810,25 @@
                     </div>
                   </div>
                   <details class="bg-panel border border-line rounded-xs p-2 text-[10px]">
-                    <summary class="cursor-pointer">静态 Rds(on) 与异温双脉冲数据（可选）</summary>
-                    <label for="thermRomSampleSource" class="block mt-2">输入数据来源</label>
-                    <select id="thermRomSampleSource" class="bg-well border border-line"><option value="user_import">用户导入</option><option value="simulation">器件模型仿真</option><option value="measured">台架实测</option></select>
-                    <label for="thermRomStaticSamples" class="block mt-2">Rds(on) 温度点 · 粘贴带表头 CSV（°C、mΩ），用于替代 α 拟合</label>
-                    <textarea id="thermRomStaticSamples" rows="3" spellcheck="false" placeholder="tjC,rdsMohm" class="w-full bg-well border border-line font-mono"></textarea>
-                    <label for="thermRomCrossSamples" class="block mt-2">主动管 / 续流管异温 DPT · 粘贴带表头 CSV，末列净开通能量可选</label>
-                    <textarea id="thermRomCrossSamples" rows="3" spellcheck="false" placeholder="tjActiveC,tjFreewheelC,vBusV,iLoadA,eOnUj,qRrNc,eOnSansQrrUj" class="w-full bg-well border border-line font-mono"></textarea>
+                    <summary class="cursor-pointer font-mono text-fg-secondary hover:text-fg">静态 Rds(on) 与异温双脉冲数据（可选）</summary>
+                    <div class="mt-2 space-y-2 font-mono">
+                      <div>
+                        <label for="thermRomSampleSource" class="block text-fg-muted mb-0.5">输入数据来源</label>
+                        <select id="thermRomSampleSource" class="w-full sm:w-48 bg-well border border-line rounded-xs px-1.5 py-1 text-fg text-[10px]">
+                          <option value="user_import">用户导入</option>
+                          <option value="simulation">器件模型仿真</option>
+                          <option value="measured">台架实测</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label for="thermRomStaticSamples" class="block text-fg-muted mb-0.5">Rds(on) 温度点 · 粘贴带表头 CSV（°C、mΩ），用于替代 α 拟合</label>
+                        <textarea id="thermRomStaticSamples" rows="3" spellcheck="false" placeholder="tjC,rdsMohm" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-fg font-mono text-[10px]"></textarea>
+                      </div>
+                      <div>
+                        <label for="thermRomCrossSamples" class="block text-fg-muted mb-0.5">主动管 / 续流管异温 DPT · 粘贴带表头 CSV，末列净开通能量可选</label>
+                        <textarea id="thermRomCrossSamples" rows="3" spellcheck="false" placeholder="tjActiveC,tjFreewheelC,vBusV,iLoadA,eOnUj,qRrNc,eOnSansQrrUj" class="w-full bg-well border border-line rounded-xs px-1.5 py-1 text-fg font-mono text-[10px]"></textarea>
+                      </div>
+                    </div>
                   </details>
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[10px] font-mono items-end">
                     <div>
@@ -3750,7 +3837,7 @@
                     </div>
                     <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-1.5">
                       <div class="flex flex-wrap items-center gap-1.5">
-                        <button id="thermRomModeBExtractBtn" type="button" class="px-3 py-1 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-xs text-[11px] cursor-pointer">提取 HB_LOSS_ROM</button>
+                        <button id="thermRomModeBExtractBtn" type="button" class="wvp-btn-primary px-3 py-1 rounded-xs text-[11px] cursor-pointer">提取 HB_LOSS_ROM</button>
                         <button id="thermRomModeBCopyLibBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-fg rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">复制 .lib</button>
                         <button id="thermRomModeBDownloadLibBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-cyan-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载 .lib</button>
                         <button id="thermRomModeBDownloadAsyBtn" type="button" disabled class="px-2 py-1 bg-elevated hover:bg-hover disabled:opacity-40 border border-line text-emerald-300 rounded-xs text-[10px] cursor-pointer disabled:cursor-not-allowed">下载 .asy</button>
@@ -3796,19 +3883,36 @@
         </div>
 
         <!-- Pinned Bottom Bar -->
-        <div class="flex items-center justify-between gap-2 pt-2.5 mt-2.5 border-t border-line shrink-0 text-xs">
+        <div class="flex items-center justify-between gap-2 pt-1.5 mt-1.5 border-t border-line shrink-0 text-xs">
           <span id="thermDockHintText" class="text-[11px] font-mono text-fg-muted">可点击顶部“⇥ 停靠”切回右侧分屏 · 拖动标题栏可移动窗口</span>
-          <button id="thermCloseBottomBtn" type="button" class="px-3.5 py-1.5 bg-elevated hover:bg-hover border border-line text-fg rounded-sm text-xs cursor-pointer">关闭</button>
+          <button id="thermCloseBottomBtn" type="button" class="px-3 py-1 bg-elevated hover:bg-hover border border-line text-fg rounded-sm text-xs cursor-pointer">关闭</button>
         </div>
       </div>
 
 
     </div>
 
+    <!-- Shared Target MOSFET Rds(on)-Tj Modal (opened from Tab 2 Loss Analysis; mounts the exact same module card as Tab 4 FOC) -->
+    <div id="sharedRdsOnTjModal" class="modal-overlay modal-backdrop-dim fixed inset-0 z-[70] hidden items-center justify-center p-4">
+      <div class="bg-panel border border-line-strong rounded-sm shadow-2xl w-full max-w-xl p-4 flex flex-col gap-3 max-h-[85vh]">
+        <div class="flex items-center justify-between gap-2 pb-2 border-b border-line">
+          <div>
+            <h4 class="text-xs font-semibold text-emerald-200">目标 MOS Rds(on)-Tj 配置（损耗分析 &amp; FOC 实时共享）</h4>
+            <p class="text-[10px] text-fg-muted font-mono">此处修改的参数与 Rds(on)-Tj 温度曲线与 Tab 4 FOC 为同一份数据源，修改立即双向同步。</p>
+          </div>
+          <button id="sharedRdsOnTjModalCloseBtn" type="button" aria-label="关闭 Rds(on)-Tj 配置弹窗" class="text-fg-muted hover:text-fg px-1.5 py-0.5 cursor-pointer">✕</button>
+        </div>
+        <div id="sharedRdsOnTjModalBody" class="overflow-y-auto min-h-0"></div>
+        <div class="flex items-center justify-end gap-2 pt-2 border-t border-line">
+          <button id="sharedRdsOnTjModalDoneBtn" type="button" class="wvp-btn-primary px-3 py-1 rounded-sm text-xs cursor-pointer">完成并同步</button>
+        </div>
+      </div>
+    </div>
+
     <!-- Signal Filter & Circuit Conditioning Workbench Modal (Dockable) -->
     <div id="filterModal" class="modal-overlay tool-dockable fixed inset-0 z-50 hidden items-center justify-center p-4">
-      <div class="bg-[#12161c] border border-[#222933] w-full max-w-2xl rounded-sm shadow-2xl p-4 flex flex-col max-h-[92vh]">
-        <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-[#222933] shrink-0 modal-drag-handle">
+      <div class="bg-[#12161c] border border-line w-full max-w-2xl rounded-sm shadow-2xl p-4 flex flex-col max-h-[92vh]">
+        <div class="flex items-center justify-between gap-2 pb-2.5 border-b border-line shrink-0 modal-drag-handle">
           <div class="min-w-0">
             <h3 class="text-xs font-semibold text-cyan-300 tracking-wide truncate">数字滤波与模拟调理工作台</h3>
             <p class="text-[10px] text-slate-400 font-mono truncate">支持全长或局部区间 [tStart ~ tEnd] · RC 电路 / IIR / FIR / DSP</p>
@@ -3818,34 +3922,34 @@
 
         <div class="flex-1 overflow-y-auto pr-1 pt-2 space-y-2 text-xs min-h-0">
           <!-- Target Channel & Sampling Info -->
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2 space-y-1.5">
+          <div class="bg-[#0c0f13] border border-line rounded-sm p-2 space-y-1.5">
             <div class="flex items-center justify-between gap-2">
               <label for="filtChannelSelect" class="text-[10px] font-semibold tracking-wide text-slate-400">目标通道</label>
               <span id="filtChannelMeta" class="text-[10px] font-mono text-cyan-300 tabular-nums truncate">--</span>
             </div>
-            <select id="filtChannelSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-2 py-1 text-white font-mono text-[11px]"></select>
+            <select id="filtChannelSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-2 py-1 text-white font-mono text-[11px]"></select>
 
             <!-- Circuit / DSP Presets -->
             <div class="pt-0.5">
               <div class="text-[10px] text-slate-400 mb-1">快捷电路与 DSP 预设</div>
               <div class="grid grid-cols-3 gap-1 font-mono text-[10px]">
-                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-xs cursor-pointer truncate" data-preset="sw_noise" title="4阶零相位 Butterworth 低通，抑制开关纹波">PWM 开关降噪</button>
-                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-xs cursor-pointer truncate" data-preset="rc_lpf" title="一阶无源 RC 低通（物理 R、C 参数）">无源 RC 低通</button>
-                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-xs cursor-pointer truncate" data-preset="hum_notch" title="50Hz 高 Q 陷波器">50Hz 工频陷波</button>
-                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-xs cursor-pointer truncate" data-preset="median_glitch" title="中值滤波消除开关 EMI 尖刺">EMI 尖刺抑制</button>
-                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-xs cursor-pointer truncate" data-preset="sg_smooth" title="Savitzky-Golay 保峰多项式平滑">SavGol 保峰平滑</button>
-                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-xs cursor-pointer truncate" data-preset="ac_couple" title="一阶 RC 高通隔直">AC 隔直高通</button>
+                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-xs cursor-pointer truncate" data-preset="sw_noise" title="4阶零相位 Butterworth 低通，抑制开关纹波">PWM 开关降噪</button>
+                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-xs cursor-pointer truncate" data-preset="rc_lpf" title="一阶无源 RC 低通（物理 R、C 参数）">无源 RC 低通</button>
+                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-xs cursor-pointer truncate" data-preset="hum_notch" title="50Hz 高 Q 陷波器">50Hz 工频陷波</button>
+                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-xs cursor-pointer truncate" data-preset="median_glitch" title="中值滤波消除开关 EMI 尖刺">EMI 尖刺抑制</button>
+                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-xs cursor-pointer truncate" data-preset="sg_smooth" title="Savitzky-Golay 保峰多项式平滑">SavGol 保峰平滑</button>
+                <button type="button" class="filt-preset-btn px-1.5 py-0.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-xs cursor-pointer truncate" data-preset="ac_couple" title="一阶 RC 高通隔直">AC 隔直高通</button>
               </div>
             </div>
           </div>
 
           <!-- Region Scope (Whole vs Partial) & Output Mode -->
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2 space-y-1.5">
+          <div class="bg-[#0c0f13] border border-line rounded-sm p-2 space-y-1.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-[10px] font-semibold tracking-wide text-slate-400">作用区间</span>
               <span id="filtRegionMeta" class="text-[10px] font-mono text-slate-400 tabular-nums truncate">--</span>
             </div>
-            <div class="grid grid-cols-4 bg-[#12161c] p-0.5 border border-[#222933] rounded-xs font-mono">
+            <div class="grid grid-cols-4 bg-[#12161c] p-0.5 border border-line rounded-xs font-mono">
               <button id="filtRegion_entire" type="button" class="px-2 py-0.5 rounded-xs bg-cyan-600 text-slate-950 font-semibold text-[11px] cursor-pointer whitespace-nowrap">全记录</button>
               <button id="filtRegion_view" type="button" class="px-2 py-0.5 rounded-xs text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap">当前视口</button>
               <button id="filtRegion_cursors" type="button" class="px-2 py-0.5 rounded-xs text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap">X1 ~ X2</button>
@@ -3856,15 +3960,15 @@
             <div id="filtCustomRangeRow" class="hidden grid grid-cols-5 gap-1.5 items-end pt-0.5">
               <div class="col-span-2">
                 <label class="block text-[10px] text-slate-400 mb-0.5">起始 t_start</label>
-                <input id="filtCustomTStartInput" type="number" step="any" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-0.5 text-white font-mono text-[11px]" />
+                <input id="filtCustomTStartInput" type="number" step="any" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-0.5 text-white font-mono text-[11px]" />
               </div>
               <div class="col-span-2">
                 <label class="block text-[10px] text-slate-400 mb-0.5">结束 t_end</label>
-                <input id="filtCustomTEndInput" type="number" step="any" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-0.5 text-white font-mono text-[11px]" />
+                <input id="filtCustomTEndInput" type="number" step="any" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-0.5 text-white font-mono text-[11px]" />
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-0.5">单位</label>
-                <select id="filtCustomTimeUnitSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1 py-0.5 text-cyan-200 font-mono text-[11px]">
+                <select id="filtCustomTimeUnitSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1 py-0.5 text-cyan-200 font-mono text-[11px]">
                   <option value="s">s</option>
                   <option value="ms" selected>ms</option>
                   <option value="us">µs</option>
@@ -3874,13 +3978,13 @@
 
             <div id="filtPartialBlendRow" class="hidden flex items-center justify-between gap-2 pt-1 border-t border-[#1b222c]">
               <span class="text-[10px] text-slate-400">边界平滑过渡比例 (%)</span>
-              <input id="filtEdgeBlendInput" type="number" min="0" max="25" step="1" value="5" class="w-16 bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-0.5 text-white font-mono text-[11px] text-right" />
+              <input id="filtEdgeBlendInput" type="number" min="0" max="25" step="1" value="5" class="w-16 bg-[#12161c] border border-line rounded-xs px-1.5 py-0.5 text-white font-mono text-[11px] text-right" />
             </div>
 
             <!-- Output Target -->
             <div class="flex items-center justify-between gap-2 pt-1 border-t border-[#1b222c]">
               <span class="text-[10px] font-semibold tracking-wide text-slate-400">输出方式</span>
-              <div class="flex flex-1 max-w-[260px] bg-[#12161c] p-0.5 border border-[#222933] rounded-xs font-mono">
+              <div class="flex flex-1 max-w-[260px] bg-[#12161c] p-0.5 border border-line rounded-xs font-mono">
                 <button id="filtOut_new_channel" type="button" class="flex-1 py-0.5 px-2 rounded-xs bg-cyan-600 text-slate-950 font-semibold text-[11px] cursor-pointer whitespace-nowrap">生成新通道</button>
                 <button id="filtOut_in_place" type="button" class="flex-1 py-0.5 px-2 rounded-xs text-slate-300 hover:text-white text-[11px] cursor-pointer whitespace-nowrap">原地覆盖 (+参考)</button>
               </div>
@@ -3888,11 +3992,11 @@
           </div>
 
           <!-- Filter Topology & Parameters -->
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2 space-y-1.5">
+          <div class="bg-[#0c0f13] border border-line rounded-sm p-2 space-y-1.5">
             <div class="grid grid-cols-2 gap-2">
               <div>
                 <label class="block text-[10px] text-slate-400 mb-0.5">Filter Topology / Algorithm</label>
-                <select id="filtAlgoSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-cyan-200 font-mono text-[11px]">
+                <select id="filtAlgoSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-cyan-200 font-mono text-[11px]">
                   <option value="butterworth">Butterworth IIR</option>
                   <option value="rc_passive">Passive RC (R·C / fc)</option>
                   <option value="bessel">Bessel IIR (Linear Phase)</option>
@@ -3906,7 +4010,7 @@
               </div>
               <div id="filtResponseWrap">
                 <label class="block text-[10px] text-slate-400 mb-0.5">Response Band</label>
-                <select id="filtResponseSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
+                <select id="filtResponseSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
                   <option value="lowpass">Low-Pass (LPF)</option>
                   <option value="highpass">High-Pass (HPF)</option>
                   <option value="bandpass">Band-Pass (BPF)</option>
@@ -3919,7 +4023,7 @@
             <div class="grid grid-cols-3 gap-2 items-end">
               <div id="filtOrderWrap">
                 <label class="block text-[10px] text-slate-400 mb-0.5">Order (Poles)</label>
-                <select id="filtOrderSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
+                <select id="filtOrderSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
                   <option value="1">1st (20 dB/dec)</option>
                   <option value="2">2nd (40 dB/dec)</option>
                   <option value="3">3rd (60 dB/dec)</option>
@@ -3932,7 +4036,7 @@
               </div>
               <div id="filtRippleWrap" class="hidden">
                 <label class="block text-[10px] text-slate-400 mb-0.5">Passband Ripple (dB)</label>
-                <input id="filtRippleInput" type="number" step="0.1" min="0.05" max="6" value="0.5" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                <input id="filtRippleInput" type="number" step="0.1" min="0.05" max="6" value="0.5" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
               </div>
               <div id="filtZeroPhaseWrap" class="col-span-2 flex items-center justify-end pb-1">
                 <label class="inline-flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer" title="Forward-backward filtfilt removes phase delay (doubles effective order)">
@@ -3953,8 +4057,8 @@
                   <div>
                     <label class="block text-[10px] text-slate-400 mb-0.5">Resistor R</label>
                     <div class="flex gap-1">
-                      <input id="filtResInput" type="number" step="any" min="0.001" value="1" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
-                      <select id="filtResUnitSelect" class="bg-[#12161c] border border-[#222933] rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
+                      <input id="filtResInput" type="number" step="any" min="0.001" value="1" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                      <select id="filtResUnitSelect" class="bg-[#12161c] border border-line rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
                         <option value="ohm">Ω</option>
                         <option value="kohm" selected>kΩ</option>
                         <option value="mohm">MΩ</option>
@@ -3964,8 +4068,8 @@
                   <div>
                     <label class="block text-[10px] text-slate-400 mb-0.5">Capacitor C</label>
                     <div class="flex gap-1">
-                      <input id="filtCapInput" type="number" step="any" min="0.001" value="100" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
-                      <select id="filtCapUnitSelect" class="bg-[#12161c] border border-[#222933] rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
+                      <input id="filtCapInput" type="number" step="any" min="0.001" value="100" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                      <select id="filtCapUnitSelect" class="bg-[#12161c] border border-line rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
                         <option value="pF">pF</option>
                         <option value="nF" selected>nF</option>
                         <option value="uF">µF</option>
@@ -3983,8 +4087,8 @@
                 <div>
                   <label class="block text-[10px] text-slate-400 mb-0.5">Cutoff Frequency fc (Low / Main)</label>
                   <div class="flex gap-1">
-                    <input id="filtFcInput" type="number" step="any" min="0.0001" value="5" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
-                    <select id="filtFcUnitSelect" class="bg-[#12161c] border border-[#222933] rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
+                    <input id="filtFcInput" type="number" step="any" min="0.0001" value="5" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                    <select id="filtFcUnitSelect" class="bg-[#12161c] border border-line rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
                       <option value="Hz">Hz</option>
                       <option value="kHz" selected>kHz</option>
                       <option value="MHz">MHz</option>
@@ -3994,8 +4098,8 @@
                 <div id="filtFcHighWrap" class="hidden">
                   <label class="block text-[10px] text-slate-400 mb-0.5">Upper Cutoff fc_high</label>
                   <div class="flex gap-1">
-                    <input id="filtFcHighInput" type="number" step="any" min="0.0001" value="20" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
-                    <select id="filtFcHighUnitSelect" class="bg-[#12161c] border border-[#222933] rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
+                    <input id="filtFcHighInput" type="number" step="any" min="0.0001" value="20" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                    <select id="filtFcHighUnitSelect" class="bg-[#12161c] border border-line rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
                       <option value="Hz">Hz</option>
                       <option value="kHz" selected>kHz</option>
                       <option value="MHz">MHz</option>
@@ -4011,8 +4115,8 @@
               <div>
                 <label class="block text-[10px] text-slate-400 mb-0.5">Center Frequency f0</label>
                 <div class="flex gap-1">
-                  <input id="filtF0Input" type="number" step="any" min="0.01" value="50" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
-                  <select id="filtF0UnitSelect" class="bg-[#12161c] border border-[#222933] rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
+                  <input id="filtF0Input" type="number" step="any" min="0.01" value="50" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                  <select id="filtF0UnitSelect" class="bg-[#12161c] border border-line rounded-xs px-1 py-1 text-cyan-200 font-mono text-[11px]">
                     <option value="Hz" selected>Hz</option>
                     <option value="kHz">kHz</option>
                     <option value="MHz">MHz</option>
@@ -4021,7 +4125,7 @@
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-0.5">Quality Factor Q (BW = f0 / Q)</label>
-                <input id="filtQInput" type="number" step="0.5" min="0.2" max="200" value="12" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                <input id="filtQInput" type="number" step="0.5" min="0.2" max="200" value="12" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
               </div>
             </div>
 
@@ -4029,11 +4133,11 @@
             <div id="filtFirWrap" class="hidden grid grid-cols-2 gap-2 pt-1 border-t border-[#1b222c]">
               <div>
                 <label class="block text-[10px] text-slate-400 mb-0.5">FIR Taps (Odd, 5..401)</label>
-                <input id="filtFirTapsInput" type="number" step="2" min="5" max="401" value="51" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                <input id="filtFirTapsInput" type="number" step="2" min="5" max="401" value="51" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
               </div>
               <div>
                 <label class="block text-[10px] text-slate-400 mb-0.5">FIR Window</label>
-                <select id="filtFirWinSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
+                <select id="filtFirWinSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
                   <option value="hann">Hann</option>
                   <option value="hamming">Hamming</option>
                   <option value="blackman">Blackman (~74 dB)</option>
@@ -4045,22 +4149,22 @@
             <div class="grid grid-cols-3 gap-2">
               <div id="filtMaModeWrap" class="hidden">
                 <label class="block text-[10px] text-slate-400 mb-0.5">MA Type</label>
-                <select id="filtMaModeSelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
+                <select id="filtMaModeSelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
                   <option value="boxcar">Boxcar Window</option>
                   <option value="ema">Exponential (EMA α)</option>
                 </select>
               </div>
               <div id="filtWinSamplesWrap" class="hidden">
                 <label class="block text-[10px] text-slate-400 mb-0.5">Window (Samples)</label>
-                <input id="filtWinSamplesInput" type="number" step="2" min="3" max="201" value="9" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                <input id="filtWinSamplesInput" type="number" step="2" min="3" max="201" value="9" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
               </div>
               <div id="filtEmaWrap" class="hidden">
                 <label class="block text-[10px] text-slate-400 mb-0.5">EMA α (0 &lt; α &lt; 1)</label>
-                <input id="filtEmaAlphaInput" type="number" step="0.02" min="0.005" max="0.99" value="0.15" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
+                <input id="filtEmaAlphaInput" type="number" step="0.02" min="0.005" max="0.99" value="0.15" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]" />
               </div>
               <div id="filtSgPolyWrap" class="hidden">
                 <label class="block text-[10px] text-slate-400 mb-0.5">Poly Order</label>
-                <select id="filtSgPolySelect" class="w-full bg-[#12161c] border border-[#222933] rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
+                <select id="filtSgPolySelect" class="w-full bg-[#12161c] border border-line rounded-xs px-1.5 py-1 text-white font-mono text-[11px]">
                   <option value="2" selected>Quadratic (2)</option>
                   <option value="3">Cubic (3)</option>
                   <option value="4">Quartic (4)</option>
@@ -4073,10 +4177,10 @@
           <div id="filtValidationBanner" class="hidden"></div>
 
           <!-- Live Preview Canvas (Time Before/After vs Bode |H(f)|) -->
-          <div class="bg-[#0c0f13] border border-[#222933] rounded-sm p-2">
+          <div class="bg-[#0c0f13] border border-line rounded-sm p-2">
             <div class="flex items-center justify-between gap-2 mb-1">
               <span class="text-[11px] font-semibold text-slate-200">实时滤波响应预览</span>
-              <div class="flex bg-[#12161c] p-0.5 border border-[#222933] rounded-xs font-mono">
+              <div class="flex bg-[#12161c] p-0.5 border border-line rounded-xs font-mono">
                 <button id="filtPreviewMode_time" type="button" class="px-2 py-0.5 rounded-xs bg-cyan-600 text-slate-950 font-semibold text-[11px] cursor-pointer">时域对比</button>
                 <button id="filtPreviewMode_bode" type="button" class="px-2 py-0.5 rounded-xs text-slate-300 hover:text-white text-[11px] cursor-pointer">|H(f)| 伯德图</button>
               </div>
@@ -4086,15 +4190,15 @@
 
           <!-- Live Conditioning Metrics -->
           <div class="grid grid-cols-3 gap-1.5 font-mono text-[10px] tabular-nums">
-            <div class="bg-[#0c0f13] border border-[#222933] p-1.5 rounded-sm">
+            <div class="bg-[#0c0f13] border border-line p-1.5 rounded-sm">
               <div class="text-[9px] text-slate-400">处理点数</div>
               <div id="filtKpiPoints" class="text-cyan-300 font-semibold mt-0.5 truncate">--</div>
             </div>
-            <div class="bg-[#0c0f13] border border-[#222933] p-1.5 rounded-sm">
+            <div class="bg-[#0c0f13] border border-line p-1.5 rounded-sm">
               <div class="text-[9px] text-slate-400">滤除噪声 RMS</div>
               <div id="filtKpiNoiseRms" class="text-amber-300 font-semibold mt-0.5 truncate">--</div>
             </div>
-            <div class="bg-[#0c0f13] border border-[#222933] p-1.5 rounded-sm">
+            <div class="bg-[#0c0f13] border border-line p-1.5 rounded-sm">
               <div class="text-[9px] text-slate-400">峰峰值 (原 → 滤)</div>
               <div id="filtKpiVpp" class="text-emerald-300 font-semibold mt-0.5 truncate">--</div>
             </div>
@@ -4103,12 +4207,12 @@
         </div>
 
         <!-- Pinned Bottom Bar -->
-        <div class="flex items-center justify-between gap-2 pt-2.5 mt-2 border-t border-[#222933] shrink-0 text-xs">
+        <div class="flex items-center justify-between gap-2 pt-2.5 mt-2 border-t border-line shrink-0 text-xs">
           <div class="flex items-center gap-2">
-            <button id="filtCloseBottomBtn" type="button" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-[#222933] text-slate-200 rounded-sm text-xs cursor-pointer">关闭</button>
+            <button id="filtCloseBottomBtn" type="button" class="px-3 py-1.5 bg-[#161b22] hover:bg-[#1e2530] border border-line text-slate-200 rounded-sm text-xs cursor-pointer">关闭</button>
             <button id="filtRevertRawBtn" type="button" class="hidden px-3 py-1.5 bg-amber-950/50 hover:bg-amber-900/60 border border-amber-600/50 text-amber-200 rounded-sm text-xs cursor-pointer">还原原始波形</button>
           </div>
-          <button id="filtApplyBtn" type="button" class="px-4 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-slate-950 font-semibold rounded-sm text-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">应用滤波</button>
+          <button id="filtApplyBtn" type="button" class="wvp-btn-primary px-4 py-1.5 rounded-sm text-xs cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed">应用滤波</button>
         </div>
       </div>
     </div>

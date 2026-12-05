@@ -73,7 +73,7 @@ export class FilterWorkbenchController {
     const modal = this.el('filterModal');
     if (!modal) return;
     if (!activeTab || activeTab.drawOrder.length === 0) {
-      this.app.showToast('Load a waveform capture before opening Signal Filter.', 'warn');
+      this.app.showToast('请先加载波形文件后再打开信号滤波。', 'warn');
       return;
     }
     this.syncWithTab(activeTab);
