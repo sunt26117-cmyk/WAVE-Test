@@ -562,6 +562,7 @@ function buildChannelsFromRuns(
         dt,
         isMath: false,
         channelKind: 'raw',
+        ltspiceRunIndex: multiStep ? r : undefined,
         ltspiceStepLabel: multiStep ? run.stepLabel || `Run ${r + 1}` : undefined,
         stepParams: hasStepParams ? parsedStepParams : undefined,
         sourceChannelIds: [],

@@ -5,6 +5,7 @@
 
 import type { TabState, WaveformChannel } from '../../types/models';
 import type { DptAnalysisResult, DptOperatingPoint } from '../dptAnalyzer';
+import { parseCrossDptSamples, parseStaticRdsSamples, scanPowerRuns, signalInRun, waveformRunKey } from './tempPowerRomInputs';
 import { escapeHtml } from '../../utils/html';
 import { scopeChannelLabel } from '../scopeReadoutHelper';
 import { parseLtspiceLogStepRuns } from '../../parsers/ltspiceParser';
@@ -40,6 +41,7 @@ export interface TempPowerRomHost {
   getGateRange: (tab: TabState, ch: WaveformChannel, gate: 'entire' | 'view' | 'cursors') => { tStart?: number; tEnd?: number };
   getDptMatrix: () => DptOperatingPoint[];
   setDptMatrix: (pts: DptOperatingPoint[]) => void;
+  getConfirmedDptPoint: () => DptOperatingPoint | null;
   getLastDptResult: () => DptAnalysisResult | null;
   switchTab: (tab: 'deconv' | 'loss' | 'soa' | 'foc' | 'dpt') => void;
   refreshChannelSelectors: () => void;
@@ -53,6 +55,8 @@ interface ModeAStepRowState {
   vdsChannelId: string;
   idsChannelId: string;
   lowChannelId: string;
+  lowIdsId: string;
+  lowVgsId: string;
   tjRaw: string;
   tjLowRaw: string;
   qrrNcRaw: string;
@@ -157,6 +161,7 @@ export class TempPowerRomDomController {
   }
 
   public refreshDptState(): void {
+    this.invalidateResult('B');
     const matrix = this.host.getDptMatrix();
     const last = this.host.getLastDptResult();
     const badge = document.getElementById('thermRomModeBStatusBadge');
@@ -168,18 +173,43 @@ export class TempPowerRomDomController {
       badge.textContent = `就绪 · ${matrix.length} 点 (${currents.size} I × ${temps.size} Tj)`;
     } else if (last) {
       badge.className = 'px-1.5 py-0.5 bg-amber-950/50 border border-amber-600/60 text-amber-200 font-mono text-[10px] rounded-xs';
-      badge.textContent = '仅单点 DPT（温度轴降级）';
+      badge.textContent = '单点 DPT · 请确认测试工况';
     } else {
       badge.className = 'px-1.5 py-0.5 bg-panel border border-line text-fg-muted font-mono text-[10px] rounded-xs';
       badge.textContent = '待载入 DPT 矩阵';
     }
   }
 
+  private invalidateResult(mode: 'A' | 'B'): void {
+    if (mode === 'A') {
+      this.lastModeAResult = null;
+      this.lastModeABundle = null;
+    } else {
+      this.lastModeBResult = null;
+      this.lastModeBBundle = null;
+    }
+    const prefix = `thermRomMode${mode}`;
+    for (const suffix of ['CopyLibBtn', 'DownloadLibBtn', 'DownloadAsyBtn', 'DownloadCirBtn', 'SyncTab4Btn']) {
+      const button = document.getElementById(prefix + suffix) as HTMLButtonElement | null;
+      if (button) button.disabled = true;
+    }
+    document.getElementById(prefix + 'ResultWrap')?.classList.add('hidden');
+    const badge = document.getElementById(prefix + 'SpiceBadge');
+    if (badge) badge.textContent = '待提取';
+    if (mode === 'A') {
+      const source = document.getElementById('thermRomModeAProvenanceBadge');
+      if (source) source.textContent = '待提取';
+    }
+  }
+
   private bindEvents(): void {
+    for (const [panel, mode] of [['thermalPanelLoss', 'A'], ['thermalPanelDpt', 'B']] as const) {
+      document.getElementById(panel)?.addEventListener('input', () => this.invalidateResult(mode));
+    }
     // Tab 2 power source switch
     document.getElementById('thermLossPowerSourceSelect')?.addEventListener('change', () => {
       this.syncPowerSourceUi();
-      this.renderModeAStepRows();
+      this.scanStepsFromActiveTab(false);
     });
 
     // Mode A topology switch
@@ -311,6 +341,7 @@ export class TempPowerRomDomController {
   }
 
   private scanStepsFromActiveTab(notify: boolean): void {
+    this.invalidateResult('A');
     const tab = this.host.getActiveTab();
     if (!tab) {
       this.modeASteps = [];
@@ -320,53 +351,17 @@ export class TempPowerRomDomController {
 
     const chs = tab.drawOrder.map((id) => tab.channels[id]).filter(Boolean);
     const powerMode = this.getPowerSourceMode();
-    const isPowerLike = (c: WaveformChannel) =>
-      /\b(pwr|power|p_mos|pmos|ploss|p_loss|p_sil|p_silicon|watt)\b|^p[_\s\[]|^w$|mw$|kw$/i.test(`${c.name} ${c.unit}`.trim());
-    const isVgsLike = (c: WaveformChannel) => /vgs|v_gs|gate/i.test(c.name);
-
-    const rows: ModeAStepRowState[] = [];
-    const defaultVdsId = (document.getElementById('thermLossVdsSelect') as HTMLSelectElement | null)?.value || chs[0]?.id || '';
-    const defaultIdsId = (document.getElementById('thermLossIdsSelect') as HTMLSelectElement | null)?.value || chs[1]?.id || chs[0]?.id || '';
-
-    // 1. Prefer channels that already carry verified temperature labels (step_param / log_matched / channel_label)
-    const powerCandidates = chs.filter((c) => !isVgsLike(c) && (powerMode === 'silicon_direct' ? isPowerLike(c) || c.stepParams || c.ltspiceStepLabel : Boolean(c.stepParams || c.ltspiceStepLabel)));
-    for (const ch of powerCandidates) {
-      const inferred = inferTemperaturesFromChannel(ch);
-      if (inferred.tjC !== undefined || isPowerLike(ch)) {
-        rows.push({
-          rowId: `step_${this.rowSeq++}`,
-          enabled: true,
-          channelId: ch.id,
-          vdsChannelId: defaultVdsId,
-          idsChannelId: defaultIdsId,
-          lowChannelId: '',
-          tjRaw: inferred.tjC !== undefined ? String(inferred.tjC) : '',
-          tjLowRaw: inferred.tjLowC !== undefined ? String(inferred.tjLowC) : '',
-          qrrNcRaw: '',
-          provenance: inferred.provenance,
-        });
-      }
-    }
-
-    // 2. Fallback: at least 1 row pointing to current selected silicon power or Vds/Ids
-    if (rows.length === 0 && chs.length > 0) {
-      const selP = (document.getElementById('thermLossSiliconPowerSelect') as HTMLSelectElement | null)?.value || chs[0].id;
-      const baseCh = tab.channels[selP] || chs[0];
-      const inferred = inferTemperaturesFromChannel(baseCh);
-      rows.push({
-        rowId: `step_${this.rowSeq++}`,
-        enabled: true,
-        channelId: baseCh.id,
-        vdsChannelId: defaultVdsId,
-        idsChannelId: defaultIdsId,
-        lowChannelId: '',
-        tjRaw: inferred.tjC !== undefined ? String(inferred.tjC) : '',
-        tjLowRaw: inferred.tjLowC !== undefined ? String(inferred.tjLowC) : '',
-        qrrNcRaw: '',
-        provenance: inferred.provenance,
-      });
-    }
-
+    const field = (id: string) => (document.getElementById(id) as HTMLSelectElement | null)?.value ?? '';
+    const runs = scanPowerRuns(chs, powerMode, field('thermLossSiliconPowerSelect'), field('thermLossVdsSelect'), field('thermLossIdsSelect'));
+    const rows = runs.map(({ anchor, ...mapping }) => {
+      const inferred = inferTemperaturesFromChannel(anchor);
+      return {
+        ...mapping, rowId: `step_${this.rowSeq++}`, enabled: true,
+        lowChannelId: '', lowIdsId: '', lowVgsId: '',
+        tjRaw: inferred.tjC?.toString() ?? '', tjLowRaw: inferred.tjLowC?.toString() ?? '',
+        qrrNcRaw: '', provenance: inferred.provenance,
+      };
+    });
     this.modeASteps = rows;
     this.renderModeAStepRows();
     if (notify) {
@@ -379,6 +374,7 @@ export class TempPowerRomDomController {
   }
 
   private addEmptyModeAStepRow(): void {
+    this.invalidateResult('A');
     const tab = this.host.getActiveTab();
     const chs = tab ? tab.drawOrder.map((id) => tab.channels[id]).filter(Boolean) : [];
     const defaultP = (document.getElementById('thermLossSiliconPowerSelect') as HTMLSelectElement | null)?.value || chs[0]?.id || '';
@@ -391,7 +387,7 @@ export class TempPowerRomDomController {
       channelId: defaultP,
       vdsChannelId: defaultVds,
       idsChannelId: defaultIds,
-      lowChannelId: '',
+      lowChannelId: '', lowIdsId: '', lowVgsId: '',
       tjRaw: '',
       tjLowRaw: '',
       qrrNcRaw: '',
@@ -429,10 +425,10 @@ export class TempPowerRomDomController {
         const badge = PROVENANCE_BADGE_MAP[row.provenance] || PROVENANCE_BADGE_MAP.unverified;
         const sourceCell =
           powerMode === 'silicon_direct'
-            ? `<select data-rom-field="channelId" data-row="${row.rowId}" aria-label="Silicon Power Channel" class="w-full bg-panel border border-line rounded-xs px-1 py-0.5 text-cyan-200 font-mono text-[10px]">${buildChannelOptions(row.channelId)}</select>`
+            ? `<select data-rom-field="channelId" data-row="${row.rowId}" aria-label="Silicon Power Channel" class="w-full bg-panel border border-line rounded-xs px-1 py-0.5 text-cyan-200 font-mono text-[10px]">${buildChannelOptions(row.channelId, '选择硅片功率')}</select>`
             : `<div class="grid grid-cols-2 gap-1">
-                <select data-rom-field="vdsChannelId" data-row="${row.rowId}" aria-label="Vds Channel" class="w-full bg-panel border border-line rounded-xs px-1 py-0.5 text-cyan-200 font-mono text-[10px]">${buildChannelOptions(row.vdsChannelId)}</select>
-                <select data-rom-field="idsChannelId" data-row="${row.rowId}" aria-label="Ids Channel" class="w-full bg-panel border border-line rounded-xs px-1 py-0.5 text-emerald-200 font-mono text-[10px]">${buildChannelOptions(row.idsChannelId)}</select>
+                <select data-rom-field="vdsChannelId" data-row="${row.rowId}" aria-label="Vds Channel" class="w-full bg-panel border border-line rounded-xs px-1 py-0.5 text-cyan-200 font-mono text-[10px]">${buildChannelOptions(row.vdsChannelId, '选择 Vds')}</select>
+                <select data-rom-field="idsChannelId" data-row="${row.rowId}" aria-label="Ids Channel" class="w-full bg-panel border border-line rounded-xs px-1 py-0.5 text-emerald-200 font-mono text-[10px]">${buildChannelOptions(row.idsChannelId, '选择 Ids')}</select>
               </div>`;
 
         return `
@@ -448,7 +444,10 @@ export class TempPowerRomDomController {
               <input type="number" step="0.5" data-rom-field="tjLowRaw" data-row="${row.rowId}" value="${escapeHtml(row.tjLowRaw)}" placeholder="同温" class="w-full bg-panel border border-line rounded-xs px-1.5 py-0.5 text-fg font-mono text-[10px]" />
             </td>
             <td class="px-1.5 py-1 min-w-[110px] therm-rom-hb-only ${isHb ? '' : 'hidden'}">
-              <select data-rom-field="lowChannelId" data-row="${row.rowId}" aria-label="Low Side Power Channel" class="w-full bg-panel border border-line rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]">${buildChannelOptions(row.lowChannelId, '-- 同上管/无 --')}</select>
+              <select data-rom-field="lowChannelId" data-row="${row.rowId}" aria-label="下管功率或 Vds" class="w-full bg-panel border border-line rounded-xs px-1 py-0.5 text-fg font-mono text-[10px]">${buildChannelOptions(row.lowChannelId, powerMode === 'silicon_direct' ? '选择下管功率' : '选择下管 Vds')}</select>
+              ${powerMode === 'port_vds_ids' ? `<select data-rom-field="lowIdsId" data-row="${row.rowId}" aria-label="下管 Ids" class="w-full bg-panel border border-line">${buildChannelOptions(row.lowIdsId, '选择下管 Ids')}</select>` : ''}
+              <select data-rom-field="lowVgsId" data-row="${row.rowId}" aria-label="下管 Vgs" class="w-full bg-panel border border-line">${buildChannelOptions(row.lowVgsId, '下管 Vgs（可选）')}</select>
+              <input type="number" min="0" step="any" data-rom-field="qrrNcRaw" data-row="${row.rowId}" value="${escapeHtml(row.qrrNcRaw)}" aria-label="恢复电荷 (nC)" placeholder="Qrr (nC，可选)" class="w-full bg-panel border border-line" />
             </td>
             <td class="px-1.5 py-1 whitespace-nowrap">
               <span class="inline-block px-1.5 py-0.5 border rounded-xs font-mono text-[9px] ${badge.cls}">${badge.label}</span>
@@ -470,23 +469,18 @@ export class TempPowerRomDomController {
         if (!row || !field) return;
         if (field === 'enabled') {
           row.enabled = (el as HTMLInputElement).checked;
-        } else if (field === 'channelId') {
-          row.channelId = el.value;
-          const ch = tab?.channels[row.channelId];
-          if (ch) {
-            const inf = inferTemperaturesFromChannel(ch);
-            if (inf.tjC !== undefined) {
-              row.tjRaw = String(inf.tjC);
-              row.provenance = inf.provenance;
-              this.renderModeAStepRows();
-            }
-          }
-        } else if (field === 'vdsChannelId') {
-          row.vdsChannelId = el.value;
+        } else if (field === 'channelId' || field === 'vdsChannelId') {
+          row[field] = el.value;
+          const ch = tab?.channels[el.value];
+          const inferred = ch && inferTemperaturesFromChannel(ch);
+          row.tjRaw = inferred?.tjC?.toString() ?? '';
+          row.tjLowRaw = inferred?.tjLowC?.toString() ?? '';
+          row.provenance = inferred?.provenance ?? 'unverified';
+          this.renderModeAStepRows();
         } else if (field === 'idsChannelId') {
           row.idsChannelId = el.value;
-        } else if (field === 'lowChannelId') {
-          row.lowChannelId = el.value;
+        } else if (field === 'lowChannelId' || field === 'lowIdsId' || field === 'lowVgsId' || field === 'qrrNcRaw') {
+          row[field] = el.value;
         } else if (field === 'tjRaw') {
           row.tjRaw = el.value;
           const num = parseOptionalFinite(row.tjRaw);
@@ -500,6 +494,7 @@ export class TempPowerRomDomController {
     tbody.querySelectorAll<HTMLButtonElement>('button[data-rom-del]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const rowId = btn.getAttribute('data-rom-del');
+        this.invalidateResult('A');
         this.modeASteps = this.modeASteps.filter((r) => r.rowId !== rowId);
         this.renderModeAStepRows();
       });
@@ -680,6 +675,7 @@ export class TempPowerRomDomController {
   }
 
   private runModeAExtraction(): void {
+    this.invalidateResult('A');
     const tab = this.host.getActiveTab();
     if (!tab) {
       this.host.showToast('请先载入波形（或点击「载入 3 温演示波形」）。', 'warn');
@@ -690,7 +686,8 @@ export class TempPowerRomDomController {
     const topo = ((document.getElementById('thermRomModeATopoSelect') as HTMLSelectElement | null)?.value || 'single_mos') as RomTopologyMode;
     const gate = ((document.getElementById('thermLossGateSelect') as HTMLSelectElement | null)?.value || 'view') as 'entire' | 'view' | 'cursors';
     const vgsId = (document.getElementById('thermLossVgsSelect') as HTMLSelectElement | null)?.value || '';
-    const vgsCh = vgsId ? tab.channels[vgsId] : undefined;
+    const gateTemplate = tab.channels[vgsId];
+    const channels = Object.values(tab.channels);
 
     const enabledRows = this.modeASteps.filter((r) => r.enabled);
     if (enabledRows.length === 0) {
@@ -709,13 +706,25 @@ export class TempPowerRomDomController {
       const tjLowC = topo === 'half_bridge' ? parseOptionalFinite(row.tjLowRaw) : undefined;
       const qrrNc = parseOptionalFinite(row.qrrNcRaw);
 
+      const anchor = tab.channels[powerMode === 'silicon_direct' ? row.channelId : row.vdsChannelId];
+      const lowSignal = topo === 'half_bridge' ? tab.channels[row.lowChannelId] : undefined;
+      const lowIds = topo === 'half_bridge' && powerMode === 'port_vds_ids' ? tab.channels[row.lowIdsId] : undefined;
+      const lowGate = topo === 'half_bridge' ? tab.channels[row.lowVgsId] : undefined;
+      const mapped = [anchor, lowSignal, lowIds, lowGate];
+      if (powerMode === 'port_vds_ids') mapped.push(tab.channels[row.idsChannelId]);
+      const runKeys = new Set(mapped.filter(ch => ch !== undefined).map(waveformRunKey).filter(Boolean));
+      if (runKeys.size > 1) {
+        this.host.showToast(`第 ${idx + 1} 行含有不同 run 的通道，请核对映射。`, 'error');
+        return;
+      }
+      const vgsCh = anchor && gateTemplate && waveformRunKey(gateTemplate)
+        ? signalInRun(channels, gateTemplate, anchor) : gateTemplate;
       if (powerMode === 'silicon_direct') {
         const pCh = tab.channels[row.channelId];
         if (!pCh) {
           this.host.showToast(`第 ${idx + 1} 行未选择有效的硅片功率通道。`, 'error');
           return;
         }
-        const pLowCh = topo === 'half_bridge' && row.lowChannelId ? tab.channels[row.lowChannelId] : undefined;
         steps.push({
           id: `${pCh.id}_${idx}`,
           label: `${pCh.name} (Tj=${tjC}°C)`,
@@ -724,7 +733,8 @@ export class TempPowerRomDomController {
           tempProvenance: row.provenance === 'unverified' ? 'user_mapped' : row.provenance,
           powerSource: 'silicon_direct',
           pSilicon: pCh,
-          pSiliconLow: pLowCh,
+          pSiliconLow: lowSignal,
+          vgsLow: lowGate,
           vgs: vgsCh,
           stepParams: pCh.stepParams,
           recoveryMeasurement: qrrNc !== undefined ? { qRrNc: qrrNc, sourceNote: '用户输入恢复电荷' } : undefined,
@@ -744,6 +754,9 @@ export class TempPowerRomDomController {
           tempProvenance: row.provenance === 'unverified' ? 'user_mapped' : row.provenance,
           powerSource: 'port_vds_ids',
           vds: vdsCh,
+          vdsLow: lowSignal,
+          idsLow: lowIds,
+          vgsLow: lowGate,
           ids: idsCh,
           vgs: vgsCh,
           stepParams: vdsCh.stepParams || idsCh.stepParams,
@@ -952,32 +965,12 @@ export class TempPowerRomDomController {
   }
 
   private runModeBExtraction(): void {
+    this.invalidateResult('B');
     let dptPoints = this.host.getDptMatrix();
-    if (dptPoints.length === 0) {
-      const last = this.host.getLastDptResult();
-      if (last) {
-        const tjRaw = parseOptionalFinite((document.getElementById('dptMatrixTjInput') as HTMLInputElement | null)?.value) ?? 25;
-        const rgOn = parseOptionalFinite((document.getElementById('dptMatrixRgonInput') as HTMLInputElement | null)?.value) ?? 4.7;
-        const rgOff = parseOptionalFinite((document.getElementById('dptMatrixRgoffInput') as HTMLInputElement | null)?.value) ?? rgOn;
-        dptPoints = [
-          {
-            id: 'dpt_single_fallback',
-            vBusV: last.vBusSteadyV,
-            iLoadA: last.iLoadA,
-            tjC: tjRaw,
-            rgOhm: rgOn,
-            rgOnOhm: rgOn,
-            rgOffOhm: rgOff,
-            eOnUj: last.eOnUj,
-            eOffUj: last.eOffUj,
-            qRrNc: last.qRrNc,
-            eOnSansQrrUj: last.eOnSansQrrUj,
-          },
-        ];
-      } else {
-        this.host.showToast('4D DPT 矩阵为空。请先分析保存工况点、导入 DPT LUT 或点击「载入多温 DPT 演示矩阵」。', 'warn');
-        return;
-      }
+    if (!dptPoints.length) {
+      const point = this.host.getConfirmedDptPoint();
+      if (!point) return;
+      dptPoints = [point];
     }
 
     const rdsOn25Mohm = parseOptionalFinite((document.getElementById('thermRomModeBRds25Input') as HTMLInputElement | null)?.value);
@@ -1004,7 +997,13 @@ export class TempPowerRomDomController {
     }
 
     try {
+      const rdsTempSamples = parseStaticRdsSamples((document.getElementById('thermRomStaticSamples') as HTMLTextAreaElement).value);
+      const dptCrossPoints = parseCrossDptSamples((document.getElementById('thermRomCrossSamples') as HTMLTextAreaElement).value);
+      const sampleSource = (document.getElementById('thermRomSampleSource') as HTMLSelectElement).value;
       const result = extractTempPowerRomModeB({
+        rdsTempSamples,
+        dptCrossPoints,
+        sampleSource: sampleSource === 'simulation' ? 'simulation' : sampleSource === 'measured' ? 'measured' : 'user_import',
         dptPoints,
         rdsOn25Mohm,
         rdsAlphaPerC: alphaPct !== undefined ? alphaPct / 100 : 0.0045,

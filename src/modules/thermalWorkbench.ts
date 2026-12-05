@@ -300,6 +300,7 @@ export class ThermalWorkbenchController {
         this.dptMatrix = pts.slice();
         this.renderDptMatrixTable();
       },
+      getConfirmedDptPoint: () => this.readConfirmedDptPoint(),
       getLastDptResult: () => this.lastDptResult,
       switchTab: (next) => this.switchTab(next),
       refreshChannelSelectors: () => this.populateChannelSelectors(),
@@ -520,7 +521,7 @@ export class ThermalWorkbenchController {
 
     const isTempCh = (c: WaveformChannel) => /temp|tj|tsep|t_pcb|tpcb|t_pad|tpad|pcb|pad|ntc|tc|th|°c|deg/i.test(`${c.name} ${c.unit}`);
     const isPowerCh = (c: WaveformChannel) =>
-      /\b(pwr|power|p_mos|pmos|ploss|p_loss|watt)\b|^w$|mw$|kw$/i.test(`${c.name} ${c.unit}`.trim()) && !isTempCh(c);
+      /^[munµk]?W$/i.test(c.unit.trim()) || /\b(pwr|power|p_mos|pmos|ploss|p_loss|watt)\b|^w$|mw$|kw$/i.test(`${c.name} ${c.unit}`.trim()) && !isTempCh(c);
     const isVoltCh = (c: WaveformChannel) =>
       (/vds|v_ds|vin|vbus|v_mos|vmos|vgs|volt|^v|mv$|uv$|kv$/i.test(`${c.name} ${c.unit}`.trim()) ||
         /^v$/i.test((c.unit || '').trim())) &&
@@ -536,8 +537,8 @@ export class ThermalWorkbenchController {
     fill('thermPowerChSelect', isPowerCh, Math.min(1, Math.max(0, chs.length - 1)));
     fill('thermVoltChSelect', ch => convertScopeStatToTargetUnit(1, ch.unit, 'voltage').valid, 0, { value: '__const__', label: '恒定 V' }, true, ch => /v_?ds|v_?mos/i.test(ch.name));
     fill('thermCurrChSelect', ch => convertScopeStatToTargetUnit(1, ch.unit, 'current').valid, 0, { value: '__const__', label: '恒定 I' }, true, ch => /i_?ds|i_?mos|drain/i.test(ch.name));
-    fill('thermLossVdsSelect', isVoltCh, 0);
-    fill('thermLossIdsSelect', isCurrCh, 1);
+    fill('thermLossVdsSelect', isVoltCh, 0, undefined, false, ch => /v_?ds/i.test(ch.name));
+    fill('thermLossIdsSelect', isCurrCh, 1, undefined, false, ch => /i_?ds|^id\(/i.test(ch.name));
     fill('thermLossSiliconPowerSelect', isPowerCh, 0);
     fill('thermLossVgsSelect', (c) => /vgs|v_gs|gate/i.test(`${c.name}`), -1, { value: '', label: '-- 无 Vgs（总功率单轨）--' });
     fill('thermSoaVdsSelect', isVoltCh, 0);
@@ -6120,11 +6121,11 @@ export class ThermalWorkbenchController {
     this.app.showToast('已同步 DPT 实测 Esw、Qrr (默认含 Qrr)、Vref、Iref 到 Tab 4 FOC 6-MOS。', 'info');
   }
 
-  private addCurrentDptPointToMatrix(): void {
+  private readConfirmedDptPoint(): DptOperatingPoint | null {
     const res = this.lastDptResult;
     if (!res || !res.valid) {
       this.app.showToast('请先在 Tab 5 运行一次有效的 DPT 分析，再保存到矩阵。', 'warn');
-      return;
+      return null;
     }
     const readRequired = (id: string): number | null => {
       const raw = (document.getElementById(id) as HTMLInputElement | null)?.value?.trim() || '';
@@ -6138,13 +6139,13 @@ export class ThermalWorkbenchController {
     const conditionConfirmed = (document.getElementById('dptMatrixConditionConfirmedChk') as HTMLInputElement | null)?.checked ?? false;
     if (tjVal === null || tjVal < -100 || tjVal > 300 || rgOnOhm === null || rgOnOhm < 0 || rgOffOhm === null || rgOffOhm < 0) {
       this.app.showToast('保存 DPT 点前必须填写有效的测试结温 Tj、Rg_on 和 Rg_off；不再自动填入 25°C / 4.7Ω。', 'error');
-      return;
+      return null;
     }
     if (!conditionConfirmed) {
       this.app.showToast('请先确认 Tj、Rg_on、Rg_off 是本次 DPT 测试的实际工况，不是猜测或占位值。', 'warn');
-      return;
+      return null;
     }
-    this.dptMatrix.push({
+    return {
       id: `dpt_${Date.now()}_${this.dptMatrix.length}`,
       vBusV: res.vBusSteadyV,
       iLoadA: res.iLoadA,
@@ -6156,10 +6157,16 @@ export class ThermalWorkbenchController {
       eOffUj: res.eOffUj,
       qRrNc: res.qRrNc,
       eOnSansQrrUj: res.eOnSansQrrUj,
-    });
+    };
+  }
+
+  private addCurrentDptPointToMatrix(): void {
+    const point = this.readConfirmedDptPoint();
+    if (!point) return;
+    this.dptMatrix.push(point);
     this.renderDptMatrixTable();
     this.app.showToast(
-      `已保存已确认的 DPT 工况点到 4D LUT (Vbus=${res.vBusSteadyV.toFixed(1)}V, I=${res.iLoadA.toFixed(1)}A, Tj=${tjVal.toFixed(0)}°C, Rg=${rgOnOhm.toFixed(1)}/${rgOffOhm.toFixed(1)}Ω)。`,
+      `已保存已确认的 DPT 工况点到 4D LUT (Vbus=${point.vBusV.toFixed(1)}V, I=${point.iLoadA.toFixed(1)}A, Tj=${point.tjC.toFixed(0)}°C, Rg=${point.rgOnOhm!.toFixed(1)}/${point.rgOffOhm!.toFixed(1)}Ω)。`,
       'info'
     );
   }

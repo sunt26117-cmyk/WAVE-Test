@@ -69,6 +69,8 @@ export interface TempStepWaveform {
   vgs?: WaveformChannel;
   /** Optional Low-Side gate-source voltage channel (V) for half-bridge. */
   vgsLow?: WaveformChannel;
+  vdsLow?: WaveformChannel;
+  idsLow?: WaveformChannel;
   /** Optional explicit reverse-recovery measurement for validating Qrr cross-coupling. */
   recoveryMeasurement?: StepRecoveryMeasurement;
   /** Parsed `.step` numeric metadata from LTspice `.raw`/`.txt`/`.log` if available. */
@@ -256,6 +258,7 @@ export interface TempPowerRomModeAResult {
   railsHigh: Partial<Record<PowerRailKey, CompressedPowerRail>>;
   railsLow?: Partial<Record<PowerRailKey, CompressedPowerRail>>;
   fits: Partial<Record<PowerRailKey, TempPolyFit>>;
+  crossCouplingLow?: CrossCouplingFit;
   fitsLow?: Partial<Record<PowerRailKey, TempPolyFit>>;
   crossCoupling: CrossCouplingFit;
   physicsAudit: TempPowerPhysicsAudit;
@@ -276,6 +279,7 @@ export interface TempPowerRomModeBInput {
   rdsOn25Mohm: number;
   /** Optional multi-temperature Rds(on) points for quadratic fitting & Tab 4 curve export. */
   rdsTempSamples?: RdsTempSample[];
+  sampleSource?: 'simulation' | 'measured' | 'user_import';
   /** Linear temperature coefficient (/°C), e.g. 0.0045, used when rdsTempSamples has < 2 points. */
   rdsAlphaPerC?: number;
   /** Optional quadratic Rds(on) coefficient (/°C²). */
@@ -322,7 +326,7 @@ export interface ModeBPhysicalConventions {
   tDeadSource: string;
   vsdSource: string;
   eonQrrAttributionMode: 'separated_eon_sans_qrr' | 'lumped_eon_no_double_count';
-  eonSansQrrSource: 'dpt_measured' | 'estimated_from_qrr' | 'lumped_eon';
+  eonSansQrrSource: 'dpt_measured' | 'dpt_input' | 'estimated_from_qrr' | 'lumped_eon';
   attributionNote: string;
 }
 

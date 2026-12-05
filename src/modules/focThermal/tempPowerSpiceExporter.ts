@@ -173,9 +173,6 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
       `.PARAM C1_${tag}=${fmtSci(f.c1, 6)} C2_${tag}=${fmtSci(f.c2, 6)} K_TB_${tag}=${fmtSci(r.kAtBaseCapture, 6)}`
     );
   }
-  if (isHb) {
-    lines.push(`.PARAM KRR_SLOPE=${fmtSci(result.crossCoupling.kRrSlopePerC, 6)}`);
-  }
 
   if (!isHb) {
     lines.push(`B_DT N_DT 0 V=limit(V(Tj), -55, 200) - {TREF}`);
@@ -201,8 +198,10 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
     lines.push(`B_DT_H N_DT_H 0 V=limit(V(Tj_H), -55, 200) - {TREF}`);
     lines.push(`B_DT_L N_DT_L 0 V=limit(V(Tj_L), -55, 200) - {TREF}`);
 
+    if (!result.railsLow || !result.fitsLow) throw new Error('半桥导出需要独立下管包络。');
     const emitHbArm = (
       suffix: '_H' | '_L',
+      partnerSlope: number,
       tjPin: 'Tj_H' | 'Tj_L',
       dtNode: 'N_DT_H' | 'N_DT_L',
       partnerDtNode: 'N_DT_L' | 'N_DT_H',
@@ -219,8 +218,8 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
         const kNode = `N_K${tag}${suffix}`;
         lines.push(...formatPwlSourceLines(`V_P${tag}${suffix}`, pNode, rail, result.repeatForever));
         const crossExpr =
-          (rk === 'sw' || rk === 'tot') && Math.abs(result.crossCoupling.kRrSlopePerC) > 1e-12
-            ? ` + ({KRR_SLOPE})*V(${partnerDtNode})`
+          (rk === 'sw' || rk === 'tot') && Math.abs(partnerSlope) > 1e-12
+            ? ` + (${fmtSci(partnerSlope, 6)})*V(${partnerDtNode})`
             : '';
         lines.push(
           `B_K${tag}${suffix} ${kNode} 0 V=max(0.1, 1 + (${fmtSci(fit.c1, 6)})*V(${dtNode}) + (${fmtSci(fit.c2, 6)})*V(${dtNode})*V(${dtNode})${crossExpr})`
@@ -233,8 +232,8 @@ export function generateModeASpiceLib(result: TempPowerRomModeAResult): {
       lines.push(`B_Heat${suffix} 0 ${tjPin} I=max(0, V(${ptotNode}))`);
     };
 
-    emitHbArm('_H', 'Tj_H', 'N_DT_H', 'N_DT_L', result.railsHigh, result.fits);
-    emitHbArm('_L', 'Tj_L', 'N_DT_L', 'N_DT_H', result.railsLow || result.railsHigh, result.fitsLow || result.fits);
+    emitHbArm('_H', result.crossCoupling.kRrSlopePerC, 'Tj_H', 'N_DT_H', 'N_DT_L', result.railsHigh, result.fits);
+    emitHbArm('_L', result.crossCouplingLow?.kRrSlopePerC ?? 0, 'Tj_L', 'N_DT_L', 'N_DT_H', result.railsLow, result.fitsLow);
   }
 
   lines.push(`.ENDS ${sub}`);
@@ -327,36 +326,36 @@ export function generateModeBSpiceLib(result: TempPowerRomModeBResult): {
 function generateModeACirHarness(result: TempPowerRomModeAResult, libFileName: string): string {
   const isHb = result.topology === 'half_bridge';
   const sub = result.subcktName;
-  const tStop = Math.max(1e-6, result.durationSec);
-  const sweepSet = new Set<number>([Math.round(result.baseCaptureTempC), 25, 75, 125, 150]);
+  const tStop = result.durationSec;
+  const sweepSet = new Set<number>([result.baseCaptureTempC, 25, 75, 125, 150]);
   const sweepList = Array.from(sweepSet).sort((a, b) => a - b);
 
   const lines: string[] = [
     `* WAVE-Test Self-Check Verification Harness (Mode A: ${sub})`,
     `* Runs FULL envelope [0, ${fmtSci(tStop, 6)}s] at fixed junction temperatures (${sweepList.join(', ')} C)`,
-    `* Integrates total energy E_tot [J] and average power P_avg [W] (-I(V_TJ) = injected heat power, 1A = 1W)`,
+    `* Integrates total energy E_tot [J] and average power P_avg [W] (I(V_TJ) = injected heat power, 1A = 1W)`,
     `* Compare LTspice .meas results against WAVE-Test fitted table (target < 1% error)`,
     `.include ${libFileName}`,
-    `.param Tj_test=${Math.round(result.baseCaptureTempC)}`,
+    `.param Tj_test=${result.baseCaptureTempC}`,
     `.step param Tj_test list ${sweepList.join(' ')}`,
   ];
 
   if (!isHb) {
     lines.push(`V_TJ Tj 0 {Tj_test}`);
     lines.push(`X_DUT Tj ${sub}`);
-    lines.push(`.meas TRAN E_tot INTEG -I(V_TJ) FROM 0 TO ${fmtSci(tStop, 6)}`);
-    lines.push(`.meas TRAN P_avg AVG -I(V_TJ) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN E_tot INTEG I(V_TJ) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN P_avg AVG I(V_TJ) FROM 0 TO ${fmtSci(tStop, 6)}`);
   } else {
     lines.push(`V_TJH Tj_H 0 {Tj_test}`);
     lines.push(`V_TJL Tj_L 0 {Tj_test}`);
     lines.push(`X_DUT Tj_H Tj_L ${sub}`);
-    lines.push(`.meas TRAN E_H_tot INTEG -I(V_TJH) FROM 0 TO ${fmtSci(tStop, 6)}`);
-    lines.push(`.meas TRAN P_H_avg AVG -I(V_TJH) FROM 0 TO ${fmtSci(tStop, 6)}`);
-    lines.push(`.meas TRAN E_L_tot INTEG -I(V_TJL) FROM 0 TO ${fmtSci(tStop, 6)}`);
-    lines.push(`.meas TRAN P_L_avg AVG -I(V_TJL) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN E_H_tot INTEG I(V_TJH) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN P_H_avg AVG I(V_TJH) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN E_L_tot INTEG I(V_TJL) FROM 0 TO ${fmtSci(tStop, 6)}`);
+    lines.push(`.meas TRAN P_L_avg AVG I(V_TJL) FROM 0 TO ${fmtSci(tStop, 6)}`);
   }
 
-  lines.push(`.tran 0 ${fmtSci(tStop, 6)} 0 ${fmtSci(Math.max(1e-9, tStop / 500), 4)}`);
+  lines.push(`.tran 0 ${fmtSci(tStop, 6)} 0 ${fmtSci(tStop / 500, 6)}`);
   lines.push(`.end`);
   return lines.join('\n') + '\n';
 }
@@ -366,18 +365,18 @@ function generateModeBCirHarness(result: TempPowerRomModeBResult, libFileName: s
   const lines: string[] = [
     `* WAVE-Test Self-Check Verification Harness (Mode B: ${sub})`,
     `* Sweeps constant Tj_H = Tj_L from 25C to 150C at Vbus=${result.vBusRefV.toFixed(1)}V, I_ph=${result.iRefA.toFixed(1)}A, Duty=0.5, Fsw=20kHz`,
-    `* Note: -I(V_TJH) and -I(V_TJL) equal High-Side / Low-Side power in Watts (1A = 1W)`,
+    `* Note: I(V_TJH) and I(V_TJL) equal High-Side / Low-Side power in Watts (1A = 1W)`,
     `.include ${libFileName}`,
     `V_IPH  I_ph 0 ${result.iRefA.toFixed(3)}`,
     `V_DUTY Duty 0 0.5`,
     `V_FSW  Fsw  0 20000`,
     `V_VBUS Vbus 0 ${result.vBusRefV.toFixed(3)}`,
-    `V_TJH  Tj_H 0 25`,
-    `V_TJL  Tj_L 0 25`,
+    `V_SET Tset 0 25`,
+    `V_TJH Tj_H Tset 0`,
+    `V_TJL Tj_L Tset 0`,
     `X_DUT I_ph Duty Fsw Vbus Tj_H Tj_L ${sub}`,
-    `.dc V_TJH 25 150 25`,
-    `* Alternative coupled temperature sweep:`,
-    `* .step param Tj_sw list 25 50 75 100 125 150`,
+    `.dc V_SET 25 150 25`,
+    `.save V(Tj_H) V(Tj_L) I(V_TJH) I(V_TJL)`,
     `.end`,
   ];
   return lines.join('\n') + '\n';

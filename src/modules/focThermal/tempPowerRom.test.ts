@@ -27,6 +27,7 @@ import {
   validatePowerRomNetlist,
   verifyThermalPolaritySteadyState,
 } from './tempPowerSpiceExporter';
+import { parseCrossDptSamples, parseStaticRdsSamples, scanPowerRuns, signalInRun } from './tempPowerRomInputs';
 import type { PowerRailPoint, TempStepWaveform } from './tempPowerRomTypes';
 
 const TEST_COLORS = ['#22d3ee', '#fb923c', '#f472b6', '#34d399', '#a78bfa', '#facc15'];
@@ -295,6 +296,11 @@ test('Mode A port_vds_ids mode: enforces Deskew + half-bridge E_oss transfer (E_
     vgs: vgsCh,
   };
 
+  const hb = extractTempPowerRomModeA([{ ...step, vdsLow: makeChannel('low', 'VdsLow', 'V', t, Float32Array.from(vds, v => v * 0.4)),
+    idsLow: idsCh, vgsLow: vgsCh }], { topology: 'half_bridge' });
+  const high = evaluateModeAEnvelopeAtTemp(hb, 25);
+  const low = evaluateModeAEnvelopeAtTemp(hb, 25, 25, 'low');
+  assert.ok(Math.abs(low.meanPowerW / high.meanPowerW - 0.4) < 1e-5);
   const resNoEoss = extractTempPowerRomModeA([step], { eossUj: 0 });
   const resWithEoss = extractTempPowerRomModeA([step], { eossUj: 20 });
   assert.equal(resWithEoss.eossAppliedUj, 20);
@@ -398,6 +404,9 @@ test('Mode A half-bridge Qrr(Tj_fw) cross-coupling: separates off-diagonal full-
       tjLowC: tjL,
       powerSource: 'silicon_direct',
       pSilicon: ch,
+      pSiliconLow: makeChannel(ch.id + '_L', 'P_L', 'W', t, Float32Array.from(pArr, val => 0.3 * val)),
+      recoveryMeasurement: includeVgs ? { qRrNc: 30 } : undefined,
+      vgsLow: includeVgs ? vgsCh : undefined,
       vgs: includeVgs ? vgsCh : undefined,
     };
   };
@@ -409,6 +418,7 @@ test('Mode A half-bridge Qrr(Tj_fw) cross-coupling: separates off-diagonal full-
     makeHbStep(150, 25, true),
     makeHbStep(150, 150, true),
   ];
+  assert.throws(() => extractTempPowerRomModeA(fullRankSteps.map(step => ({ ...step, pSiliconLow: undefined })), { topology: 'half_bridge' }), /下管/);
   const fullRes = extractTempPowerRomModeA(fullRankSteps, { topology: 'half_bridge' });
   assert.equal(fullRes.crossCoupling.status, 'IDENTIFIED_OFF_DIAGONAL');
   assert.equal(fullRes.crossCoupling.rankVerified, true);
@@ -416,6 +426,11 @@ test('Mode A half-bridge Qrr(Tj_fw) cross-coupling: separates off-diagonal full-
   assert.ok(Math.abs(fullRes.fits.sw!.c1 - trueS1Self) / trueS1Self < 0.005);
   assert.ok(Math.abs(fullRes.crossCoupling.kRrSlopePerC - trueKRrPartner) / trueKRrPartner < 0.005);
 
+  const highBase = evaluateModeAEnvelopeAtTemp(fullRes, 25, 25);
+  const lowBase = evaluateModeAEnvelopeAtTemp(fullRes, 25, 25, 'low');
+  assert.ok(Math.abs(lowBase.meanPowerW / highBase.meanPowerW - 0.3) < 1e-5);
+  const mixedGates = fullRankSteps.map(step => ({ ...step, vgsLow: undefined }));
+  assert.equal(extractTempPowerRomModeA(mixedGates, { topology: 'half_bridge' }).splitMode, 'single_tot');
   const hbBundle = exportModeASpiceBundle(fullRes);
   assert.equal(hbBundle.validation.valid, true);
   assert.deepEqual(hbBundle.pins, ['Tj_H', 'Tj_L']);
@@ -660,8 +675,8 @@ test('LTspice .cir full-envelope integration & thermal polarity test (Tamb=25C, 
   assert.equal(bundleA.validation.hasNoMultiDimTable, true);
   assert.equal(bundleA.validation.pwlPairsPerLineOk, true);
   assert.equal(bundleA.validation.asyPinCountMatches, true);
-  assert.match(bundleA.cirText, /\.meas TRAN E_tot INTEG -I\(V_TJ\) FROM 0 TO/);
-  assert.match(bundleA.cirText, /\.meas TRAN P_avg AVG -I\(V_TJ\) FROM 0 TO/);
+  assert.match(bundleA.cirText, /\.meas TRAN E_tot INTEG I\(V_TJ\) FROM 0 TO/);
+  assert.match(bundleA.cirText, /\.meas TRAN P_avg AVG I\(V_TJ\) FROM 0 TO/);
 
   // Thermal polarity steady-state verification: Tamb=25C, Rth=10C/W, P=1W -> Tj=35C
   const polCir = generateThermalPolarityTestCir({ tAmbC: 25, rThCPerW: 10, pConstW: 1 });
@@ -685,6 +700,9 @@ test('LTspice .cir full-envelope integration & thermal polarity test (Tamb=25C, 
     tDeadNs: 200,
   });
   const bundleB = exportModeBSpiceBundle(modeBRes);
+  assert.match(bundleB.cirText, /V_TJH Tj_H Tset 0/);
+  assert.match(bundleB.cirText, /V_TJL Tj_L Tset 0/);
+  assert.match(bundleB.cirText, /\.dc V_SET 25 150 25/);
   const polCheckBH = verifyThermalPolaritySteadyState(bundleB.libText, {
     tAmbC: 25,
     rThCPerW: 10,
@@ -708,4 +726,36 @@ test('LTspice .cir full-envelope integration & thermal polarity test (Tamb=25C, 
   const badVal = validatePowerRomNetlist(badNetlist);
   assert.equal(badVal.valid, false);
   assert.equal(badVal.hasValidHeatPolarity, false);
+});
+
+test('scan selects each run’s mapped MOS and gate, even for repeated temperatures or missing traces', () => {
+  const parsed = parseLtspiceText([
+    'time\tV(ds)\tId(M1)\tV(gs)\tId(M2)',
+    'Step Information: Tj=25 (Run: 1/2)', '0\t1\t2\t3\t9', '1e-6\t1\t2\t3\t9',
+    'Step Information: Tj=25 (Run: 2/2)', '0\t4\t5\t6\t9', '1e-6\t4\t5\t6\t9',
+  ].join('\n'), TEST_COLORS);
+  const channels = Object.values(parsed.channels);
+  const scan = (chs: WaveformChannel[]) => scanPowerRuns(chs, 'port_vds_ids', '', 'lt_r0_v1', 'lt_r0_v2');
+  const rows = scan(channels);
+  assert.deepEqual(rows.map(r => [r.vdsChannelId, r.idsChannelId]), [['lt_r0_v1', 'lt_r0_v2'], ['lt_r1_v1', 'lt_r1_v2']]);
+  assert.equal(signalInRun(channels, parsed.channels.lt_r0_v3, rows[1].anchor)?.id, 'lt_r1_v3');
+  assert.equal(scan(channels.filter(ch => ch.id !== 'lt_r1_v2'))[1].idsChannelId, '');
+  assert.equal(scan([]).length, 0);
+});
+
+test('Tab 5 supplementary CSV data drives Rds and independent Qrr fits', () => {
+  const rdsTempSamples = parseStaticRdsSamples('tjC,rdsMohm\n25,4\n125,6');
+  const header = 'tjActiveC,tjFreewheelC,vBusV,iLoadA,eOnUj,qRrNc,eOnSansQrrUj';
+  const dptCrossPoints = parseCrossDptSamples([header, '25,25,48,40,40,50,32', '25,150,48,40,44,75,32',
+    '150,25,48,40,44,50,36', '150,150,48,40,48,75,36'].join('\n'));
+  const res = extractTempPowerRomModeB({ dptPoints: generateModeBDemoDptMatrix(), rdsOn25Mohm: 6,
+    vsd25V: 0.8, tDeadNs: 200, rdsTempSamples, dptCrossPoints, sampleSource: 'simulation' });
+  assert.equal(res.crossCoupling.status, 'IDENTIFIED_OFF_DIAGONAL');
+  assert.ok(Math.abs(res.c1Cond - 0.005) < 1e-10);
+  assert.ok(Math.abs(res.rdsOn25Ohm - 0.004) < 1e-10);
+  assert.equal(res.rdsTempCurve.provenance, 'user_import');
+  assert.match(res.rdsTempCurve.sourceNote!, /仿真/);
+  assert.deepEqual(parseStaticRdsSamples(''), []);
+  assert.throws(() => parseStaticRdsSamples('tjC,rdsMohm\n25,4\n125,'), /rdsMohm/);
+  assert.throws(() => parseCrossDptSamples([header, '25,25,48,40,40,50,90', '25,150,48,40,44,75,32'].join('\n')), /净开通能量/);
 });

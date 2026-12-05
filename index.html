@@ -2658,7 +2658,7 @@
                           <th class="px-1.5 py-1">功率 / Vds·Ids 通道</th>
                           <th class="px-1.5 py-1 w-20">Tj (°C)</th>
                           <th class="px-1.5 py-1 w-20 therm-rom-hb-only hidden">Tj_L (°C)</th>
-                          <th class="px-1.5 py-1 therm-rom-hb-only hidden">下管功率通道</th>
+                          <th class="px-1.5 py-1 therm-rom-hb-only hidden">下管波形 / 恢复电荷</th>
                           <th class="px-1.5 py-1">温度来源</th>
                           <th class="px-1.5 py-1 text-center w-7"></th>
                         </tr>
@@ -3734,6 +3734,15 @@
                       <input id="thermRomModeBTdeadSourceInput" type="text" value="驱动死区设定" class="w-full bg-panel border border-line rounded-xs px-1.5 py-1 text-fg" />
                     </div>
                   </div>
+                  <details class="bg-panel border border-line rounded-xs p-2 text-[10px]">
+                    <summary class="cursor-pointer">静态 Rds(on) 与异温双脉冲数据（可选）</summary>
+                    <label for="thermRomSampleSource" class="block mt-2">输入数据来源</label>
+                    <select id="thermRomSampleSource" class="bg-well border border-line"><option value="user_import">用户导入</option><option value="simulation">器件模型仿真</option><option value="measured">台架实测</option></select>
+                    <label for="thermRomStaticSamples" class="block mt-2">Rds(on) 温度点 · 粘贴带表头 CSV（°C、mΩ），用于替代 α 拟合</label>
+                    <textarea id="thermRomStaticSamples" rows="3" spellcheck="false" placeholder="tjC,rdsMohm" class="w-full bg-well border border-line font-mono"></textarea>
+                    <label for="thermRomCrossSamples" class="block mt-2">主动管 / 续流管异温 DPT · 粘贴带表头 CSV，末列净开通能量可选</label>
+                    <textarea id="thermRomCrossSamples" rows="3" spellcheck="false" placeholder="tjActiveC,tjFreewheelC,vBusV,iLoadA,eOnUj,qRrNc,eOnSansQrrUj" class="w-full bg-well border border-line font-mono"></textarea>
+                  </details>
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[10px] font-mono items-end">
                     <div>
                       <label for="thermRomModeBKrrInput" class="block text-fg-muted mb-0.5">对管 Qrr 温漂 k_rr (%/°C, 可选手工覆盖)</label>
